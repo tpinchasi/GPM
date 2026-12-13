@@ -124,26 +124,29 @@ unreleased since v0.45.0.
 1. **The owner's answers** to the first three open decisions below: `semamba-torch`'s public
    repository and PyPI publisher, where the HunyuanVideo-Foley image is stored given its licence,
    and the `pool.best` draft; and a new Anthropic key (below).
-2. **Building on vLLM**, the benchmark's verdict (8.0× Ollama's figure at 32 and 64 requests at
+2. **`feat/tls-at-startup`** (committed, not pushed): the owner's word to push it; at merge, number
+   `D368` and raise gpm-server and gpm-client (`verify=False` is now refused, a
+   behaviour change for `gpm-client`). Not run against a real certificate authority's certificate.
+3. **Building on vLLM**, the benchmark's verdict (8.0× Ollama's figure at 32 and 64 requests at
    once, 2.5× at 7; [docs/economics.md](docs/economics.md)): propose to the owner what follows —
    which rented chat profiles move to vLLM by default, and the concurrency such a host is given and
    kept busy at, since the 8× needs about 32 requests at once. $6.33 of the $8 cap is left.
-3. **`semamba-torch`** (`~/workspace/semamba-torch`, a draft, local only): RE-USE's network moved
+4. **`semamba-torch`** (`~/workspace/semamba-torch`, a draft, local only): RE-USE's network moved
    out of GPM at the owner's "model code outside GPM". Once its GitHub repository and PyPI trusted
    publisher exist, publish it, then finish GPM's branch `feat/semamba-out` (its decision is a
    placeholder until the package is published).
-4. **The HunyuanVideo-Foley image** (`~/workspace/hunyuan-foley-image`, a draft, local only; 43
+5. **The HunyuanVideo-Foley image** (`~/workspace/hunyuan-foley-image`, a draft, local only; 43
    tests on the processor; about 3.7 GB compressed, its 15 GB of weights fetched at start): push it
    where decision 2 says, then a capped rented check of S29 (b), a finished clip given sound through
    `source_video` (D354, D355).
-5. **English transcription through the endpoint**, only once an app needs it there (English goes
+6. **English transcription through the endpoint**, only once an app needs it there (English goes
    to Gemma by chat today): Whisper large-v3-turbo on `whisper-cpp` (a download, no code), or the
    `ollama` engine serving `transcribe` through a chat with `input_audio` (a decision and code).
-6. **S28 stage 2**: the video, speech and consent tools in `gpm-mcp` (D344).
-7. **gpm-chat's one video tool**: a picture and lines or a voice → speech → a talking clip (S27's
+7. **S28 stage 2**: the video, speech and consent tools in `gpm-mcp` (D344).
+8. **gpm-chat's one video tool**: a picture and lines or a voice → speech → a talking clip (S27's
    two calls in one tool of the chat app's own).
-8. **`uv cache prune`** on the laptop when no agent runs.
-9. Optional, at the owner's word: register `gpm-mcp` with Claude Code.
+9. **`uv cache prune`** on the laptop when no agent runs.
+10. Optional, at the owner's word: register `gpm-mcp` with Claude Code.
 
 **Older, still open** (the per-decision entries this list held for D186–D324 are in git history;
 their live checks still to run are under "Not yet run on real hardware" below):
@@ -471,6 +474,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-13 | **`feat/tls-at-startup` built** (committed, not pushed; decision `D368` and versions to be numbered at merge), at the owner's "https for the UI and all the REST endpoints and the ability to set the SSL certificate during startup": `--tls-certfile`/`--tls-keyfile` (both listeners) and `--control-tls-…` on `gpm serve`/`gpm supervise` (and `GPM_TLS_*`), flag over environment over the file, laid over the file at every read; an encrypted key's password from a file only; each certificate checked before binding, with a warning 14 days before it ends; `verify=`/`GPM_CA_FILE` in the SDK and `--ca-file` in the CLI, verification never off. Reviewed by an independent reviewer (three bugs, a minor leak of one byte in an error, nits — fixed). |
 | 2026-12-13 | **`feat/profile-image` built** (committed, not pushed; decision `D366` and versions to be numbered at merge): `rented.profile_images` / `rented.profile_engine_options` per profile, vLLM's `expert_parallel` option, the architecture check before a rented vLLM machine is bid on (hub config × vLLM's registry by release; unknown never refuses), warnings in validate/plan/Add, and the "pin may go" note. Full suite green offline. |
 | 2026-12-12 | **Evening: the container-build check's findings fixed on `fix/container-build-findings`** (gpm-server 0.148.0, committed, not pushed; decisions D364 and D365 to be numbered at merge). A card build's `needs.memory_gb` is the least card it is rented on; a ready rented container host's detail shows its build loaded; a closed lease's `hours_left` stops at its close and its `dollars_left` is null; RunPod gives no volume where the whole disk lies outside the models directory; `gpm config plan` says no download for a host out of service. Reviewed by an independent reviewer (two findings, both fixed). |
 | 2026-12-12 | **Afternoon: #262–#266 merged and deployed** (main abd88c5: gpm-server 0.146.0, gpm-agent 0.81.0, gpm-mcp 0.3.0; D361, D362; deployed about 17:02 at 0.145.0 and about 18:30 at 0.146.0, every agent 0.81.0): a `pytorch` request short of memory unloads the engine's idle builds first (D361, found live: six text-to-sound requests refused `does_not_fit`); every restart of a rented engine carries `rented.context_length`, bounded 256..1,048,576 (#264); the best model as an ordered list and video chosen by what a clip starts from, `gpm-mcp` reading `/pool/status` per call (D362); a resize up whose engine is still reloading counts as made (#266). **The vLLM benchmark** on one rented RTX A6000 48 GB: vLLM in FP8 at 386–387 aggregate tok/s at 32 and 64 requests against Ollama's 48.3 at 7 (8.0×; 2.5× at 7) — build on vLLM by the pre-registered rule; recorded in docs/economics.md and decisions.md's verified facts; $1.67 of the $8 cap spent. **D323's late-charge check passed**: RunPod's late `reported` rows for lease-6bde883c first read about 51 minutes after each release, partial, then about an hour after (A5000 pod $0.0377 estimated → $0.0358 reported, A40 pod $0.1213 → $0.1231); RunPod's cap margin now 10% (Vast 10%, Verda 25%, `reports_none`). Live: recording cleanup with `speech-clean` (a 12.9 s Hebrew note in 54–64 s; helps `speech-he` at −10 dB, 70% → 52% word error, not at +3 dB) and `pool.enhancements` turned on (600 s); Gemma 4 E4B transcribes English at 7% word error (10% noisy), `speech-he` cannot, so English goes to Gemma by chat and Whisper turbo is not installed (the owner's rule); gpm-chat's `make_sound` tool (a411be1). Drafts kept local: `semamba-torch` (RE-USE out of GPM) and the HunyuanVideo-Foley image. Open: `semamba-torch`'s repository and PyPI publisher, the image's storage given its licence, the `pool.best` draft, a new Anthropic key (`401` since 2026-12-08). |

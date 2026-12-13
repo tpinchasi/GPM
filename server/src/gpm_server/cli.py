@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Any, Optional
 
+from . import tls
 from .config import ConfigError, load_config
 
 #: How long the router waits before starting a supervisor that stopped again: five seconds, then
@@ -40,8 +41,11 @@ class SupervisorChild:
     without it, but nothing is probed, recovered, rented or released until it is back — and a
     stop on a quick restart of the pool, or one cause put right, should not need an operator."""
 
-    def __init__(self, config: Any, config_path: str, log_level: str) -> None:
+    def __init__(self, config: Any, config_path: str, log_level: str, startup_flags: tuple[str, ...] = ()) -> None:
         self.config, self.config_path, self.log_level = config, config_path, log_level
+        #: The TLS flags `gpm serve` was given (paths, never a secret), passed on so the supervisor
+        #: serves the control API with the same; the environment it inherits.
+        self.startup_flags = startup_flags
         self.child: Optional[subprocess.Popen] = None
         self.restarts = 0
         self._stopping = threading.Event()
@@ -67,7 +71,7 @@ class SupervisorChild:
         try:
             return subprocess.Popen(
                 pool_command("supervise", "-c", self.config_path, "--log-level", self.log_level,
-                             "--exit-with", str(os.getpid())),
+                             *self.startup_flags, "--exit-with", str(os.getpid())),
                 stdin=subprocess.DEVNULL, **output, **windowless(),
             )
         finally:
@@ -117,8 +121,9 @@ class SupervisorChild:
             child.kill()
 
 
-def _supervisor_child(config: Any, config_path: str, log_level: str) -> SupervisorChild:
-    return SupervisorChild(config, config_path, log_level).start()
+def _supervisor_child(config: Any, config_path: str, log_level: str,
+                      startup_flags: tuple[str, ...] = ()) -> SupervisorChild:
+    return SupervisorChild(config, config_path, log_level, startup_flags).start()
 
 
 def _last_words(log_path: Optional[pathlib.Path], lines: int = 20) -> str:
@@ -139,9 +144,12 @@ def listener_options(config: Any) -> dict[str, Any]:
     """How the router's listener is served. With a client CA configured (D117) it asks every
     client for a certificate — optional at the handshake, verified against the CA — and hands the
     one it verified to the application, which checks it names the workload."""
+    from .tls import path, read_password
+
     options: dict[str, Any] = {
         "host": config.listen.host, "port": config.listen.port,
-        "ssl_certfile": config.listen.tls_certfile, "ssl_keyfile": config.listen.tls_keyfile,
+        "ssl_certfile": path(config.listen.tls_certfile), "ssl_keyfile": path(config.listen.tls_keyfile),
+        "ssl_keyfile_password": read_password(config.listen.tls_keyfile_password_file),
     }
     if config.listen.client_ca_certfile:
         import ssl
@@ -153,18 +161,30 @@ def listener_options(config: Any) -> dict[str, Any]:
     return options
 
 
+def _startup_tls(args: argparse.Namespace) -> "tls.StartupTLS":
+    """The certificates given at startup (flag, then environment), laid over the file from now on."""
+    startup = tls.resolve(args, os.environ)
+    tls.set_startup(startup)
+    return startup
+
+
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from .router.app import create_app
 
+    startup = _startup_tls(args)
     config = load_config(args.config)
+    # Both certificates are checked here, before anything is bound or the supervisor started:
+    # one that cannot serve is said once, in words, rather than by a supervisor started again
+    # and again.
+    tls.check_config(config, ("listen",) if args.router_only else tls.SECTIONS)
     from .processes import warn_if_elevated
 
     warn_if_elevated("pool's router")
     child: Optional[SupervisorChild] = None
     if not args.router_only:
-        child = _supervisor_child(config, args.config, args.log_level)
+        child = _supervisor_child(config, args.config, args.log_level, startup.flags)
 
     def serve() -> None:
         app = create_app(config, config_path=args.config)
@@ -260,7 +280,10 @@ def _supervise(args: argparse.Namespace) -> int:
     from .supervisor.renting import ConnectionNameReused
     from .supervisor.service import ProviderCredentialMissing
 
+    _startup_tls(args)
     config = load_config(args.config)
+    # A supervisor `gpm serve` started was checked there: its warnings are not said twice.
+    tls.check_config(config, ("control",), warn=not getattr(args, "exit_with", 0))
     from .processes import warn_if_elevated
 
     warn_if_elevated("pool's supervisor")
@@ -320,6 +343,7 @@ def _forwarder(args: argparse.Namespace) -> int:
     from .state import open_database
 
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    _startup_tls(args)
     config = load_config(args.config)
     if not config.forwarder.enabled:
         print("this pool's forwarder is off (forwarder.enabled); the supervisor keeps its own forwards",
@@ -342,6 +366,28 @@ def _forwarder(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pool_address(parser: argparse.ArgumentParser) -> None:
+    """Where a command reaches the pool, and the CA its certificate is trusted by."""
+    parser.add_argument("--url", default=None)
+    parser.add_argument("--ca-file", default=None, metavar="PATH",
+                        help="the CA certificates (PEM) the pool's certificate is checked against, in place "
+                             "of the system's; or GPM_CA_FILE")
+
+
+def _verify(args: argparse.Namespace) -> Any:
+    """How the pool's certificate is checked: against `--ca-file` or GPM_CA_FILE where one is
+    given, else the system's authorities. Never not at all."""
+    path = getattr(args, "ca_file", None) or os.environ.get("GPM_CA_FILE")
+    if not path:
+        return True
+    import ssl
+
+    try:
+        return ssl.create_default_context(cafile=os.path.expanduser(path))
+    except (OSError, ssl.SSLError) as exc:
+        raise ConfigError(f"the CA file {path} cannot be read as PEM certificates: {exc}") from exc
+
+
 def _control(args: argparse.Namespace, method: str, path: str, body: Optional[dict] = None) -> int:
     """Every control verb is the same call with the admin key. Nothing is console-only, and
     nothing here is CLI-only either."""
@@ -359,6 +405,7 @@ def _control(args: argparse.Namespace, method: str, path: str, body: Optional[di
             headers={"Authorization": f"Bearer {key}"},
             json=body,
             timeout=120.0,
+            verify=_verify(args),
         )
     except httpx.HTTPError as exc:
         print(f"could not reach the control API at {url}: {exc}", file=sys.stderr)
@@ -375,6 +422,7 @@ def _key(args: argparse.Namespace) -> int:
     from .config import load_config
     from .keys import KeyStore
 
+    _startup_tls(args)
     config = load_config(args.config)
     path = config.auth.app_keys_file if args.role == "app" else config.auth.admin_keys_file
     if not path:
@@ -455,7 +503,7 @@ def _control_json(args: argparse.Namespace, method: str, path: str, body: Option
     url = getattr(args, "url", None) or os.environ.get("GPM_CONTROL_URL", "http://127.0.0.1:8081")
     try:
         response = httpx.request(method, f"{url}{path}", headers={"Authorization": f"Bearer {key}"},
-                                 json=body, timeout=120.0)
+                                 json=body, timeout=120.0, verify=_verify(args))
     except httpx.HTTPError as exc:
         return 0, {"error": "unreachable", "detail": f"could not reach the control API at {url}: {exc}"}
     try:
@@ -875,8 +923,10 @@ def _config(args: argparse.Namespace) -> int:
         key = os.environ.get("GPM_ADMIN_KEY")
         url = getattr(args, "url", None) or os.environ.get("GPM_CONTROL_URL", "http://127.0.0.1:8081")
         headers = {"Authorization": f"Bearer {key}"}
-        current = httpx.get(f"{url}/pool/config", headers=headers, timeout=30).json()
-        plan = httpx.post(f"{url}/pool/config/plan", headers=headers, json={"text": text}, timeout=60).json()
+        verify = _verify(args)
+        current = httpx.get(f"{url}/pool/config", headers=headers, timeout=30, verify=verify).json()
+        plan = httpx.post(f"{url}/pool/config/plan", headers=headers, json={"text": text}, timeout=60,
+                          verify=verify).json()
         if plan.get("errors"):
             print("\n".join(plan["errors"]), file=sys.stderr)
             return 1
@@ -915,7 +965,8 @@ def _status(args: argparse.Namespace) -> int:
         print("GPM_API_KEY is not set", file=sys.stderr)
         return 2
     url = args.url or os.environ.get("GPM_URL", "http://127.0.0.1:8080")
-    response = httpx.get(f"{url}/pool/status", headers={"Authorization": f"Bearer {key}"}, timeout=10.0)
+    response = httpx.get(f"{url}/pool/status", headers={"Authorization": f"Bearer {key}"}, timeout=10.0,
+                         verify=_verify(args))
     if response.status_code != 200:
         print(f"{response.status_code}: {response.text}", file=sys.stderr)
         return 1
@@ -940,6 +991,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="do not start a supervisor; serve from whatever host table already exists",
     )
+    tls.add_arguments(serve)
     serve.set_defaults(func=_serve)
 
     supervise = subparsers.add_parser("supervise", help="run the supervisor alone")
@@ -947,6 +999,7 @@ def main(argv: list[str] | None = None) -> int:
     supervise.add_argument("--log-level", default="info")
     supervise.add_argument("--exit-with", type=int, default=0, metavar="PID",
                            help=argparse.SUPPRESS)  # `gpm serve`'s own pid: stop once it is gone
+    tls.add_arguments(supervise)
     supervise.set_defaults(func=_supervise)
 
     forwarder = subparsers.add_parser(
@@ -954,10 +1007,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     forwarder.add_argument("--config", "-c", default="pool.yaml")
     forwarder.add_argument("--log-level", default="info")
+    tls.add_arguments(forwarder)  # serves nothing: the file it reads may need them to load
     forwarder.set_defaults(func=_forwarder)
 
     status = subparsers.add_parser("status", help="print the pool's status")
-    status.add_argument("--url", default=None)
+    _pool_address(status)
     status.set_defaults(func=_status)
 
     key = subparsers.add_parser("key", help="create, list and revoke keys")
@@ -966,6 +1020,7 @@ def main(argv: list[str] | None = None) -> int:
     key.add_argument("--label", default=None)
     key.add_argument("--key-id", default=None)
     key.add_argument("--config", "-c", default="pool.yaml")
+    tls.add_arguments(key)  # serves nothing: the file it reads may need them to load
     key.set_defaults(func=_key)
 
     lease = subparsers.add_parser("lease", help="open, close and list leases")
@@ -980,7 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="tighten the pool's all-in maximum per host-hour for this lease")
     lease.add_argument("--confirm", default=None,
                        help="extend: the new value again, since raising a limit is loosening")
-    lease.add_argument("--url", default=None)
+    _pool_address(lease)
     lease.set_defaults(func=_lease)
 
     workload = subparsers.add_parser(
@@ -1026,7 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
     workload.add_argument("--serve-example", default=None, choices=sorted(_serve_examples()),
                           help="print a starting serving plan and stop")
     workload.add_argument("--json", action="store_true", help="plan and show: the answer as data")
-    workload.add_argument("--url", default=None)
+    _pool_address(workload)
     workload.set_defaults(func=_workload)
 
     provisioner = subparsers.add_parser(
@@ -1054,7 +1109,7 @@ def main(argv: list[str] | None = None) -> int:
                                   "rented, hosted (default: rented; shared unless --no-borrow; hosted with "
                                   "--hosted-per-day)")
     provisioner.add_argument("--end-workloads", action="store_true", help="for revoke: end the workloads it made")
-    provisioner.add_argument("--url", default=None)
+    _pool_address(provisioner)
     provisioner.set_defaults(func=_provisioner)
 
     app_cmd = subparsers.add_parser(
@@ -1063,7 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
     app_cmd.add_argument("action", choices=["create", "list", "revoke"])
     app_cmd.add_argument("name", nargs="?", default=None)
     app_cmd.add_argument("--key-id", default=None, help="for revoke: that one key, not all of the app's")
-    app_cmd.add_argument("--url", default=None)
+    _pool_address(app_cmd)
     app_cmd.set_defaults(func=_app)
 
     stats_cmd = subparsers.add_parser("stats", help="requests, errors, latency, tokens and cost over a range (D196)")
@@ -1071,7 +1126,7 @@ def main(argv: list[str] | None = None) -> int:
     stats_cmd.add_argument("--by", choices=["app", "model", "host", "provider", "kind", "priority", "keep_on", "route"],
                            default=None)
     stats_cmd.add_argument("--bucket", choices=["hour", "day"], default=None)
-    stats_cmd.add_argument("--url", default=None)
+    _pool_address(stats_cmd)
     stats_cmd.set_defaults(func=_stats)
 
     ca = subparsers.add_parser("ca", help="make the pool's client CA, for workloads' client certificates (D117)")
@@ -1086,14 +1141,14 @@ def main(argv: list[str] | None = None) -> int:
     config_cmd.add_argument("--yes", action="store_true", help="confirm a change that loosens a limit")
     config_cmd.add_argument("--confirm", default=None,
                             help="for rollback to a version that turns containers on: the pool's name")
-    config_cmd.add_argument("--url", default=None)
+    _pool_address(config_cmd)
     config_cmd.set_defaults(func=_config)
 
     host_test = subparsers.add_parser("host-test", help="test an unsaved host definition; saves nothing")
     host_test.add_argument("base_url")
     host_test.add_argument("--workers", type=int, default=1)
     host_test.add_argument("--capability", action="append", default=[])
-    host_test.add_argument("--url", default=None)
+    _pool_address(host_test)
     host_test.set_defaults(func=_host_test)
 
     host = subparsers.add_parser("host", help="prepare, drain, release or park a rented host")
@@ -1113,31 +1168,31 @@ def main(argv: list[str] | None = None) -> int:
     host.add_argument("--offer-id", default=None, help="prepare: rent exactly this offer from `gpm market`")
     host.add_argument("--kind", choices=["interruptible", "on_demand"], default=None,
                       help="prepare: bid for it, or pay the listed price so it cannot be outbid")
-    host.add_argument("--url", default=None)
+    _pool_address(host)
     host.set_defaults(func=_host)
 
     machines = subparsers.add_parser(
         "machines", help="what each machine has done for this pool; spends nothing"
     )
-    machines.add_argument("--url", default=None)
+    _pool_address(machines)
     machines.set_defaults(func=lambda a: _control(a, "GET", "/pool/machines"))
 
     plan = subparsers.add_parser("plan", help="what the supervisor would do; spends nothing")
-    plan.add_argument("--url", default=None)
+    _pool_address(plan)
     plan.set_defaults(func=lambda a: _control(a, "GET", "/pool/plan"))
 
     events = subparsers.add_parser("events", help="the decision log, with the numbers behind it")
     events.add_argument("--limit", type=int, default=50)
-    events.add_argument("--url", default=None)
+    _pool_address(events)
     events.set_defaults(func=lambda a: _control(a, "GET", f"/pool/events?limit={a.limit}"))
 
     market = subparsers.add_parser("market", help="the live market through your policy; spends nothing")
     market.add_argument("--hours", type=float, default=4.0)
-    market.add_argument("--url", default=None)
+    _pool_address(market)
     market.set_defaults(func=lambda a: _control(a, "GET", f"/pool/market/preview?hours={a.hours}&search=true"))
 
     spending = subparsers.add_parser("spending", help="what hosted APIs and rented bursts cost, today and this month")
-    spending.add_argument("--url", default=None)
+    _pool_address(spending)
     spending.set_defaults(func=lambda a: _control(a, "GET", "/pool/spending"))
 
     balance = subparsers.add_parser(
@@ -1146,16 +1201,16 @@ def main(argv: list[str] | None = None) -> int:
                          help="list; read: ask the providers now; set: type what is left now; clear: forget it")
     balance.add_argument("account", nargs="?", default=None, help="hosted:<host id> or rented:<connection>")
     balance.add_argument("--usd", type=float, default=None, help="set: the dollars left in the account now")
-    balance.add_argument("--url", default=None)
+    _pool_address(balance)
     balance.set_defaults(func=_balance)
 
     account = subparsers.add_parser("account", help="is the provider credential valid; spends nothing")
-    account.add_argument("--url", default=None)
+    _pool_address(account)
     account.set_defaults(func=lambda a: _control(a, "GET", "/pool/account"))
 
     down = subparsers.add_parser("down", help="destroy every rented host now, verified")
     down.add_argument("--all", action="store_true", required=True)
-    down.add_argument("--url", default=None)
+    _pool_address(down)
     down.set_defaults(func=lambda a: _control(a, "POST", "/pool/down"))
 
     args = parser.parse_args(argv)

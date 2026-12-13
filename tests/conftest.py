@@ -147,3 +147,19 @@ def no_rocm_sets(monkeypatch):
     carried = sizing.agent_carries
     monkeypatch.setattr(sizing, "agent_carries", lambda engine, platform: False if platform.endswith("-rocm")
                         and carried(engine, platform) is not None else carried(engine, platform))
+
+
+@pytest.fixture(autouse=True)
+def _no_startup_tls(monkeypatch):
+    """Every test starts with no certificate given at startup (D368): `gpm serve` or
+    `gpm supervise` run in a test lays its flags over every later read of a file in the process,
+    and the machine's own environment names none for any test."""
+    from gpm_server import tls
+
+    for scope in tls._NAMES.values():
+        for _, _, env in scope.values():
+            monkeypatch.delenv(env, raising=False)
+    monkeypatch.delenv("GPM_CA_FILE", raising=False)
+    tls.set_startup(None)
+    yield
+    tls.set_startup(None)

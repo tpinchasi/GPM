@@ -149,7 +149,8 @@ def test_the_supervisor_starts_where_the_event_loop_takes_no_signal_handlers(mon
 
     monkeypatch.setattr(gpm_server.supervisor, "run", run)
     monkeypatch.setattr(gpm_server.state, "open_database", lambda config: types.SimpleNamespace(close=lambda: None))
-    monkeypatch.setattr(cli, "load_config", lambda path: object())
+    no_tls = types.SimpleNamespace(tls_certfile=None, tls_keyfile=None, tls_keyfile_password_file=None)
+    monkeypatch.setattr(cli, "load_config", lambda path: types.SimpleNamespace(control=no_tls))
     assert cli._supervise(types.SimpleNamespace(config="pool.yaml")) == 0
     assert ran == ["pool.yaml"]
 

@@ -85,6 +85,7 @@ from ..hubbuilds import HubUnavailable, valid_search
 from ..keys import verify
 from ..ledger import LeaseRefused
 from ..pytorch_builds import tasks as pytorch_tasks
+from ..tls import sources as tls_sources
 from ..translate import OPENAI_VOICES
 from . import agents
 from .service import Supervisor
@@ -1428,7 +1429,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if store() is None:
             return _error(400, "no_config_file", "this pool was not started from a file")
         text, version = store().read()
-        return JSONResponse({"text": text, "version": version, "path": str(store().path)})
+        # Where each TLS setting in force came from: a certificate given at startup is not in
+        # the file (D368).
+        return JSONResponse({"text": text, "version": version, "path": str(store().path),
+                             "tls_sources": tls_sources(supervisor.config)})
 
     @app.post("/pool/config/validate")
     async def validate_config(request: Request) -> JSONResponse:
@@ -1443,7 +1447,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         images = [] if candidate is None else await supervisor.image_check_warnings(candidate)
         # And a rented build whose image is known not to load its architecture (D366).
         images += [] if candidate is None else await supervisor.architecture_warnings(candidate)
-        return JSONResponse({"ok": not errors, "errors": errors, "warnings": ([warning] if warning else []) + images})
+        return JSONResponse({"ok": not errors, "errors": errors, "warnings": ([warning] if warning else []) + images,
+                             "tls_sources": {} if candidate is None else tls_sources(candidate)})
 
     @app.post("/pool/config/plan")
     async def plan_config(request: Request) -> JSONResponse:

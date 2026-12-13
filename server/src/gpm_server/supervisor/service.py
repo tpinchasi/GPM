@@ -504,11 +504,13 @@ class Supervisor:
         import subprocess
 
         from ..processes import detached, pool_command
+        from ..tls import startup as startup_tls
 
         state_dir = Path(self.config.request_log).expanduser().resolve().parent
         out = open(state_dir / "gpm-forwarder.log", "ab")
         child = subprocess.Popen(
-            pool_command("forwarder", "-c", str(self.config_path)),
+            # With the certificates given at startup: the file it reads may need them to load.
+            pool_command("forwarder", "-c", str(self.config_path), *startup_tls().flags),
             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **detached(),
         )
         out.close()
@@ -2783,6 +2785,8 @@ async def run(config: PoolConfig, database: Database, config_path: Optional[str]
     """Run a supervisor until cancelled, with the control API beside it when a key exists."""
     import uvicorn
 
+    from ..tls import path as tls_path
+    from ..tls import read_password
     from .control import create_control_app
 
     supervisor = Supervisor(config, database, config_path=config_path)
@@ -2797,8 +2801,9 @@ async def run(config: PoolConfig, database: Database, config_path: Optional[str]
                     create_control_app(supervisor, config),
                     host=config.control.host,
                     port=config.control.port,
-                    ssl_certfile=config.control.tls_certfile,
-                    ssl_keyfile=config.control.tls_keyfile,
+                    ssl_certfile=tls_path(config.control.tls_certfile),
+                    ssl_keyfile=tls_path(config.control.tls_keyfile),
+                    ssl_keyfile_password=read_password(config.control.tls_keyfile_password_file),
                     # Its own scheme and client, never a proxy's say-so: a plain-HTTP proxy on this
                     # machine could otherwise claim HTTPS for a credential sent in clear (T26).
                     proxy_headers=False,

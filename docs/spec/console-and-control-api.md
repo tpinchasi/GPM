@@ -87,6 +87,47 @@
 - **Secrets never reach the browser.** The console shows only "set ✓ / missing ✗" against the
   environment variable or file a secret is read from.
 
+### 1.1 HTTPS on the router and the control API
+
+Both listeners — the router (`listen`) and the control API with the console (`control`) — serve
+HTTPS where they are given a certificate and its key, and **off loopback they must be**: a file
+whose listener is off loopback without both is refused at load.
+
+A certificate is given in the file or when the process starts, and the most specific wins: a
+flag, then the environment, then the file.
+
+| Startup flag (`gpm serve`, `gpm supervise`) | Environment | File | For |
+|---|---|---|---|
+| `--tls-certfile`, `--tls-keyfile` | `GPM_TLS_CERTFILE`, `GPM_TLS_KEYFILE` | `listen.tls_certfile`, `listen.tls_keyfile` | Both listeners: the router, and the control API unless it is given its own |
+| `--control-tls-certfile`, `--control-tls-keyfile` | `GPM_CONTROL_TLS_CERTFILE`, `GPM_CONTROL_TLS_KEYFILE` | `control.tls_certfile`, `control.tls_keyfile` | The control API and console alone |
+| `--tls-keyfile-password-file`, `--control-tls-keyfile-password-file` | `GPM_TLS_KEYFILE_PASSWORD_FILE`, `GPM_CONTROL_TLS_KEYFILE_PASSWORD_FILE` | `listen.tls_keyfile_password_file`, `control.tls_keyfile_password_file` | A file holding an encrypted key's password |
+
+- **By layer first.** For the control API a flag (its own, then both listeners') outranks the
+  environment (its own, then both listeners'), which outranks the file. A certificate and its key
+  are given together within a layer; one without the other is refused.
+- **A password is only ever read from a file**, never given as a value: a value on a command line
+  is in every process listing, and one in the pool's file is in its history. It is never logged.
+  The password file given at startup that is most specific is taken — the control API's own
+  before both listeners', then a flag before the environment — whether the key came from
+  startup or from the file; the file's password never opens a key given at startup.
+- **The same rules hold whichever said it.** What was given at startup is laid over the file each
+  time the file is read — at start, on each reload, and when a candidate is validated or planned —
+  so the off-loopback rule and `listen.client_ca_certfile`'s need of TLS apply to it, and the
+  links the pool builds to itself (Try a model, a workload's connection) say `https`.
+- **`gpm serve` passes its flags to the supervisor it starts**, and the supervisor to the
+  forwarder it starts; each inherits the environment. Paths only cross the command line.
+  `gpm forwarder` and `gpm key`, which read the file but serve nothing, take the same flags, for
+  a file that loads only with them.
+- **Checked before anything is bound.** Each listener's files must be readable and load as a pair,
+  and an encrypted key must open with its password; what is wrong is said in words (a file missing,
+  a key not the certificate's, an encrypted key with no password file, a wrong password), naming
+  paths, never what the files hold. A certificate that ends within 14 days, or has ended, is warned
+  of with its date, never refused. `gpm serve` checks both before starting the supervisor.
+- **Where each came from** — `flag`, `environment` or `file` — is in `GET /pool/config` and the
+  validate answer, `tls_sources`.
+- **A renewed certificate is served from the next restart** of the process that serves it — the
+  router for `listen`, the supervisor for `control` (§3): the server loads it when it binds.
+
 ## 2. Screens
 
 | Screen | Shows | Does |
@@ -176,6 +217,7 @@ finally **join**, **park** or **destroy**.
 | The pool's model set or context length | Each host is asked for its new models and serves those it already can while the rest are fetched; a model is routed to a machine once it can be served there, and a machine that can serve none leaves routing until one is ready — a rented one until all are (D277); worker counts recomputed — all shown in plan |
 | Catalog | Next request; affected (host, model) pairs re-prepared |
 | Router listen address, TLS | Restart of the **router** process only. Rented hosts are unaffected |
+| Control API address, TLS (a renewed certificate too) | Restart of the **supervisor** process only (§1.1) |
 
 Both processes follow the file. The supervisor applies a change on its next pass; the router re-reads the file in the background, off the request path, and serves under it from then on — the model set it reports, the app keys, the limits (D113). A file that does not load leaves both running as they were.
 
