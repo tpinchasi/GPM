@@ -205,7 +205,8 @@ SPLITS = (1, 2, 4, 8)
 #: the family read from the model's own `config.json` (`model_type`), on this machine. The pool
 #: sends only a name from this table; the flags are written here and nowhere else, so nothing the
 #: pool says becomes part of a command (D41). A family missing from an option's row starts
-#: without it, and says so. Parser names checked against vLLM v0.29.0's registries.
+#: without it, and says so; a row of `*` is every family's. Parser names checked against vLLM v0.29.0's
+#: registries.
 OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
     # Lets an app send `tools` and get tool calls back as structured `tool_calls`.
     "tool_calling": {
@@ -220,6 +221,11 @@ OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
         "gemma4": ("--reasoning-parser", "gemma4"),
         "qwen3": ("--reasoning-parser", "qwen3"),
         "qwen3_moe": ("--reasoning-parser", "qwen3"),
+    },
+    # Spreads a mixture-of-experts model's experts across the cards it runs on; takes no value, and
+    # does nothing for a model with no experts — so every family (`*`) has it, a new one included.
+    "expert_parallel": {
+        "*": ("--enable-expert-parallel",),
     },
 }
 
@@ -604,7 +610,7 @@ def option_flags(options: Sequence[str], family: Optional[str]) -> tuple[list[st
     for option in options:
         if option not in OPTIONS:
             raise ValueError(f"unknown option {option!r}; known: {sorted(OPTIONS)}")
-        row = OPTIONS[option].get(family or "")
+        row = OPTIONS[option].get(family or "", OPTIONS[option].get("*"))
         if row is None:
             missing.append(option)
             continue

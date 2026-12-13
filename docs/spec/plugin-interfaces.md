@@ -341,14 +341,16 @@ still set `engine_start`; one written for a *different* engine is refused at loa
 ### Named options of an engine's own start (D100)
 
 An engine may declare **named options** — `EngineOption(label, families)` — that its own start
-can switch on. vLLM offers two:
+can switch on. vLLM offers three:
 
 | Option | What an app gets | Families (`model_type`) |
 |---|---|---|
 | `tool_calling` | `tools` in a request, `tool_calls` in the reply | `gemma4`, `gpt_oss`, `qwen2`, `qwen3`, `qwen3_moe` |
 | `reasoning` | a thinking model's reasoning apart from its answer | `gemma4`, `qwen3`, `qwen3_moe` |
+| `expert_parallel` | a mixture-of-experts model's experts spread across the machine's cards (`--enable-expert-parallel`, no value; nothing for a model with no experts) | every family (`*`) |
 
-`rented.engine_options` names the ones in force; a name the engine does not offer is refused at
+`rented.engine_options` names the ones in force, and `rented.profile_engine_options.<profile>` more
+for one profile's machines (D366), held to the same rules; a name the engine does not offer is refused at
 load, and so is naming any beside an `engine_start` (which replaces the engine's own start). The
 pool writes each **name** into the machine's start (`vllm-start … --option tool_calling`); the
 agent's launcher holds the flags, and chooses them per model by the family in that model's own
@@ -452,6 +454,56 @@ chosen for is given up with the reason (D146).
 A machine that can run none is refused **before it is bid on**. `image:` alone still means one
 build for every machine, and the driver floor in the offer policy is then what keeps an unusable
 machine out.
+
+**A profile may name its own image** (`rented.profile_images.<profile>`, D366): the
+shared lease's machines of that profile start from it instead of their engine's — the tracked line,
+`image:` or `images:` — while every other profile keeps its engine's, the tracked release still
+tracked. It is one image, **pinned by digest** (`repo:tag@sha256:<64 hex>` or `repo@sha256:…`; a
+bare tag is refused at load), with optional `capabilities` said as `images:` says them and checked
+by the host's agent alike (D146). It says no platform — it is taken for the engine's first, so a
+profile whose machines are searched for first on a platform whose image the engine names apart is
+refused at load, and a later such platform is not searched for it (D309) — and no driver floor:
+the search's `min_driver_version` keeps unusable machines out. Refused for a container profile (its
+build is its image) and for an engine whose agent installs it on the machine (no image of its own).
+A workload's machines start from their engine's image. `rented.profile_engine_options.<profile>`
+adds named options of the engine's own start for that profile's machines, from the same closed list
+`engine_options` takes and held to the same rules (refused beside an `engine_start`); vLLM offers
+`expert_parallel` (`--enable-expert-parallel`, every model family: it does nothing for a model with
+no experts). A rented host's record keeps the image it was started from, so a restarted supervisor
+follows the machine, not the file.
+
+**An image is not chosen for builds whose architecture it is known not to load**
+(D366; vLLM's images). Two facts are read off every request path, by the supervisor:
+what a build needs — the architectures its hub repository's configuration names (the hub's
+`/api/models/<repo>?expand[]=config`, `config.architectures`), asked without a credential at the
+directory's pace and kept by repository, read again after a week — and what an image loads — for an image whose tag names a
+vLLM release (`vllm/vllm-openai:vX.Y.Z`, with `-cuNNN`, `vllm/vllm-openai-rocm:vX.Y.Z`, with
+`-rocm…`; a digest after it allowed), the keys of the tables in vLLM's model registry at that
+release's tag (`vllm/model_executor/models/registry.py` on GitHub's raw host, `architectures.REGISTRY_URL`),
+read as text by a strict pattern within 2 MiB, never run, kept by release (a release's file never
+changes). Both are read for the shared lease's rented builds and every workload's machines' builds,
+only what is missing, at most every 15 minutes for what could not be read. **A build is lacking on
+an image** only where the image's release lists none of the architectures its configuration names
+(the engine loads the first it supports), each a generative class (`…ForCausalLM`,
+`…ForConditionalGeneration`): the engine makes sequence classifiers, reward and pooling models from
+those, so any other class, unlisted, is unknown. Among the images a machine could start from, one
+known lacking a build is not chosen — the offer refused before its bid where none is left —
+and where every candidate is such an image, the machine is not rented and no market is asked: the
+refusal (*the vllm image this machine would start from (…) does not list …, which … needs; name an
+image for its profile (rented.profile_images.<profile>) or wait for a vllm release that lists it*)
+is the acquire step's `architecture`, the market view's `next_host.architecture`, a `rent_refused`
+event when it changes, and the last refusal. **Unknown never refuses**: a gated, absent or
+unreachable repository, a registry not reached, a text that does not read as one, or a tag naming
+no release — a profile's own image always — leaves the choice as it was. `gpm config validate`,
+`plan` and the hub models' Add say it as a warning, and say once what could not be checked
+(*architecture not checked: …*), reading what is missing first for at most 8 s. An owned vLLM host is
+not checked; and an architecture the engine loads through its Transformers fallback, not in its
+registry, is refused — such a model is rented through a profile's own image.
+
+**A profile's own image may become unneeded**: where the first image the engine would start the
+profile's machines from is known to list every architecture of its builds, each known, the pool says
+so once (event `profile_image_unneeded`; the profile's `image_unneeded` in `GET /pool/status`'s
+`engine.profiles`, shown on the Profiles tab). It never removes the image.
 
 **Every image is taken to be built for the platforms its engine says** (D303): the tracked line,
 the shipped default, `image:` and each entry of `images:` alike — and a container build's own

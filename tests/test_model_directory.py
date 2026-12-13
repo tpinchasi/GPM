@@ -157,7 +157,7 @@ def test_a_refresh_reads_ollamas_library_and_the_pools_models_on_the_hub(pool):
     assert builds[0]["repo"] == "google/gemma-4-26B-A4B-it"
     nvfp4 = next(b for b in builds if b["repo"] == NVFP4)
     assert nvfp4["precision"] == "NVFP4" and nvfp4["full_speed_on"] == "Blackwell"
-    assert nvfp4["options"] == ["reasoning", "tool_calling"], "the optional config, per build"
+    assert nvfp4["options"] == ["expert_parallel", "reasoning", "tool_calling"], "the optional config, per build"
     assert nvfp4["size_estimated"] is False, "sized from its own file listing"
 
 
@@ -378,7 +378,7 @@ def test_the_status_offers_each_engines_options_and_says_which_are_on(pool):
     with pool.admin() as http:
         engine = http.get("/pool/status").json()["engine"]
     assert engine["offers"]["vllm"]["builds_on_hub"] is True
-    assert set(engine["offers"]["vllm"]["options"]) == {"tool_calling", "reasoning"}
+    assert set(engine["offers"]["vllm"]["options"]) == {"tool_calling", "reasoning", "expert_parallel"}
     assert "gemma4" in engine["offers"]["vllm"]["options"]["tool_calling"]["families"]
     assert engine["offers"]["ollama"] == {
         "kinds": ["chat", "embed"], "builds_on_hub": False, "splits_across_cards": False, "options": {},

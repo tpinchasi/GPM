@@ -3220,6 +3220,7 @@ function profileCard(status, d, profile, i, draw) {
       el("tbody", {}, ...rows)) : el("p", { class: "muted" }, "Holds nothing yet — add a model below."),
     engine === "container" ? containerLine(status, profile) : null,
     splitsAcross(status, d, profile, draw, engine),
+    profileOwnLine(profile),
     el("div", { class: "row" }, needsLine(profile.models, profile.cards || 1),
       profile.several && engine === "vllm" && profile.models.length > 1
         ? el("span", { class: "muted" }, "· one vLLM process per model, the card's memory split between them") : null),
@@ -3286,6 +3287,20 @@ function needsLine(models, cards = 1) {
 
 const profileName = (model) => model.replace(/[^A-Za-z0-9 ._-]+/g, "-").slice(0, 40);
 
+// A profile's own image and engine options (rented.profile_images, rented.profile_engine_options),
+// where the file names them: shown, and kept by a save; changed in the file. Where the engine's own
+// image would now do, the pool says the pin may be removed — it never removes it.
+function profileOwnLine(profile) {
+  const own = profile.own;
+  if (!own || (!own.image && !own.options.length)) return null;
+  return el("div", { class: "row" },
+    own.image ? el("span", {}, el("span", { class: "muted" }, "starts from its own image "),
+      el("span", { class: "mono" }, own.image.image),
+      own.image.capabilities && own.image.capabilities.length
+        ? el("span", { class: "muted" }, ` (carries ${own.image.capabilities.join(", ")})`) : null) : null,
+    own.options.length ? el("span", { class: "muted" }, `${own.image ? " · " : ""}engine options: ${own.options.join(", ")}`) : null,
+    own.unneeded ? el("span", { class: "muted" }, ` · ${own.unneeded}`) : null);
+}
 // The profiles in the file, or — before a pool has any — the placement in force written as
 // profiles, so that saving without touching them changes only the words, not what is rented.
 function profilesFromStatus(status, rented) {
@@ -3298,6 +3313,8 @@ function profilesFromStatus(status, rented) {
       migrated: false,
       profiles: e.profiles.map((p) => ({
         name: p.name, rented: p.rented, several: p.models.length > 1, cards: p.cards_per_copy || 1,
+        // Its own image and engine options, kept by the save as they are in the file.
+        own: { image: p.image || null, options: p.engine_options || [], unneeded: p.image_unneeded || null },
         models: p.models.map((m) => ({ ...row(m.model, m.build), size_gb: m.size_gb ?? about(m.model, m.build).size_gb ?? null })),
       })),
     };
@@ -3719,7 +3736,7 @@ function optionBox(key, option, chosen, disabled, redraw) {
       redraw();
     } });
   return el("label", { class: "pick option" }, box, el("span", {}, option.label),
-    el("span", { class: "muted" }, ` — for ${option.families.join(", ")}`));
+    el("span", { class: "muted" }, ` — for ${option.families.includes("*") ? "every model" : option.families.join(", ")}`));
 }
 
 async function saveEngine(event, note) {
@@ -4282,6 +4299,11 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   // Nor for one whose image failed on a rented machine before (D331): cleared on Models.
   if (next.failed_image) {
     return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.failed_image}.`);
+  }
+  // Nor for one whose every image is known not to load a build's architecture: a profile's own image
+  // (rented.profile_images) or a newer release is the way out.
+  if (next.architecture) {
+    return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.architecture}.`);
   }
   const raised = searched.min_gpu_memory_gb > typed.min_gpu_memory_gb || searched.min_disk_gb > typed.min_disk_gb
     || (searched.gpus_multiple_of || 1) > (typed.gpus_multiple_of || 1);

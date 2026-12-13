@@ -108,6 +108,12 @@ class VllmEngine:
             label="reasoning — a thinking model's reasoning returned apart from its answer",
             families=("gemma4", "qwen3", "qwen3_moe"),
         ),
+        # Any family (`*`): the flag takes no value, and does nothing for a model with no experts
+        # (D366) — for a mixture-of-experts model new enough that no family table names it.
+        "expert_parallel": EngineOption(
+            label="expert parallel — a mixture-of-experts model's experts spread across the machine's cards",
+            families=("*",),
+        ),
     }
 
     def default_start_command(

@@ -677,7 +677,9 @@ class Workloads:
         cannot = fleet.unsized_refusal(models, builds, cards) or (
             None if platforms else fleet.no_platform_refusal(models, dict(builds), cards_per_copy=cards)) or (
             # Nor one whose image failed on a rented machine before (D331).
-            fleet.failed_image_refusal(models, dict(builds)))
+            fleet.failed_image_refusal(models, dict(builds))) or (
+            # Nor one whose every image is known not to load a build's architecture (D366).
+            fleet.architecture_refusal(models, dict(builds)))
         found = await fleet._offers(search, kinds) if cannot is None else []
         # What this search alone did (D317): read off its answer, never the fleet's last search,
         # which a search run meanwhile replaces — and which may say where the pool rents.
