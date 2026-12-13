@@ -66,9 +66,10 @@ the source.
 - Use plain, descriptive names; no internal jargon or staging tags.
 - The owner usually prefers the simpler mechanism when one exists — offer it first, and state
   plainly what it gives up.
-- **The repository is public** (since 2026-10-06): every push, branch, pull request and tag is
-  published. The adopter-internal files listed in STATUS.md are still an open owner decision. Do
-  not push without being asked.
+- **The repository is private again** (since 2026-12-13; public 2026-10-06 to 2026-12-12, so
+  everything pushed before then stayed published). The public, open-source version is
+  **GPM-Lite** (github.com/tpinchasi/GPM-Lite): every push there is published. Do not push to
+  either without being asked.
 
 ## No secret reaches the repository
 

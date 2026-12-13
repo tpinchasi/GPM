@@ -7,7 +7,7 @@
 > why things are as they are is in [docs/decisions.md](docs/decisions.md). Earlier versions of this
 > file, with the day-by-day narrative they held, are in git history (cleaned 2026-11-24).
 
-## Current state — 2026-12-12
+## Current state — 2026-12-13
 
 **Released: v0.45.0** (2026-11-24, marked Latest, PR #104): gpm-server 0.45.0, gpm-client 0.9.0,
 gpm-agent 0.19.0, wheels and `SHA256SUMS` attached, checked after download and installed from the
@@ -37,7 +37,7 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 [docs/decisions.md](docs/decisions.md), and the day-by-day narrative this file held in git history
 (STATUS.md at 61642d6).
 
-**Merged 2026-12-10 to 2026-12-12** (#235–#266):
+**Merged 2026-12-10 to 2026-12-13** (#235–#273):
 
 | PR | What | Decisions |
 |---|---|---|
@@ -67,9 +67,16 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 | #264 | Every restart of a rented host's engine carries `rented.context_length`, now bounded 256..1,048,576 (found in the vLLM benchmark: vLLM started at 262,144 tokens and exited) (gpm-server 0.144.0) | — |
 | #265 | The best model as an ordered list, the first ready answering; video chosen by what a clip starts from (`text`, `image`, `reference_images`, `speech_track`, `source_video`); `gpm-mcp` 0.3.0 reads `/pool/status` again for each call (gpm-server 0.145.0) | D362 |
 | #266 | A resize up whose engine is still reloading counts as made (found in the vLLM benchmark, where a resize up on the 31B model was counted failed) (gpm-server 0.146.0) | — |
+| #267 | This file updated for 2026-12-12 | — |
+| #268 | RE-USE's network leaves GPM: the `pytorch` engine imports `semamba-torch` from PyPI, set 2.15.0.5 (gpm-agent 0.82.0, gpm-server 0.147.0) | D363 |
+| #269 | Five findings of a live rented check of a container build: no card smaller than a build's stated memory; no volume on a RunPod disk outside the models directory (gpm-server 0.148.0) | D364, D365 |
+| #270 | A model profile's own image and engine options (`rented.profile_images`, `rented.profile_engine_options`); a rented vLLM machine never started from an image known not to load its builds' architecture; vLLM's `expert_parallel` (gpm-server 0.149.0, gpm-agent 0.83.0) | D366 |
+| #271 | A build its engine's set cannot serve waits while the engine moves to the set that can; that set installed at once and switched to without the idle wait (gpm-server 0.150.0, gpm-agent 0.84.0) | D367 |
+| #272 | HTTPS settings at startup (`--tls-certfile`/`--tls-keyfile`, `--control-tls-*`, `GPM_TLS_*`, a key's password from a file, certificates checked before binding); the SDK and CLI trust a private CA (`verify=`, `GPM_CA_FILE`, `--ca-file`) (gpm-server 0.151.0, gpm-client 0.28.0) | D368 |
+| #273 | A workload naming a profile starts from the profile's image, with its engine options (gpm-server 0.152.0) | D369 |
 
-`main` is at **abd88c5: gpm-server 0.146.0, gpm-agent 0.81.0, gpm-client 0.27.0, gpm-mcp 0.3.0**,
-unreleased since v0.45.0.
+`main` is at **5bb2a37: gpm-server 0.152.0, gpm-agent 0.84.0, gpm-client 0.28.0, gpm-mcp 0.3.0**,
+unreleased since v0.45.0, and **deployed to the owner's pool 2026-12-13 21:30**.
 
 **Run live, 2026-12-11 and 2026-12-12** (through the owner's pool):
 - **S27, a talking picture on the Mac — passed** (2026-12-11): `kandinsky-s2v-lite`, a 4.8 s clip at
@@ -124,9 +131,10 @@ unreleased since v0.45.0.
 1. **The owner's answers** to the first three open decisions below: `semamba-torch`'s public
    repository and PyPI publisher, where the HunyuanVideo-Foley image is stored given its licence,
    and the `pool.best` draft; and a new Anthropic key (below).
-2. **`feat/tls-at-startup`** (committed, not pushed): the owner's word to push it; at merge, number
-   `D368` and raise gpm-server and gpm-client (`verify=False` is now refused, a
-   behaviour change for `gpm-client`). Not run against a real certificate authority's certificate.
+2. **Ergo on 8 cards** (`ergo-bf16`, profile `high-end-llm`): pin vLLM's Ergo image by digest in
+   `rented.profile_images.high-end-llm` (with `profile_engine_options: [expert_parallel]`) before
+   any lease; until then the architecture check refuses it before any market. D368's HTTPS is not
+   yet run against a real certificate authority's certificate.
 3. **Building on vLLM**, the benchmark's verdict (8.0× Ollama's figure at 32 and 64 requests at
    once, 2.5× at 7; [docs/economics.md](docs/economics.md)): propose to the owner what follows —
    which rented chat profiles move to vLLM by default, and the concurrency such a host is given and
@@ -474,7 +482,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
-| 2026-12-13 | **`feat/tls-at-startup` built** (committed, not pushed; decision `D368` and versions to be numbered at merge), at the owner's "https for the UI and all the REST endpoints and the ability to set the SSL certificate during startup": `--tls-certfile`/`--tls-keyfile` (both listeners) and `--control-tls-…` on `gpm serve`/`gpm supervise` (and `GPM_TLS_*`), flag over environment over the file, laid over the file at every read; an encrypted key's password from a file only; each certificate checked before binding, with a warning 14 days before it ends; `verify=`/`GPM_CA_FILE` in the SDK and `--ca-file` in the CLI, verification never off. Reviewed by an independent reviewer (three bugs, a minor leak of one byte in an error, nits — fixed). |
+| 2026-12-13 | **#271–#273 merged and deployed** (gpm-server 0.152.0, every agent 0.84.0). D367 (rebased; a review finding fixed: a switch that did not happen is kept across an agent restart). D368, HTTPS at startup, at the owner's "https for the UI and all the REST endpoints and the ability to set the SSL certificate during startup" (reviewed: three bugs, one byte of a password in an error, nits — fixed; one CI shard failed on a timing test unrelated to it, made to poll in #273). D369, a workload's profile image (review finding fixed: a profile edited to another engine shapes nothing). The owner's `ergo-bf16` (profile `high-end-llm`) is refused before any market until vLLM's Ergo image is pinned in `rented.profile_images` (the newest numbered vLLM, v0.35.0, lacks `ErgoForCausalLM`). **GPM is private again; GPM-Lite** (github.com/tpinchasi/GPM-Lite, public, Apache-2.0, fresh history, upstream of GPM from now on) is being cut from main locally — nothing pushed. |
 | 2026-12-13 | **`feat/profile-image` built** (committed, not pushed; decision `D366` and versions to be numbered at merge): `rented.profile_images` / `rented.profile_engine_options` per profile, vLLM's `expert_parallel` option, the architecture check before a rented vLLM machine is bid on (hub config × vLLM's registry by release; unknown never refuses), warnings in validate/plan/Add, and the "pin may go" note. Full suite green offline. |
 | 2026-12-12 | **Evening: the container-build check's findings fixed on `fix/container-build-findings`** (gpm-server 0.148.0, committed, not pushed; decisions D364 and D365 to be numbered at merge). A card build's `needs.memory_gb` is the least card it is rented on; a ready rented container host's detail shows its build loaded; a closed lease's `hours_left` stops at its close and its `dollars_left` is null; RunPod gives no volume where the whole disk lies outside the models directory; `gpm config plan` says no download for a host out of service. Reviewed by an independent reviewer (two findings, both fixed). |
 | 2026-12-12 | **Afternoon: #262–#266 merged and deployed** (main abd88c5: gpm-server 0.146.0, gpm-agent 0.81.0, gpm-mcp 0.3.0; D361, D362; deployed about 17:02 at 0.145.0 and about 18:30 at 0.146.0, every agent 0.81.0): a `pytorch` request short of memory unloads the engine's idle builds first (D361, found live: six text-to-sound requests refused `does_not_fit`); every restart of a rented engine carries `rented.context_length`, bounded 256..1,048,576 (#264); the best model as an ordered list and video chosen by what a clip starts from, `gpm-mcp` reading `/pool/status` per call (D362); a resize up whose engine is still reloading counts as made (#266). **The vLLM benchmark** on one rented RTX A6000 48 GB: vLLM in FP8 at 386–387 aggregate tok/s at 32 and 64 requests against Ollama's 48.3 at 7 (8.0×; 2.5× at 7) — build on vLLM by the pre-registered rule; recorded in docs/economics.md and decisions.md's verified facts; $1.67 of the $8 cap spent. **D323's late-charge check passed**: RunPod's late `reported` rows for lease-6bde883c first read about 51 minutes after each release, partial, then about an hour after (A5000 pod $0.0377 estimated → $0.0358 reported, A40 pod $0.1213 → $0.1231); RunPod's cap margin now 10% (Vast 10%, Verda 25%, `reports_none`). Live: recording cleanup with `speech-clean` (a 12.9 s Hebrew note in 54–64 s; helps `speech-he` at −10 dB, 70% → 52% word error, not at +3 dB) and `pool.enhancements` turned on (600 s); Gemma 4 E4B transcribes English at 7% word error (10% noisy), `speech-he` cannot, so English goes to Gemma by chat and Whisper turbo is not installed (the owner's rule); gpm-chat's `make_sound` tool (a411be1). Drafts kept local: `semamba-torch` (RE-USE out of GPM) and the HunyuanVideo-Foley image. Open: `semamba-torch`'s repository and PyPI publisher, the image's storage given its licence, the `pool.best` draft, a new Anthropic key (`401` since 2026-12-08). |
