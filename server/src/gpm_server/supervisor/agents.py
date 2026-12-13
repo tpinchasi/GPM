@@ -603,8 +603,9 @@ def inputs_said(models: Optional[dict[str, Any]], tags: Iterable[str]) -> dict[s
 
 def model_trouble(models: Optional[dict[str, Any]], tags: Iterable[str]) -> Optional[str]:
     """Why the models of `tags` are not there, in the agent's words, with how often it has tried
-    and when it tries next — what a host's `last_error` says while it fails. None where the agent
-    reports no failure for any of them."""
+    and when it tries next — what a host's `last_error` says while it fails; else why one is held
+    back while its engine moves to a version that serves it (D367). None where the
+    agent reports neither for any of them."""
     wanted = set(tags)
     for model in (models or {}).get("models", []):
         if model.get("tag") in wanted and model.get("error"):
@@ -613,13 +614,30 @@ def model_trouble(models: Optional[dict[str, Any]], tags: Iterable[str]) -> Opti
             when = _next_try(model).strip(" ()")
             said = "; ".join(part for part in (count, when) if part)
             return f"{model['tag']}: {printable(model['error'])}" + (f" ({said})" if said else "")
+    waiting = waiting_said(models, wanted)
+    if waiting:
+        tag = sorted(waiting)[0]
+        return f"{tag}: {waiting[tag]}"
     return None
+
+
+def waiting_said(models: Optional[dict[str, Any]], tags: Iterable[str]) -> dict[str, str]:
+    """The builds of `tags` the agent holds back while its engine moves to a version that serves
+    them, and why, in its words (`waiting` in its report, D367): printable, and short."""
+    wanted = set(tags)
+    rows = (models or {}).get("models") if isinstance(models, dict) else None
+    return {model["tag"]: printable(model["waiting"], 500) for model in rows or []
+            if isinstance(model, dict) and model.get("tag") in wanted and isinstance(model.get("waiting"), str)
+            and not model.get("error")}
 
 
 def model_not_ready_words(models: Optional[dict[str, Any]], tag: str, *, on_disk: bool, on_demand: bool) -> str:
     """Why one build of a host's set cannot be served there now, in a few words (D277): the
     agent's failure, with its attempts; its download, how far; else not on disk, or on disk and
     not loaded where it is held pinned. `on_disk` is what the probe found."""
+    waiting = waiting_said(models, (tag,))
+    if waiting:
+        return f"waiting — {waiting[tag]}"
     trouble = model_trouble(models, (tag,))
     if trouble:
         return f"failed — {trouble.removeprefix(f'{tag}: ')}"

@@ -119,6 +119,16 @@ IMPORTS_TORCHVISION += "; importlib.util.find_spec('torchsde') and __import__('t
 IMPORTS_TORCHVISION += ("; importlib.util.find_spec('semamba_torch') and __import__('semamba_torch.inference')")
 
 
+#: A pin's name, at the start of its line in a set's requirements (`name==version \`).
+_PINNED = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==", re.MULTILINE)
+
+
+def normalised(name: str) -> str:
+    """A package's name as PyPI compares names (PEP 503): lower case, each run of `-`, `_` and `.`
+    one `-` — so a package the task file names is the set's pin whichever way either writes it."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 @dataclasses.dataclass(frozen=True)
 class PytorchSet:
     torch: str
@@ -157,6 +167,12 @@ class PytorchSet:
     @property
     def version(self) -> str:
         return self.release or self.torch
+
+    @property
+    def packages(self) -> frozenset[str]:
+        """Every package the set pins, by its normalised name (`normalised`): what a build whose code
+        comes from a package is held to before it is planned (D367)."""
+        return frozenset(normalised(found) for found in _PINNED.findall(self.requirements))
 
     def targets(self) -> tuple[str, ...]:
         """The LLVM targets a ROCm set has AMD's libraries for — none on any other set."""
@@ -527,6 +543,9 @@ class PytorchSource:
         self.run = run or host_platform.run_command
         self.interpreter = interpreter or sys.executable
         self.environ = environ
+        #: The packages each version's set pins here, by (version, accelerator), read once: the sets
+        #: ship with the agent and do not change while it runs (`packages_of`).
+        self._packages: dict[tuple[str, Optional[str]], Optional[frozenset[str]]] = {}
 
     def program(self, version_dir: Path) -> Path:
         return program_in(version_dir)
@@ -573,6 +592,17 @@ class PytorchSource:
             return None
         found = self._mine()
         return found[0].version if found else None
+
+    def packages_of(self, version: str, accelerator: Optional[str] = None) -> Optional[frozenset[str]]:
+        """The packages `version`'s set for this machine pins — its `accelerator`'s set where one is
+        named (`mps`, `cuda`, `rocm`) — or None where this agent carries no such set here
+        (D367)."""
+        key = (version, accelerator)
+        if key not in self._packages:
+            found = [s for s in self._mine() if s.version == version
+                     and (accelerator is None or s.accelerator == accelerator)]
+            self._packages[key] = found[0].packages if found else None
+        return self._packages[key]
 
     async def latest(self, http: httpx.AsyncClient) -> Any:
         self._refuse_the_machine()

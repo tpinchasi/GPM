@@ -717,6 +717,10 @@ _ADDED_COLUMNS = {
         # by the routine publish.
         ("balance_out", "TEXT"),
         ("balance_out_at", "REAL"),
+        # Why a build of the host's set is held back while its engine moves to a version that
+        # serves it, in its agent's words (D367): JSON {tag: words}. Empty for every
+        # host before it, and every other; a router from before it reads on unchanged.
+        ("waiting", "TEXT NOT NULL DEFAULT '{}'"),
     ],
     "leases": [
         # The workload a lease belongs to (D115); NULL is the shared workload.
@@ -1031,6 +1035,21 @@ class HostRow:
     balance_out_at: Optional[float] = None
     #: Bought for a workload's burst, not its base (S19): its answers are when_full's.
     burst: bool = False
+    #: tag -> why that build is held back while its engine moves to a version that serves it, in
+    #: the agent's words (D367).
+    waiting: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+def _waiting(raw: Optional[str]) -> dict[str, str]:
+    """The builds held back and why (D367), as written — strings only, so a damaged row
+    reads as none held back."""
+    try:
+        said = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(said, dict):
+        return {}
+    return {tag: words for tag, words in said.items() if isinstance(tag, str) and isinstance(words, str)}
 
 
 def _model_residency(raw: Optional[str]) -> dict[str, str]:
@@ -1075,6 +1094,7 @@ def _row_to_host(row: sqlite3.Row) -> HostRow:
         balance_out=row["balance_out"],
         balance_out_at=row["balance_out_at"],
         burst=bool(row["burst"]),
+        waiting=_waiting(row["waiting"]),
     )
 
 
@@ -1088,8 +1108,9 @@ class HostTable:
             INSERT INTO hosts (
                 host_id, kind, transport_type, priority, dial_url, state, workers,
                 capabilities, variants, resident, available, residency, engine, lease_id,
-                provider_ref, hourly_rate, last_error, updated_at, workload, observed, burst, model_residency
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                provider_ref, hourly_rate, last_error, updated_at, workload, observed, burst, model_residency,
+                waiting
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(host_id) DO UPDATE SET
                 kind=excluded.kind, transport_type=excluded.transport_type,
                 priority=excluded.priority, dial_url=excluded.dial_url,
@@ -1101,7 +1122,7 @@ class HostTable:
                 provider_ref=excluded.provider_ref, hourly_rate=excluded.hourly_rate,
                 last_error=excluded.last_error, updated_at=excluded.updated_at,
                 workload=excluded.workload, observed=excluded.observed, burst=excluded.burst,
-                model_residency=excluded.model_residency
+                model_residency=excluded.model_residency, waiting=excluded.waiting
             """,
             (
                 host.host_id,
@@ -1126,6 +1147,7 @@ class HostTable:
                 json.dumps({tag: sorted(found) for tag, found in sorted(host.observed.items())}),
                 int(host.burst),
                 json.dumps(dict(sorted(host.model_residency.items()))),
+                json.dumps(dict(sorted(host.waiting.items()))),
             ),
         )
 

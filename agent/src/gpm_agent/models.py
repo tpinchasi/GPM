@@ -126,6 +126,9 @@ class ModelWork:
         self.desired = Desired()
         self.pulling: Optional[dict[str, Any]] = None
         self.errors: dict[str, Failure] = {}
+        #: The builds on disk the engine holds back while it moves to a version that serves them, as
+        #: the pass last read it (`models_waiting`, D367): not loaded meanwhile.
+        self.waiting: frozenset[str] = frozenset()
         #: Tags this process pinned. Only these are ever released: a model the machine's owner
         #: pinned for their own reasons is not the pool's to unpin.
         #: Remembered across the agent's own restarts, in a file beside its settings — or the
@@ -449,6 +452,10 @@ class ModelWork:
                     if m.get("unguided") is True and m["tag"] in takes}
         loaded = set(state.get("models_loaded", []))
         failed = state.get("models_failed") or {}
+        # On disk and held back while the engine moves to a version that serves it
+        # (D367): reported not on disk, so no pool — an older one too — routes to it.
+        waiting = {tag: str(words)[:500] for tag, words in (state.get("models_waiting") or {}).items()
+                   if isinstance(tag, str)} if isinstance(state.get("models_waiting"), dict) else {}
         # Started and still on its way (vLLM's start takes minutes): not waiting for a start.
         loading = set(state.get("models_loading") or [])
         restarts = bool(getattr(self.engine, "loads_by_restart", False))
@@ -492,7 +499,7 @@ class ModelWork:
             "models": [
                 {
                     "tag": tag,
-                    "on_disk": tag in on_disk,
+                    "on_disk": tag in on_disk and tag not in waiting,
                     "size_bytes": on_disk.get(tag),
                     "loaded": tag in loaded,
                     "residency": "pinned" if self.desired.pinned(tag) else "on_demand",
@@ -508,6 +515,9 @@ class ModelWork:
                     # being tried again is told from one given up on.
                     "attempts": self.errors[tag].attempts if tag in self.errors else 0,
                     "retry_in_s": self._retry_in(tag),
+                    # Why it is held back, and that it ends by itself: the engine is moving to a
+                    # version that serves it (D367).
+                    **({"waiting": waiting[tag]} if tag in waiting else {}),
                     **({"inputs": takes[tag]} if tag in takes else {}),
                     **({"unguided": True} if tag in unguided else {}),
                     # Whether this agent fetched it itself: deleted once the pool's set no longer
@@ -547,6 +557,12 @@ class ModelWork:
             return
         on_disk = {m["tag"] for m in state.get("models_on_disk", [])}
         loaded = set(state.get("models_loaded", []))
+        said_waiting = state.get("models_waiting")
+        self.waiting = frozenset(said_waiting) if isinstance(said_waiting, dict) else frozenset()
+        for tag in self.waiting:
+            # A failure from before it was held back — its load on the set without its package — no
+            # longer says why it is not served, and is not waited out once the set that pins it runs.
+            self.errors.pop(tag, None)
         # First, so a model that left the set gives its disk back before the next is fetched.
         await self._delete_what_left(state)
 
@@ -633,12 +649,14 @@ class ModelWork:
         await self._delete_what_left()
 
     def _wants_loading(self, tag: str, on_disk: set[str], loaded: set[str]) -> bool:
-        """Whether `tag` is to be loaded now: held pinned, on disk, not loaded under this agent's pin,
-        not waiting out a failure — and never out of service (D306)."""
+        """Whether `tag` is to be loaded now: held pinned, on disk, not held back by its engine
+        (D367), not loaded under this agent's pin, not waiting out a failure — and never
+        out of service (D306)."""
         return (
             not self.out_of_service
             and self.desired.pinned(tag)
             and tag in on_disk
+            and tag not in self.waiting
             and not (tag in loaded and tag in self.pinned_by_agent)
             and self._may_retry(tag)
         )
@@ -938,6 +956,12 @@ class ModelWork:
     async def _hold(self, tag: str, *, pinned: bool) -> None:
         try:
             await self.engine.hold(self.client, tag, pinned=pinned)
+        except EngineBusy:
+            # A refusal that ends by itself — a build held back while its engine moves to a version
+            # that serves it (D367), found so between the engine's look and this hold:
+            # never waited out as a failure, so it loads at the first pass after the switch.
+            self.errors.pop(tag, None)
+            return
         except (EngineRefused, httpx.HTTPError, OSError) as exc:
             # An error from the system — a directory it may not write, a process it may not
             # signal — is a refusal like any other: reported, and not tried again at once.

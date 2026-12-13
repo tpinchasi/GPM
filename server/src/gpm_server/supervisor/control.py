@@ -210,6 +210,9 @@ def _model_states(
             state.update(state="loaded", detail="in memory, serving")
         elif agent.get("error"):
             state.update(state="failed", detail=str(agent["error"]))
+        elif isinstance(agent.get("waiting"), str):
+            # On disk, held back while its engine moves to a version that serves it (D367).
+            state.update(state="waiting", detail=agent["waiting"])
         elif downloading:
             words = f"{(done or 0) / 1e9:.1f} of {total / 1e9:.1f} GB" if total else "download starting"
             if pulled.get("mbps") is not None:

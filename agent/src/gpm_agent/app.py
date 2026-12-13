@@ -637,6 +637,12 @@ class EngineUnit:
             if self.hand_over is not None and not await self.hand_over.settle():
                 return
             await installer.ensure_running()
+            follow_wanted = getattr(installer, "follow_wanted", None)
+            if follow_wanted is not None and not self.out_of_service():
+                # A version newly carried, staged at once beside the one running — the pool's last
+                # word, not its next pass, starts it (D367). Never out of service
+                # (D306), where the pool asks for no version.
+                await follow_wanted()
             look_at_cards = getattr(installer.server, "look_at_cards", None)
             if look_at_cards is not None:
                 await look_at_cards()  # off the loop: `nvidia-smi`, and AMD's kernel files (D330)

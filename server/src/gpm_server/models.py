@@ -114,6 +114,9 @@ class Host:
     out_of_funds_by_balance: bool = False
     #: A hosted API answered busy: not tried again before this moment (its `retry-after`).
     cooling_until: float = 0.0
+    #: tag -> why that build is held back while its engine moves to a version that serves it, in
+    #: the agent's words (D367): said in the `503` a request for it is answered.
+    waiting: dict[str, str] = dataclasses.field(default_factory=dict)
 
     @property
     def hosted(self) -> bool:

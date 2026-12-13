@@ -2754,6 +2754,10 @@ class Supervisor:
                     model_residency=host.routing_residency,
                     engine=self.engine_name_of(host) or self.config.engine,
                     last_error=host.last_error,
+                    # The builds it cannot serve now because its engine moves to a version that
+                    # serves them, in its agent's words, for the router's 503 (D367).
+                    waiting=agents.waiting_said(host.agent.models if host.agent and host.agent.reachable else None,
+                                                host.required_tags - host.resident),
                 )
             )
             # When the table first said it out of service — after the row is written, so the router
