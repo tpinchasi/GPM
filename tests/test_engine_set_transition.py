@@ -517,3 +517,15 @@ def test_the_hosts_table_carries_the_words_to_the_router(tmp_path):
     finally:
         database.close()
 
+
+
+def test_a_switch_that_did_not_happen_is_remembered_across_a_restart_of_the_agent(tmp_path):
+    """The pool does not switch to such a version again by itself, so the agent must not forget it
+    either: a restart that forgot it would keep a build waiting for a switch that never comes."""
+
+    path = tmp_path / installs.STATE_FILE
+    installs.InstallState(running="2.15.0", staged="2.15.0.5",
+                          not_switched={"2.15.0.5": "the server could not be stopped", "../x": "no"}).write(path)
+    read = installs.InstallState.read(path)
+    assert read.not_switched == {"2.15.0.5": "the server could not be stopped"}
+    assert installs.InstallState.read(tmp_path / "missing").not_switched == {}

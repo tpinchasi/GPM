@@ -966,6 +966,9 @@ class InstallState:
     error: Optional[str] = None
     failed: dict[str, str] = dataclasses.field(default_factory=dict)
     failure: Optional[str] = None
+    #: A staged version a switch to did not happen for, and why (D367): kept across a restart of
+    #: the agent, since the pool does not switch to it again by itself either.
+    not_switched: dict[str, str] = dataclasses.field(default_factory=dict)
 
     @classmethod
     def read(cls, path: Path) -> InstallState:
@@ -985,6 +988,7 @@ class InstallState:
         checked_at = body.get("latest_checked_at")
         failed = body.get("failed") if isinstance(body.get("failed"), dict) else {}
         wanted = body.get("wanted")
+        not_switched = body.get("not_switched") if isinstance(body.get("not_switched"), dict) else {}
         return cls(
             running=version("running"), staged=version("staged"), previous=version("previous"),
             latest=version("latest"),
@@ -993,6 +997,7 @@ class InstallState:
             error=body.get("error") if isinstance(body.get("error"), str) else None,
             failed={k: str(v) for k, v in failed.items() if isinstance(k, str) and VERSION.fullmatch(k)},
             failure=body.get("failure") if isinstance(body.get("failure"), str) else None,
+            not_switched={k: str(v) for k, v in not_switched.items() if isinstance(k, str) and VERSION.fullmatch(k)},
         )
 
     def write(self, path: Path) -> None:
@@ -1127,11 +1132,6 @@ class Installer:
         #: (D367) — or None. Said in `engine.install`, for the pool to switch to that
         #: version once it is staged without waiting for the host to be idle.
         self.needed: Optional[dict[str, Any]] = None
-        #: A staged version a switch to did not happen for, and why — what ran could not be stopped,
-        #: or something else took the port: the pool does not switch to it again by itself (D153), so
-        #: a build waiting for it is refused, not kept waiting (`toward`). Forgotten once it runs or
-        #: is staged anew.
-        self._not_switched: dict[str, str] = {}
 
     # --- what the pool sees ---
 
@@ -1382,8 +1382,8 @@ class Installer:
             if working.get("version") not in (None, version):
                 return False, f"{engine} {working['version']} is being switched to now (a rollback), not {version}"
             return True, f"{engine} {version} is being switched to now"
-        if record.staged == version and version in self._not_switched:
-            return False, (f"the switch to {engine} {version} did not happen: {self._not_switched[version]}; the pool "
+        if record.staged == version and version in self.record.not_switched:
+            return False, (f"the switch to {engine} {version} did not happen: {self.record.not_switched[version]}; the pool "
                            "switches to it again only on an operator's Upgrade now")
         if record.staged == version:
             return True, (f"{engine} {version} is installed, and is switched to as soon as no request "
@@ -1610,7 +1610,7 @@ class Installer:
         _keep_only(self.engine_dir / DOWNLOADS, set())
         self.record.staged = version
         self.record.error = None
-        self._not_switched.pop(version, None)
+        self.record.not_switched.pop(version, None)
         self._save()
         await self._prune()
 
@@ -1640,14 +1640,14 @@ class Installer:
                         else f"; and {before}, started again, did not answer: {back}"
                     )
                 record.error = error
-                self._not_switched[target] = f"{before or 'the server'} could not be stopped: {stopped}"
+                self.record.not_switched[target] = f"{before or 'the server'} could not be stopped: {stopped}"
                 self._save()
                 return
             if await self.server.foreign():
                 # Something else took the port as this agent's server stopped: not the new
                 # version's fault, and nothing of this agent's is started over it.
                 record.error = f"{engine} {target} was not started: {self.server.foreign_reason}"
-                self._not_switched[target] = self.server.foreign_reason
+                self.record.not_switched[target] = self.server.foreign_reason
                 self._save()
                 return
             problem = await self.server.start(self.program(target), target, self.switch_timeout_s)
@@ -1659,7 +1659,7 @@ class Installer:
                 if before and before != target:
                     record.previous = before
                 record.running, record.error = target, None
-                self._not_switched.pop(target, None)
+                self.record.not_switched.pop(target, None)
                 self._start_retry_at = 0.0
             else:
                 stopped = await self._stop()
