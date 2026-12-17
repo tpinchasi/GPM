@@ -2207,7 +2207,7 @@ def create_app(
         burst = state.hosted_burst_for(who.workload)
         hosted_after: Optional[float] = None
         reserve: Any = None
-        #: Each limit a hold for this request was refused by, latest last (DBUDGET-THRESHOLD).
+        #: The limit this request's latest refused hold was refused by (DBUDGET-THRESHOLD).
         refused_by: list[str] = []
         if burst is not None:
             hosted_after = started + burst.after_s

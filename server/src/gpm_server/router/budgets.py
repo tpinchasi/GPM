@@ -107,7 +107,8 @@ class HostedBudgets:
              capped: bool = False, refused: Optional[list[str]] = None) -> Optional[Hold]:
         """Hold `amount` against every limit of `budget` (kept as `budget_id`) and of the
         workload's hosted `total`, where it has one; or None where any would be passed — and then
-        the limit that refused it appended to `refused`, where given (DBUDGET-THRESHOLD):
+        the limit that refused it left as the one item of `refused`, where given (DBUDGET-THRESHOLD; a
+        request held again and again while it waits keeps only its latest):
         `per_request`, `per_day`, `per_month`, a serving plan's source's as `<source>/<limit>`."""
         if budget is None:
             return None
@@ -117,7 +118,7 @@ class HostedBudgets:
 
         def no(limit: str) -> None:
             if refused is not None:
-                refused.append(f"{budget_id}/{limit}" if budget_id else limit)
+                refused[:] = [f"{budget_id}/{limit}" if budget_id else limit]
             return None
 
         with self._lock:
@@ -133,7 +134,7 @@ class HostedBudgets:
                     if limit is not None and self._used(workload, self._TOTAL, period) + amount > limit:
                         # The workload's total over all its sources: its own limit, by its plain name.
                         if refused is not None:
-                            refused.append(name)
+                            refused[:] = [name]
                         return None
             ids = {budget_id, self._TOTAL}
             for period in (day, month):
