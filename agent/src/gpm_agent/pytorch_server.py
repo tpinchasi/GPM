@@ -2383,20 +2383,26 @@ def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str
     if hasattr(pipeline, "set_progress_bar_config"):
         pipeline.set_progress_bar_config(disable=True)
     if "vae" not in leave_out:
-        decode_in_tiles(entry, getattr(pipeline, "vae", None))
+        pipeline.decodes_in_tiles = decode_in_tiles(entry, getattr(pipeline, "vae", None))
     return pipeline
 
 
-def decode_in_tiles(entry: dict[str, Any], vae: Any) -> None:
-    """A clip's decoder set to decode in tiles where its build says so (D338): a lower peak
-    for its pass, at the cost of faint seams. A build that says so and whose decoder cannot is the
-    build's fault, never decoded whole instead."""
-    if not entry.get("decode_in_tiles"):
-        return
+def decode_in_tiles(entry: dict[str, Any], vae: Any) -> bool:
+    """A clip's decoder set to decode in tiles (D338, DTILES-DEFAULT): a lower peak for its
+    pass, at the cost of faint seams. A clip's build that says nothing decodes in tiles wherever its
+    decoder can, and whole where it cannot; one that says `true` and whose decoder cannot is the
+    build's fault, never decoded whole instead; one that says `false` decodes whole. Whether it
+    decodes in tiles."""
+    said = entry.get("decode_in_tiles")
+    if said is False or (said is None and entry.get("task") != TEXT_TO_VIDEO):
+        return False
     tile = getattr(vae, "enable_tiling", None)
     if not callable(tile):
-        raise ModelFault("the build says its decoder decodes in tiles (decode_in_tiles), and its decoder cannot")
+        if said:
+            raise ModelFault("the build says its decoder decodes in tiles (decode_in_tiles), and its decoder cannot")
+        return False
     tile()
+    return True
 
 
 
@@ -2554,6 +2560,15 @@ def _unguided(entry: dict[str, Any]) -> bool:
     return entry.get("task") == TEXT_TO_VIDEO and entry.get("unguided") is True
 
 
+def decodes_in_tiles(build: Any) -> bool:
+    """Whether a clip's build decodes in tiles (D338, DTILES-DEFAULT): as its entry says where it
+    says, else as its load found — false before it is loaded."""
+    said = build.entry.get("decode_in_tiles")
+    if isinstance(said, bool):
+        return said
+    return getattr(build.pipeline, "decodes_in_tiles", None) is True
+
+
 def picture_pipeline_of(pipeline: Any, name: str) -> Any:
     """The pipeline `name`, built from a loaded one's own components and settings (D282): the very
     same modules, nothing read from disk and no memory more — as diffusers' own documentation builds
@@ -2610,6 +2625,8 @@ class InTurns:
         self.reached = 0
         self.whole_turn = False
         self.image: Any = self.load(entry, runtime, leave_out=self.text)
+        #: Whether its image half's decoder decodes in tiles, as its load found (DTILES-DEFAULT).
+        self.decodes_in_tiles = getattr(self.image, "decodes_in_tiles", None) is True
         #: The steps the pipeline draws in when a request names none: its own call's default.
         steps = inspect.signature(type(self.image).__call__).parameters.get("num_inference_steps")
         self.default_steps: Optional[int] = steps.default if steps is not None and isinstance(steps.default, int) else None
@@ -2973,6 +2990,8 @@ class SpeechClip:
         self.pipeline, self.inputs, self.components = pipeline, inputs, components
         self.most_seconds = most_seconds
         self.rate, self.chunk_frames = rate, chunk_frames
+        #: Whether its decoder decodes in tiles, as its load found (DTILES-DEFAULT).
+        self.decodes_in_tiles = False
         steps = inputs.get("num_inference_steps")
         #: The steps it draws each chunk in when a request names none: its blocks' own default.
         self.default_steps: Optional[int] = steps if isinstance(steps, int) and not isinstance(steps, bool) else None
@@ -3015,9 +3034,11 @@ def load_speech_clip(entry: dict[str, Any], runtime: Any) -> SpeechClip:
     driven = SPEECH_DRIVEN[entry["pipeline"]]
     most_seconds = speech_limit(entry)
     blocks, pipeline, components = _modular_loaded(entry, runtime)
-    decode_in_tiles(entry, components.get("vae"))
+    tiles = decode_in_tiles(entry, components.get("vae"))
     inputs = {i.name: getattr(i, "default", None) for i in blocks.inputs if i.name}
-    return SpeechClip(pipeline, inputs, components, most_seconds, driven["rate"], driven["chunk_frames"])
+    clip = SpeechClip(pipeline, inputs, components, most_seconds, driven["rate"], driven["chunk_frames"])
+    clip.decodes_in_tiles = tiles
+    return clip
 
 
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
@@ -4915,8 +4936,8 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         raise ModelFault(f"{tag}: not a speech-driven pipeline this server makes a picture speak with")
     if entry["task"] == TEXT_TO_VIDEO and entry.get("modular") and not driven:
         raise ModelFault(f"{tag}: the only modular pipelines this server makes clips with are speech-driven")
-    if "decode_in_tiles" in entry and (entry["decode_in_tiles"] is not True or entry["task"] != TEXT_TO_VIDEO):
-        raise ModelFault(f"{tag}: only a clip's build decodes in tiles, and it says so as true")
+    if "decode_in_tiles" in entry and (not isinstance(entry["decode_in_tiles"], bool) or entry["task"] != TEXT_TO_VIDEO):
+        raise ModelFault(f"{tag}: only a clip's build says how its decoder decodes, as true or false")
     if entry["task"] == TEXT_TO_VIDEO:
         missing = encoder_missing()
         if missing:
@@ -6032,13 +6053,8 @@ class Server:
             drawn += PICTURE_OR_NONE.get(build.entry["pipeline"], 0)
         beside = 0
         if speech is not None:
-            # Drawn a chunk at a time, each remembering the last (D338). Its decoder's pass
-            # decodes the whole clip's frames at the end, so only a decoder in tiles — in time as in
-            # space — keeps the card's work to one chunk's, counted and measured by it; otherwise
-            # the clip's whole frames. The frames handed back and the track decoded are the server's
-            # own memory beside it either way.
-            if build.entry.get("decode_in_tiles"):
-                drawn = min(frames, speech["chunk_frames"])
+            # The frames handed back and the track decoded are the server's own memory beside
+            # the card's work, whatever its decoder (D338).
             beside = track.decoded_bytes
         while True:
             # A clip waits — its caller there, up to its deadline — for another build's clip running
@@ -6049,6 +6065,13 @@ class Server:
                 break
             except RunningAlone:
                 continue  # refused for another build's clip running alone: wait for it, then again
+        if speech is not None and decodes_in_tiles(build):
+            # Drawn a chunk at a time, each remembering the last (D338). Its decoder's pass
+            # decodes the whole clip's frames at the end, so only a decoder in tiles — in time as in
+            # space — keeps the card's work to one chunk's, counted and measured by it; otherwise
+            # the clip's whole frames. Read once loaded: a build that says nothing tiles where its
+            # decoder can (DTILES-DEFAULT), which its load finds.
+            drawn = min(frames, speech["chunk_frames"])
         self._acquire(build.worker, deadline, gone, "the build's worker was busy")
         try:
             build.last_used = self.clock()
@@ -6369,6 +6392,9 @@ class Server:
                         # guidance over 1 or a negative prompt, and steers one to a build that takes it
                         # (D326). Said beside `inputs`, of the same plan.
                         row["unguided"] = True
+                    if build.loaded:
+                        # Whether its decoder decodes in tiles, as its load found (DTILES-DEFAULT).
+                        row["decode_in_tiles"] = decodes_in_tiles(build)
                 elif build.fault is None and reads_clips(build.entry) and reads:
                     # A build whose reader reads a clip as video (D334), where its reader is
                     # fenced: the pool sends a clip only to a build that says so — and its

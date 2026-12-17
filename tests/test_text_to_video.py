@@ -1486,6 +1486,27 @@ def test_a_build_that_draws_without_guidance_says_so_beside_what_it_takes():
     assert rows["clip"]["inputs"] == ["no_sound"] and "unguided" not in rows["clip"]
 
 
+def test_a_loaded_clips_build_says_whether_its_decoder_decodes_in_tiles():
+    """DTILES-DEFAULT: beside what it takes, once loaded — as its entry says, else as its load found;
+    a build not loaded, or a picture's, says nothing of it."""
+    made, machine = server()
+    original = machine.loader
+
+    def loader(entry, runtime):
+        loaded = original(entry, runtime)
+        loaded.decodes_in_tiles = entry["path"] == "/models/found"  # what `load_pipeline` found
+        return loaded
+
+    made.loader = loader
+    made.apply_plan(plan(found=clip_entry("found", GB), whole=clip_entry("whole", GB),
+                         said=clip_entry("said", GB, decode_in_tiles=True),
+                         out=clip_entry("out", GB, decode_in_tiles=False),
+                         idle=clip_entry("idle", GB, pinned=False), picture=picture_entry("picture", GB)))
+    rows = {row["id"]: row for row in made.describe()["data"]}
+    assert {tag: rows[tag].get("decode_in_tiles") for tag in rows} == {
+        "found": True, "whole": False, "said": True, "out": False, "idle": None, "picture": None}
+
+
 @pytest.mark.parametrize("entry", [clip_entry("c", unguided=False), clip_entry("c", unguided="yes"),
                                    picture_entry("p", unguided=True)])
 def test_only_a_clips_build_says_it_draws_without_guidance_and_only_as_true(entry):

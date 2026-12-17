@@ -523,6 +523,38 @@ def stand_in_libraries(monkeypatch, calls):
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
 
 
+@pytest.mark.parametrize("task,said,can,tiles", [
+    ("text-to-video", None, True, True),      # unset: in tiles where its decoder can (DTILES-DEFAULT)
+    ("text-to-video", None, False, False),    # and whole, never refused, where it cannot
+    ("text-to-video", True, True, True),
+    ("text-to-video", False, True, False),    # the opt-out: whole
+    ("text-to-image", None, True, False),     # a picture's decoder is left as it is
+])
+def test_a_build_loaded_whole_decodes_a_clip_in_tiles_by_default_where_its_decoder_can(
+        tmp_path, monkeypatch, task, said, can, tiles):
+    calls, told = [], []
+    stand_in_libraries(monkeypatch, calls)
+    (tmp_path / "model_index.json").write_text(json.dumps(INDEX))
+    pipeline_class = sys.modules["diffusers"].StableDiffusionXLPipeline
+    made_from = pipeline_class.from_pretrained
+
+    def with_its_decoder(path, **kwargs):
+        made = made_from(path, **kwargs)
+        made.vae = types.SimpleNamespace(enable_tiling=lambda: told.append("tiles")) if can else object()
+        return made
+
+    monkeypatch.setattr(pipeline_class, "from_pretrained", with_its_decoder)
+    said_of = {"decode_in_tiles": said} if said is not None else {}
+    loaded = pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path), "task": task, **said_of},
+                                          Runtime())
+    assert loaded.decodes_in_tiles is tiles and told == (["tiles"] if tiles else [])
+    if said is True:
+        monkeypatch.setattr(pipeline_class, "from_pretrained", made_from)  # a decoder that cannot
+        with pytest.raises(ModelFault, match="cannot"):
+            pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path), "task": task, **said_of},
+                                         Runtime())
+
+
 INDEX = {"_class_name": "StableDiffusionXLPipeline", "_diffusers_version": "0.43.0",
          "text_encoder": ["transformers", "CLIPTextModel"], "text_encoder_2": ["transformers", "CLIPTextModelWithProjection"],
          "tokenizer": ["transformers", "CLIPTokenizer"], "unet": ["diffusers", "UNet2DConditionModel"],

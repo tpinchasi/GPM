@@ -1227,13 +1227,16 @@ catalog:
     unguided: true                    # a job asking for guidance goes to another build, or is refused
     weights: { hub: owner/video-model-distilled, revision: <the commit, 40 hex digits> }
   ```
-- **`decode_in_tiles`** is optional (D338): `true` says the build's decoder decodes a
-  clip in tiles — a lower peak for that pass, at the cost of faint seams. Said only as `true` (leave
-  it out otherwise), only on a `pytorch` build of `text-to-video`; elsewhere it is refused, and two
-  entries naming one build must say the same. It changes what the engine does, so it is sent to the
-  agent — only where set, so an older agent is sent nothing new for a build that does not use it, and
-  an agent too old to know it refuses the set's declarations rather than decode a clip whole. A
-  decoder that cannot decode in tiles fails the build's load.
+- **`decode_in_tiles`** is optional (D338, DTILES-DEFAULT): how the build's decoder decodes a
+  clip. **Unset, the default**: in tiles wherever its decoder can — a lower peak for that pass, at
+  the cost of faint seams — and whole where it cannot, never refused for it; the agent's engine applies
+  it, and says on its models report which it found (host-agent §2.1). `true`: in tiles, and a decoder
+  that cannot fails the build's load. `false`: whole. Only on a `pytorch` build of `text-to-video`;
+  elsewhere either value is refused, and two entries naming one build must say the same. It changes
+  what the engine does, so it is sent to the agent — only where set, so an older agent is sent nothing
+  new for a build that leaves it unset (and decodes it whole, as it always did), and an agent too old
+  to know a value refuses the set's declarations rather than decode a clip otherwise than said —
+  gpm-agent 0.84.0 and older refuse `false`, so upgrade the agent before writing it.
 
   A picture made to speak (S27): Kandinsky S2V's Lite distilled build — every component in its one
   repository (MIT), its speech encoder hearing at most 300 s, a clip drawn 125 frames (5 s) at a
@@ -1247,7 +1250,7 @@ catalog:
     fps: 25                           # the model's own rate: a track's seconds at 25 frames a second
     steps: 16                         # the distilled build's own
     unguided: true                    # distilled: a job asking for guidance is refused or steered
-    decode_in_tiles: true             # its decoder in tiles, for a smaller peak
+    decode_in_tiles: true             # in tiles, or the build fails (unset: in tiles where it can)
     weights: { hub: kandinskylab/Kandinsky-S2V-1.0-Lite-distill-Diffusers, revision: <the commit, 40 hex digits> }
   ```
 

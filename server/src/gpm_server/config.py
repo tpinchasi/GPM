@@ -662,11 +662,13 @@ class Variant(BaseModel):
     #: they load, and raises it to what the machine measured the build to need in turns. Unset:
     #: the estimate, as before. A build loaded whole is not counted by it.
     memory_in_turns_gb: Optional[float] = Field(default=None, ge=LEAST_MEMORY_IN_TURNS_GB, le=MOST_MEMORY_IN_TURNS_GB)
-    #: A `pytorch` text-to-video build whose decoder decodes a clip in tiles (D338): a
-    #: lower peak for its decoder's pass, at the cost of faint seams. `true` or unset. Sent to its
-    #: agent, since it changes what the engine does: an agent too old to know it refuses the set's
-    #: declarations, as for `quantized` (D292), rather than decode a clip whole.
-    decode_in_tiles: Optional[Literal[True]] = None
+    #: How a `pytorch` text-to-video build's decoder decodes a clip (D338, DTILES-DEFAULT):
+    #: unset, in tiles wherever its decoder can — a lower peak for that pass, at the cost of faint
+    #: seams — and whole where it cannot, the agent's own default; `true`, in tiles, the build's
+    #: load failing where its decoder cannot; `false`, whole. Sent to its agent only where set,
+    #: since it changes what the engine does: an agent too old to know it refuses the set's
+    #: declarations, as for `quantized` (D292), rather than decode a clip otherwise than said.
+    decode_in_tiles: Optional[bool] = None
     #: A `pytorch` text-to-video build: the frames a second its model makes clips at (D296,
     #: proposed) — a job for this model asks `seconds` × this many frames, and its clip is encoded
     #: at it. Every text-to-video build of one model states the same, or none does. Unset: the
@@ -930,7 +932,7 @@ class Variant(BaseModel):
             raise ValueError(f"{self.tag!r}: a text-to-audio build takes no `quantized` (D347): its engine "
                              "loads a sound build's pipeline whole, in the precision it names")
         if self.decode_in_tiles is not None and self.task != TEXT_TO_VIDEO:
-            raise ValueError(f"{self.tag!r}: `decode_in_tiles` says a clip's decoder decodes in tiles (D338), "
+            raise ValueError(f"{self.tag!r}: `decode_in_tiles` says how a clip's decoder decodes (D338), "
                              f"and a {self.task} build makes no clip")
         if self.unguided is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
             raise ValueError(f"{self.tag!r}: `unguided` says a picture's or clip's build draws without guidance "
