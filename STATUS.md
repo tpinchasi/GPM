@@ -9,9 +9,10 @@
 
 ## Current state — 2026-12-18
 
-**Released: v0.159.0** (2026-12-18, marked Latest): gpm-server 0.159.0, gpm-client 0.32.0,
-gpm-agent 0.86.0, gpm-mcp 0.3.0, wheels and `SHA256SUMS` attached — v0.158.0 plus D379 and D380.
+**Released: v0.160.0** (2026-12-18, marked Latest): gpm-server 0.160.0, gpm-client 0.32.0,
+gpm-agent 0.86.0, gpm-mcp 0.3.0, wheels and `SHA256SUMS` attached — v0.159.0 plus D381 and D382.
 Install commands in the README, the client's README and the quickstart point at it. Before it:
+**v0.159.0** (2026-12-18) — D379, D380. Before that:
 **v0.158.0** (2026-12-17) — v0.157.0 plus D378. Earlier on 2026-12-17:
 **v0.157.0** (gpm-server 0.157.0, gpm-client 0.31.0) — everything since v0.45.0.
 The one before: **v0.45.0** (2026-11-24, PR #104): gpm-server 0.45.0, gpm-client 0.9.0,
@@ -94,9 +95,11 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 | #281 | A `503 hosted_budget_spent` says `final: true` where no machine could ever serve the request, with `Retry-After` at the period it could fit; the SDK raises any `503` said final at once (gpm-server 0.158.0, gpm-client 0.32.0) | D378 |
 | #282 | Install links pointed at v0.158.0 | — |
 | #283 | Gemini `response_format` and `temperature` reach Gemini beside engines that cannot carry them; a `503 no_eligible_host` refused for money says `final: true` where nothing else could serve (gpm-server 0.159.0) | D379, D380 |
+| #284 | Install links pointed at v0.159.0 | — |
+| #285 | A chat request to OpenAI's own API is sent `max_completion_tokens`; a hosted API out of money does not count toward `ready`, and a workload's hosted-alone model counts only hosted APIs (gpm-server 0.160.0) | D381, D382 |
 
-`main` is at **ce490240: gpm-server 0.159.0, gpm-agent 0.86.0, gpm-client 0.32.0, gpm-mcp 0.3.0**, released as v0.159.0.
-**The owner's pool runs ce490240** (gpm-server 0.159.0, every agent 0.86.0), deployed idle on 2026-12-18 at about 00:30 at the owner's word.
+`main` is at **8c7be823: gpm-server 0.160.0, gpm-agent 0.86.0, gpm-client 0.32.0, gpm-mcp 0.3.0**, released as v0.160.0.
+**The owner's pool runs 8c7be823** (gpm-server 0.160.0, every agent 0.86.0), deployed idle on 2026-12-18 at about 01:15 at the owner's word.
 **The hosted OpenAI account has no credit** (`credit_balance_exhausted`): its models refuse `provider_out_of_funds` until the owner tops it up.
 **Not run on real hardware**: `sound: false` on Kandinsky 6, and the tiled default on Wan (Kandinsky 6 and S2V already ran tiled by `decode_in_tiles: true`).
 **Not run live**: the partner's capped live checks (OpenAI chat, gpt-image-1-mini, tts-1, Hebrew transcription, a 15 s 9:16 Gemini Omni clip; about $1.15 under a $2 cap) await the owner's yes.
@@ -510,6 +513,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-18 | **#285 merged (D381, D382); v0.160.0 released and deployed.** KingPartners found OpenAI refusing `max_tokens` on newer models: the pool renames it for OpenAI's own API. The owner approved a status fix from the architect's review: a hosted API out of money no longer reads ready (the review also found a workload's hosted-alone model reading ready from a shared machine). **The owner rejected "purposes"** (app-named model lists the pool or SDK would resolve): model choice stays with the app, which must be model-aware. Testing rule: one full suite, on the final commit only. |
 | 2026-12-18 | **#283 merged (D379, D380); v0.159.0 released and deployed.** From KingPartners' smoke test: Gemini refused `response_format`/`temperature` because the router stopped at the first engine that could not carry them (D379: ask every engine), and an out-of-funds 503 was retried though nothing else could serve (D380: `final: true`). KingPartners got its own named app key (`kingpartners`). Suite 7351 passed; one console test failed under parallel load and passed 3/3 alone. |
 | 2026-12-17 | **#274–#279 merged; v0.157.0 released.** A partner app's session (KingPartners) asked for a tagged release, per-request attribution, video and stream costs, a hosted-only example pool, Claude's structured output and budget alerts; the owner: "do the release only after you made the changes that were requested". Built on four branches in parallel, each independently reviewed — findings fixed: the stream cost's held frames lost on a late error and a quadratic frame scan (D372); the budget's "reached" limit guessed rather than recorded, and alert events pruned early (D375); `sound: false` waiting out the queue where a rentable machine counted, and given sound after its model turned hosted (D376); tiled and whole clip measurements mixed, under-counting after `false` or a rollback (D377). Merged in order on green CI (D370–D377). The owner then asked for `sound: false` ("include it in the release") and the tiled-decode default. GitHub's merge API answered 500 for about five minutes at 18:00; merged on retry. CI watchers fixed to `gh pr checks --watch` after three loops outlived their runs. Not deployed to the owner's pool yet. Also: the weekly `main` run fails on Python 3.11 in `test_text_to_video.py` (libx264 frame count) since 2026-11-30, and PR CI now bills minutes since the repository went private (16 shards a run) — both offered to the owner. |
 | 2026-12-17 | **#281 merged (D378); v0.158.0 released and deployed.** KingPartners reported that a `hosted_budget_spent` 503 was retried for the SDK's whole 30-minute `max_wait`. The pool now says `final: true` where no machine could serve the request, and the SDK raises at once; reviewed independently, findings fixed (a plan's machines and reserves counted; `Retry-After` at the period the request could fit). Released at the owner's "yes, release" (assets downloaded back, checksums and a clean install checked) and deployed when idle ("yes, deploy when idle"): pool and all five agents restarted. Install links moved to v0.158.0 at the owner's word. |

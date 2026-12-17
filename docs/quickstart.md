@@ -16,8 +16,8 @@ own:
 
 ```sh
 python3 -m venv ~/gpm && ~/gpm/bin/pip install \
-  https://github.com/tpinchasi/GPM/releases/download/v0.159.0/gpm_server-0.159.0-py3-none-any.whl \
-  https://github.com/tpinchasi/GPM/releases/download/v0.159.0/gpm_agent-0.86.0-py3-none-any.whl
+  https://github.com/tpinchasi/GPM/releases/download/v0.160.0/gpm_server-0.160.0-py3-none-any.whl \
+  https://github.com/tpinchasi/GPM/releases/download/v0.160.0/gpm_agent-0.86.0-py3-none-any.whl
 export PATH="$HOME/gpm/bin:$PATH"
 gpm --version
 ```
@@ -151,7 +151,7 @@ Everything the console does is also a CLI verb, so anything you can click you ca
 The application installs the client, whose only dependency is `httpx`:
 
 ```sh
-pip install "gpm-client @ https://github.com/tpinchasi/GPM/releases/download/v0.159.0/gpm_client-0.32.0-py3-none-any.whl"
+pip install "gpm-client @ https://github.com/tpinchasi/GPM/releases/download/v0.160.0/gpm_client-0.32.0-py3-none-any.whl"
 ```
 
 ```python
