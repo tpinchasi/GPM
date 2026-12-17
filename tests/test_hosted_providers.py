@@ -176,7 +176,8 @@ def test_the_providers_screen_lists_the_choices_and_needs_no_rented_capacity(poo
     ids = {p["id"] for p in body["presets"]}
     assert {"anthropic", "openai", "gemini", "groq", "openai-compatible", "anthropic-compatible"} <= ids
     assert all(p["base_url"].startswith("https://") for p in body["presets"] if not p["custom"])
-    assert body["hosts"] == [] and body["budget"] == {"after_s": 0.1, "per_request": None, "per_day": 2.0, "per_month": None}
+    assert body["hosts"] == [] and body["budget"] == {"after_s": 0.1, "per_request": None, "per_day": 2.0, "per_month": None,
+                                                     "alert_at": 0.8}
     assert pool.supervisor.config.rented is None, "a pool that rents nothing still adds hosted APIs"
 
 
@@ -554,3 +555,23 @@ def test_the_console_tests_a_gemini_key_in_googles_header(pool):
         assert set(tested["models"]) == set(fake.models), "listed with the key in Google's header"
     finally:
         server.stop()
+
+
+def test_the_share_a_budget_alerts_at_is_set_from_the_console_and_kept_with_it(pool):
+    """DBUDGET-THRESHOLD: `alert_at` is the budget's; changing the limits keeps it."""
+    def patch(body):
+        answer = api(pool, "PATCH", "/pool/hosted-budget", json=body)
+        if answer.status_code == 400 and answer.json().get("error") == "not_confirmed":
+            value = next(c["value"] for c in answer.json()["changes"] if c.get("requires_retype"))
+            answer = api(pool, "PATCH", "/pool/hosted-budget", json={**body, "confirm": value})
+        return answer
+
+    assert patch({"alert_at": 0.5}).status_code == 200
+    assert yaml.safe_load(pool.path.read_text())["pool"]["bursts"]["hosted"]["budget"] == {"per_day": 2.0, "alert_at": 0.5}
+    assert patch({"per_day": 3.0}).status_code == 200
+    assert yaml.safe_load(pool.path.read_text())["pool"]["bursts"]["hosted"]["budget"] == {"per_day": 3.0, "alert_at": 0.5}
+    for bad in (0, 1.5, "half"):
+        refused = api(pool, "PATCH", "/pool/hosted-budget", json={"alert_at": bad})
+        assert refused.status_code == 400 and refused.json()["error"] == "bad_budget", bad
+    assert patch({"alert_at": None}).status_code == 200
+    assert "alert_at" not in yaml.safe_load(pool.path.read_text())["pool"]["bursts"]["hosted"]["budget"]

@@ -311,6 +311,10 @@ class Supervisor:
         from .balances import Balances
 
         self.balances = Balances(self)
+        #: A hosted budget nearly spent, and spent, said once a period in the event log (DBUDGET-THRESHOLD).
+        from .budget_alerts import BudgetAlerts
+
+        self.budget_alerts = BudgetAlerts(self)
         #: Why renting added to the file while the pool ran could not start, or None (D173).
         self.renting_problem: Optional[str] = None
         if config.rented is not None:
@@ -939,6 +943,10 @@ class Supervisor:
             await self.balances.pass_once()
         except Exception:  # noqa: BLE001 - a balance must never stop the pass that enforces leases
             log.exception("counting provider balances failed; the pass goes on")
+        try:
+            await asyncio.to_thread(self.budget_alerts.pass_once)
+        except Exception:  # noqa: BLE001 - an alert must never stop the pass that enforces leases
+            log.exception("looking over the hosted budgets failed; the pass goes on")
 
         if self.fleet is not None and not self._adoption_pending:
             active = await self.workloads.advance()

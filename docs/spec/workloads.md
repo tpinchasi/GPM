@@ -481,6 +481,21 @@ pool.workload(
   and the request is answered 503 `hosted_budget_spent` where no machine frees in time; the other
   kind, or the queue, takes over. No request is sent beyond a budget (D166). What is left is in
   `GET /pool/status` under `budgets`.
+- **A hosted budget nearly spent, and spent, is an event** (DBUDGET-THRESHOLD). Each supervisor
+  pass reads what each hosted budget's workload — the shared one's `pool.bursts.hosted`, and each
+  preparing or serving workload's own — has spent this UTC day and month (the request log's
+  costs), and records in the event log, for each of its `per_day` and `per_month`, one
+  `hosted_budget_alert` when that first reaches the budget's `alert_at` share of the limit
+  (above 0 and at most 1; 0.8 where it names none), and one `hosted_budget_reached` when it
+  reaches the limit. Each is said once a period for each limit — the event log is what says it
+  was, so a restarted supervisor says nothing twice — and a share passed together with the limit
+  is said once, as the limit. Its `numbers`: `workload` (null for the shared one), `limit`,
+  `period` (`2026-12-17`, `2026-12`), `limit_usd`, `spent_usd`, `share`, `alert_at`. The router
+  holds each request's worst case, so a limit may stop requests before what was spent reaches it
+  exactly; those refusals are the request log's `hosted_budget_spent`. They are read from
+  `GET /pool/events?kind=…` and the console's event list; **the pool calls nothing** — no webhook,
+  no message to an app (the pool never calls into an app). A rented burst's budget takes no
+  `alert_at`: its spending is its lease's.
 - **The shared workload** — requests made with the app key alone — takes its hosted burst from
   the configuration's `pool.bursts.hosted` (`after_s`, `budget`, and `reserve_max_tokens`: the
   output a request naming no `max_tokens` is reserved for, default 4096). Without it, the shared

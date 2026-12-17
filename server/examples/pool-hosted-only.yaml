@@ -24,6 +24,7 @@ pool:
         per_request: 0.50        # the most any one answer may cost
         per_day: 5.00            # per UTC day
         per_month: 50.00         # per UTC month
+        alert_at: 0.8            # an event in the event list at 80% of a day's or month's limit, and at 100%
   # The model an app should use for each operation, per language where it matters (advice: an
   # app still names its model). Read by apps from GET /pool/status.
   best:

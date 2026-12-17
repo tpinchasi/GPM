@@ -222,7 +222,8 @@ What holds in such a pool:
 - **Every answer is paid from `pool.bursts.hosted.budget`** — at most `per_request` for one
   answer, `per_day` and `per_month` over time. Each request is held at its worst case before it
   goes, so the budget is never overrun; once it is spent, requests are answered
-  `503 hosted_budget_spent` until the next day or month.
+  `503 hosted_budget_spent` until the next day or month. At `alert_at` of a day's or month's
+  limit, and at the limit, the pool records an event (`gpm events`, the console's event list).
 - **`after_s: 0`.** A model no machine serves is sent to its provider at once anyway; with
   machines added later, `after_s` is how long a request first waits for one of them.
 - **`pool.best`** names the model an app should use for chat, pictures, speech, transcription

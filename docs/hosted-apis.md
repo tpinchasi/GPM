@@ -69,7 +69,14 @@ pool:
         per_request: 0.10      # optional: the most any one answer may cost
         per_day: 2.00          # per UTC day — per_day and/or per_month is required
         per_month: 20.00
+        alert_at: 0.8          # optional: the share of a limit at which an event is recorded (0.8 if left out)
 ```
+
+When a day's or a month's spending first reaches `alert_at` of its limit, the pool records one
+`hosted_budget_alert` event, and when it reaches the limit one `hosted_budget_reached` — each once
+a day or month, with the figures. They appear in the console's events and in
+`GET /pool/events?kind=hosted_budget_alert` (or `gpm events`). A workload's own hosted budget
+takes `alert_at` too. The pool sends them nowhere: read them from the control API.
 
 A **workload** has its own budget, set when it is created and changed while it runs:
 
