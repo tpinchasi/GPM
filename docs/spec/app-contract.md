@@ -44,7 +44,7 @@ the model is served by hosts that speak the other. What a translation cannot car
 documents, citations, server tools to an OpenAI-format host; `logprobs`, `n`, a `response_format`
 of `json_object` to an Anthropic-format one) is refused `400 unsupported_feature`, naming it, unless the request
 sends `X-GPM-Unsupported: drop`. A `response_format` of `json_schema` is carried to an
-Anthropic-format host as its structured output (DJSON-SCHEMA-TOOL): the schema becomes
+Anthropic-format host as its structured output (D374): the schema becomes
 `output_config.format`, the provider holds the answer's text to it whatever `strict` says, and the
 answer comes back as an ordinary message whose `content` is the JSON, `finish_reason` `stop` —
 streamed too, as text chunks. A schema the provider will not take is its refusal, returned as it

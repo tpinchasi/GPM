@@ -500,7 +500,7 @@ hosted` host and catalog builds.
   model set), **Take out of service / Return**, **Remove** (typed again; removes its builds and its
   key).
 - **The hosted budget** — `pool.bursts.hosted`: wait for a machine, dollars per request, day and
-  month, and the share of a limit at which an event is recorded (`alert_at`, DBUDGET-THRESHOLD) —
+  month, and the share of a limit at which an event is recorded (`alert_at`, D375) —
   is set from the same screen's endpoint (`PATCH /pool/hosted-budget`).
 - **What it does not do**: ship prices, or price anything the operator has not saved (D164, D176);
   change a host's address (a different address is another host, added anew); edit a build written

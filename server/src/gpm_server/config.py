@@ -1702,7 +1702,7 @@ class Budget(BaseModel):
     per_request: Optional[float] = Field(default=None, gt=0)
     per_day: Optional[float] = Field(default=None, gt=0)
     per_month: Optional[float] = Field(default=None, gt=0)
-    #: A hosted budget's (DBUDGET-THRESHOLD): the share of its day's or month's limit at which the
+    #: A hosted budget's (D375): the share of its day's or month's limit at which the
     #: supervisor records one event, once a period — `ALERT_AT` where it names none; 1 records only
     #: the limit reached, which is recorded whatever this says.
     alert_at: Optional[float] = Field(default=None, gt=0, le=1)

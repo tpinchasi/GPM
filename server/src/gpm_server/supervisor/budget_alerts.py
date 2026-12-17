@@ -1,4 +1,4 @@
-"""A hosted budget nearly spent, and spent, said in the event log (DBUDGET-THRESHOLD).
+"""A hosted budget nearly spent, and spent, said in the event log (D375).
 
 Each supervisor pass reads what every hosted budget's workload has spent this UTC day and month
 from the request log — the shared one (`pool.bursts.hosted`) and each running workload's own —

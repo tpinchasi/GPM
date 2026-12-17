@@ -481,7 +481,7 @@ pool.workload(
   and the request is answered 503 `hosted_budget_spent` where no machine frees in time; the other
   kind, or the queue, takes over. No request is sent beyond a budget (D166). What is left is in
   `GET /pool/status` under `budgets`.
-- **A hosted budget nearly spent, and spent, is an event** (DBUDGET-THRESHOLD). Each supervisor
+- **A hosted budget nearly spent, and spent, is an event** (D375). Each supervisor
   pass reads what each hosted budget's workload — the shared one's `pool.bursts.hosted`, and each
   preparing or serving workload's own — has spent this UTC day and month (the request log's
   costs), and records in the event log, for each of its `per_day` and `per_month`, one

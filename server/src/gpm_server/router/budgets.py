@@ -107,7 +107,7 @@ class HostedBudgets:
              capped: bool = False, refused: Optional[list[str]] = None) -> Optional[Hold]:
         """Hold `amount` against every limit of `budget` (kept as `budget_id`) and of the
         workload's hosted `total`, where it has one; or None where any would be passed — and then
-        the limit that refused it left as the one item of `refused`, where given (DBUDGET-THRESHOLD; a
+        the limit that refused it left as the one item of `refused`, where given (D375; a
         request held again and again while it waits keeps only its latest):
         `per_request`, `per_day`, `per_month`, a serving plan's source's as `<source>/<limit>`."""
         if budget is None:

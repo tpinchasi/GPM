@@ -216,7 +216,7 @@ def openai_to_anthropic_request(body: bytes, *, lenient: bool = False,
 
 
 def _output_format(response_format: Any, missing: _Missing) -> Optional[dict[str, Any]]:
-    """OpenAI's `response_format` as Anthropic's structured output (DJSON-SCHEMA-TOOL): a JSON schema
+    """OpenAI's `response_format` as Anthropic's structured output (D374): a JSON schema
     becomes `output_config.format`, which the provider holds the answer's text to — whatever
     `strict` said, which only ever asks for more. Plain text is the default and says nothing.
     `json_object` (any JSON at all) has no counterpart there, and is refused by name."""

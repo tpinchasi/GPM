@@ -727,7 +727,7 @@ _ADDED_COLUMNS = {
         # What the app attributed the request to (`X-GPM-Tag`, D370): opaque to the pool,
         # read by nothing that routes, keeps or admits. NULL: none sent, and every row from before.
         ("tag", "TEXT"),
-        # Which limit of its budget turned a request away `hosted_budget_spent` (DBUDGET-THRESHOLD):
+        # Which limit of its budget turned a request away `hosted_budget_spent` (D375):
         # `per_request`, `per_day` or `per_month` — of a serving plan's source, `<source>/<limit>`;
         # NULL on every other row, and on refusals from before.
         ("budget_limit", "TEXT"),
@@ -881,7 +881,7 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS request_log_whole ON request_log (model_served, host_id, ts) "
                  "WHERE whole = 1 AND outcome = 'ok'")
     # A hosted budget's spending and its refusals this day and month, by workload, read every pass
-    # (DBUDGET-THRESHOLD): only the rows that cost something, and only the refusals, are indexed.
+    # (D375): only the rows that cost something, and only the refusals, are indexed.
     conn.execute("CREATE INDEX IF NOT EXISTS request_log_costed ON request_log (workload, ts, cost_usd) "
                  "WHERE cost_usd > 0")
     conn.execute("CREATE INDEX IF NOT EXISTS request_log_budget_spent ON request_log (workload, budget_limit, ts) "
@@ -978,7 +978,7 @@ class RequestRecord:
     whole: Optional[bool] = None
     #: What the app attributed it to (`X-GPM-Tag`, D370); None where it sent none.
     tag: Optional[str] = None
-    #: The budget's limit that refused it, on a `hosted_budget_spent` refusal (DBUDGET-THRESHOLD).
+    #: The budget's limit that refused it, on a `hosted_budget_spent` refusal (D375).
     budget_limit: Optional[str] = None
 
 

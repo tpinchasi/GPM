@@ -81,7 +81,7 @@ its builds carry `price.cache_write` (and `cached_input`, a cache read).
          price: {input: <in>, cached_input: <cache read>, cache_write: <5-minute write>, output: <out>}}
 ```
 
-**A pool may hold hosted hosts alone** (DHOSTED-ONLY): no machine of its own and no `rented:` section, so nothing
+**A pool may hold hosted hosts alone** (D373): no machine of its own and no `rented:` section, so nothing
 that could rent and no lease. Every answer is then a hosted API's, paid from the hosted budget (`pool.bursts.hosted`, or a
 workload's); every rule below that speaks of machines holds over none of them. `server/examples/pool-hosted-only.yaml` is
 such a pool.

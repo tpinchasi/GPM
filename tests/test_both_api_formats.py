@@ -374,7 +374,7 @@ def test_each_direction_carries_tools_and_refuses_what_it_cannot():
                                                 "tools": [{"type": "web_search_20250305", "name": "web_search"}]}).encode())
 
 
-# --- a JSON schema asked of Claude in OpenAI's format: Anthropic's structured output (DJSON-SCHEMA-TOOL) ---
+# --- a JSON schema asked of Claude in OpenAI's format: Anthropic's structured output (D374) ---
 
 SCHEMA = {"type": "object", "properties": {"city": {"type": "string"}, "warm": {"type": "boolean"}},
           "required": ["city", "warm"], "additionalProperties": False}

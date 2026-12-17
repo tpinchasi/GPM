@@ -216,7 +216,7 @@ def register(
         burst = supervisor.config.pool.bursts.hosted
         if burst is None:
             return None
-        # The share it alerts at as it is in force: the default where the file names none (DBUDGET-THRESHOLD).
+        # The share it alerts at as it is in force: the default where the file names none (D375).
         return {"after_s": burst.after_s, **burst.budget.model_dump(exclude={"alert_at"}),
                 "alert_at": burst.budget.alert_share}
 
@@ -628,7 +628,7 @@ def register(
                 except (TypeError, ValueError):
                     return error(400, "bad_budget", f"{key} is a number of dollars")
         if "alert_at" in body:
-            # The share of a limit at which an event is recorded (DBUDGET-THRESHOLD); none: the default.
+            # The share of a limit at which an event is recorded (D375); none: the default.
             value = body["alert_at"]
             if value in (None, ""):
                 budget.pop("alert_at", None)

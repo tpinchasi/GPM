@@ -311,7 +311,7 @@ class Supervisor:
         from .balances import Balances
 
         self.balances = Balances(self)
-        #: A hosted budget nearly spent, and spent, said once a period in the event log (DBUDGET-THRESHOLD).
+        #: A hosted budget nearly spent, and spent, said once a period in the event log (D375).
         from .budget_alerts import BudgetAlerts
 
         self.budget_alerts = BudgetAlerts(self)

@@ -558,7 +558,7 @@ def test_the_console_tests_a_gemini_key_in_googles_header(pool):
 
 
 def test_the_share_a_budget_alerts_at_is_set_from_the_console_and_kept_with_it(pool):
-    """DBUDGET-THRESHOLD: `alert_at` is the budget's; changing the limits keeps it."""
+    """D375: `alert_at` is the budget's; changing the limits keeps it."""
     def patch(body):
         answer = api(pool, "PATCH", "/pool/hosted-budget", json=body)
         if answer.status_code == 400 and answer.json().get("error") == "not_confirmed":

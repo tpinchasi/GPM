@@ -1,5 +1,5 @@
 """A hosted budget nearly spent, and spent, recorded once a period in the event log
-(DBUDGET-THRESHOLD): through a real supervisor pass and the control API's event list, and the
+(D375): through a real supervisor pass and the control API's event list, and the
 rule itself against a supervisor's parts with the clock given.
 """
 

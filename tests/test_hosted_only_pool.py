@@ -1,4 +1,4 @@
-"""A pool with no machines at all (DHOSTED-ONLY): the documented example file,
+"""A pool with no machines at all (D373): the documented example file,
 `server/examples/pool-hosted-only.yaml`, loaded as it is and run — the real router and supervisor —
 against fake OpenAI-, Anthropic- and Gemini-format providers. It answers a chat and a picture
 from the hosted budget, rents nothing, opens no lease, and its supervisor passes with no host of

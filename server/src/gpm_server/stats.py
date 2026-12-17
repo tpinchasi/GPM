@@ -66,7 +66,7 @@ MEASURED_ROWS = 20_000
 #: replacements for value (D75) and the machines it avoids, with when each may be tried again. An
 #: event of a lease still open is kept too, whatever its kind.
 KEPT_EVENT_KINDS = frozenset({*MACHINE_EVENT_KINDS, "replaced_for_value", "machine_avoided",
-                              # A month's budget alert must outlive a week's pruning, or it is said again (DBUDGET-THRESHOLD).
+                              # A month's budget alert must outlive a week's pruning, or it is said again (D375).
                               "hosted_budget_alert", "hosted_budget_reached"})
 
 _REQUESTS_MARK = "stats.request_log_folded_to"
