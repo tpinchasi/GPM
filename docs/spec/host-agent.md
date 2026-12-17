@@ -788,12 +788,19 @@ for a build loaded whole, the image half of a build in turns (its text half hold
 speech-driven modular build alike; a picture's build is never tiled. A catalog entry's
 `decode_in_tiles`, sent to the agent in `specs` and planned only where said, overrides it: `true`
 tiles, and a decoder that cannot is the build's fault, never decoded whole in its place; `false`
-decodes whole. The default is applied by the engine's own server where the plan says nothing, so a
+decodes whole. Tiling also makes the decoder's encode path tile, so a start picture larger than a
+tile is encoded in tiles too. The default is applied by the engine's own server where the plan says nothing, so a
 pool of any release gets it. A plan saying it of anything but a clip's build, or as anything but true
 or false, is the build's fault. It changes nothing the build holds on disk: its folder's name is
 unchanged. **Said**: the server's `/v1/models` row of a loaded clip's build says `decode_in_tiles`,
 true or false — as its entry says, else as its load found — beside its `inputs`, and the agent puts it
-on the build's row of its models report, beside `inputs`. The pool reads nothing of it.
+on the build's row of its models report, beside `inputs`. The pool reads nothing of it. **A clip's
+measured figures are kept by how it was decoded** (D263): tiled clips' apart from whole ones', and a
+clip is counted only by figures of its own decode. In the sizes file whole clips stay under
+`by_clip`, which a server of gpm-agent 0.84.0 or older reads alone, and tiled ones go under
+`by_clip_tiled`, written on every record with clip figures; a record without it was written before,
+and its `by_clip` is read as tiled figures alone (a `true` build's may be tiled), an over-count where
+they were whole.
 
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (24 hours for
 `text-to-video`, D293), never past the request's `deadline_s`; the router sends the shorter of

@@ -407,7 +407,11 @@ def test_a_twelve_second_clip_is_counted_as_one_chunk_on_the_card_and_all_its_fr
     chunk = 125 if tiles else 300
     assert (pixels, frames, drawn) == (64 * 64, 300, chunk)
     assert beside == track(12.0).decoded_bytes > 12 * 48_000 * 2 * 4
-    assert (64 * 64, chunk) in made.builds["talker"].by_clip, "measured by what the card drew at once"
+    measured = made.builds["talker"]
+    assert (64 * 64, chunk) in measured.clips, "measured by what the card drew at once"
+    assert (measured.by_clip_tiled if tiles else measured.by_clip) is measured.clips, \
+        "a tiled clip's figure kept apart from a whole one's (DTILES-DEFAULT)"
+    assert not (measured.by_clip if tiles else measured.by_clip_tiled)
     row = made.describe()["data"][0]
     assert row["inputs"] == ["image", "speech_track"] and row["unguided"] is True
     assert row["decode_in_tiles"] is tiles, "whether it decodes in tiles, said beside what it takes"

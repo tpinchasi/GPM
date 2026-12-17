@@ -4755,6 +4755,11 @@ class Build:
         #: took on the GPU beyond what the build holds — one that answered, ran alone and with
         #: guidance (D263) — kept as `by_pixels` is.
         self.by_clip: dict[tuple[int, int], int] = {}
+        #: The same, of clips its decoder decoded in tiles (DTILES-DEFAULT): kept apart from
+        #: `by_clip`, which holds only clips decoded whole — a whole decode takes more, so a tiled
+        #: figure must never admit one. Kept across a restart under a field of its own, which a server
+        #: before it never reads.
+        self.by_clip_tiled: dict[tuple[int, int], int] = {}
         #: What it held idle, and what its load and warm-up took at their peak, in its last measured
         #: load — kept across a restart, as `by_pixels` is: what a load for a known size needs (D234).
         self.known_held = 0
@@ -4811,6 +4816,11 @@ class Build:
         size larger than any seen, or a request that names none, is counted at the whole figure."""
         return _sized(self.by_pixels, self.working, pixels) if self.loaded else 0
 
+    @property
+    def clips(self) -> dict[tuple[int, int], int]:
+        """The clips measured the way it decodes now — in tiles or whole (DTILES-DEFAULT)."""
+        return self.by_clip_tiled if decodes_in_tiles(self) else self.by_clip
+
     def clip_working(self, pixels: int, frames: int) -> Optional[int]:
         """What a clip of `frames` frames of `pixels` each may take on the GPU beyond what the build
         holds (D263), from the clips measured — None where no clip of at least its pixels and at
@@ -4819,7 +4829,8 @@ class Build:
             return 0
         # Never more than the build's working memory — or what a clip was measured to take, which
         # after a restart may be more than the figure the plan gives (its peak is not kept).
-        return _sized_clip(self.by_clip, max(self.working, max(self.by_clip.values(), default=0)), pixels, frames)
+        clips = self.clips
+        return _sized_clip(clips, max(self.working, max(clips.values(), default=0)), pixels, frames)
 
     def load_need(self, pixels: Optional[int]) -> int:
         """What loading it for a picture of `pixels` needs of the machine's available memory (D234):
@@ -5046,6 +5057,18 @@ def _kept_by_clip(kept: Any) -> dict[tuple[int, int], int]:
                     and type(took) is int and took >= 0:
                 known[(int(pixels), int(frames))] = took
     return known
+
+
+def _kept_clips(record: dict[str, Any]) -> tuple[dict[tuple[int, int], int], dict[tuple[int, int], int]]:
+    """A build's clip figures as the sizes file keeps them, whole and in tiles (DTILES-DEFAULT). A
+    record that has `by_clip_tiled`, even empty, was written by a server that keeps the two apart, so
+    its `by_clip` holds only clips decoded whole. One without it was written before: its `by_clip` may
+    hold clips a build saying `decode_in_tiles: true` decoded in tiles, so they are read as tiled
+    figures alone — an over-count where they were whole, never an under-count — and whole clips are
+    measured again."""
+    if "by_clip_tiled" in record:
+        return _kept_by_clip(record.get("by_clip")), _kept_by_clip(record.get("by_clip_tiled"))
+    return {}, _kept_by_clip(record.get("by_clip"))
 
 
 def _sized_clip(by_clip: dict[tuple[int, int], int], whole: int, pixels: int, frames: int) -> Optional[int]:
@@ -5313,7 +5336,7 @@ class Server:
                     made.by_total = self._known_totals(kept, tag, entry)
                     made.by_split = self._known_splits(kept, tag, entry)
                     record = self._kept_record(kept, tag, entry)
-                    made.by_clip = {} if record is None else _kept_by_clip(record.get("by_clip"))
+                    made.by_clip, made.by_clip_tiled = ({}, {}) if record is None else _kept_clips(record)
             self._drop_retired()
         for build in [b for b in list(self.builds.values())
                       if b.pinned and not b.loaded and b.fault is None and (b.error is None or asked_again)]:
@@ -5390,12 +5413,16 @@ class Server:
                                 "by_pixels": {str(s): v for s, v in sorted(b.by_pixels.items())},
                                 "by_total": {str(s): v for s, v in sorted(b.by_total.items())},
                                 "by_split": {f"{p}+{r}": v for (p, r), v in sorted(b.by_split.items())},
-                                **({"by_clip": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip.items())}}
-                                   if b.by_clip else {}),
+                                # Whole clips under `by_clip`, the only field a server before
+                                # DTILES-DEFAULT reads; tiled ones apart, which it ignores.
+                                **({"by_clip": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip.items())},
+                                    "by_clip_tiled": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip_tiled.items())}}
+                                   if b.by_clip or b.by_clip_tiled else {}),
                                 **({"packages": _packages(b.entry["task"])} if b.entry["task"] in TASK_PACKAGES
                                    else {})}
                           for tag, b in self.builds.items()
-                          if (b.by_pixels or b.by_total or b.by_clip or b.known_held) and b.fault is None}
+                          if (b.by_pixels or b.by_total or b.by_clip or b.by_clip_tiled or b.known_held)
+                          and b.fault is None}
             try:
                 partial = f"{self.sizes_path}.partial"
                 with open(partial, "w", encoding="utf-8") as handle:
@@ -6104,7 +6131,7 @@ class Server:
                             self._alone = None
                 if alone:
                     log.info("%s: a clip of %d frames of %d pixels ran alone (%s)", build.tag, drawn, pixels,
-                             "measured" if (pixels, drawn) in build.by_clip else "not measured")
+                             "measured" if (pixels, drawn) in build.clips else "not measured")
         finally:
             build.last_used = self.clock()
             build.worker.release()
@@ -6349,8 +6376,9 @@ class Server:
             # not its build's load was measured — else every clip of a build loaded beside another
             # request would run alone until it was loaded again (D263).
             took = max(after - before, 0)
-            if took > build.by_clip.get(clip, -1):
-                build.by_clip[clip] = took  # by its pixels and frames, kept across a restart
+            clips = build.clips  # whole or in tiles, as it decodes (DTILES-DEFAULT)
+            if took > clips.get(clip, -1):
+                clips[clip] = took  # by its pixels and frames, kept across a restart
                 self._save_sizes()
 
     def give_back(self) -> None:

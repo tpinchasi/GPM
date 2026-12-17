@@ -1236,7 +1236,7 @@ catalog:
   what the engine does, so it is sent to the agent — only where set, so an older agent is sent nothing
   new for a build that leaves it unset (and decodes it whole, as it always did), and an agent too old
   to know a value refuses the set's declarations rather than decode a clip otherwise than said —
-  gpm-agent 0.84.0 and older refuse `false`, so upgrade the agent before writing it.
+  `false` needs gpm-agent 0.85.0 or newer (older agents refuse it), so upgrade the agent first.
 
   A picture made to speak (S27): Kandinsky S2V's Lite distilled build — every component in its one
   repository (MIT), its speech encoder hearing at most 300 s, a clip drawn 125 frames (5 s) at a

@@ -555,6 +555,50 @@ def test_a_build_loaded_whole_decodes_a_clip_in_tiles_by_default_where_its_decod
                                          Runtime())
 
 
+@pytest.mark.parametrize("said,tiles", [(None, True), (True, True), (False, False)])
+def test_a_clips_build_in_turns_tiles_its_image_halfs_decoder_and_its_text_half_holds_none(
+        tmp_path, monkeypatch, said, tiles):
+    """DTILES-DEFAULT: in turns, the image half holds the decoder and tiles it as a build loaded whole
+    does — `false` decoding whole though its decoder could tile; the text half loads no decoder."""
+    stand_in_libraries(monkeypatch, [])
+
+    class Decoder:
+        def __init__(self):
+            self.tiled = False
+
+        def enable_tiling(self):
+            self.tiled = True
+
+    class WanImageToVideoPipeline:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            made = cls()
+            made.to = lambda device: None
+            made.vae = None if "vae" in kwargs else Decoder()  # left out: given as None
+            return made
+
+        def __call__(self, num_inference_steps=50, **kwargs):
+            raise AssertionError("not drawn here")
+
+    monkeypatch.setattr(sys.modules["diffusers"], "WanImageToVideoPipeline", WanImageToVideoPipeline, raising=False)
+    (tmp_path / "model_index.json").write_text(json.dumps({
+        "_class_name": "WanImageToVideoPipeline", "scheduler": ["diffusers", "UniPCMultistepScheduler"],
+        "text_encoder": ["transformers", "UMT5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
+        "image_processor": ["transformers", "CLIPImageProcessor"],
+        "transformer": ["diffusers", "WanTransformer3DModel"], "vae": ["diffusers", "AutoencoderKLWan"]}))
+    classes = {"pipelines": ["WanImageToVideoPipeline"],
+               "transformers": ["UMT5EncoderModel", "T5TokenizerFast", "CLIPImageProcessor"],
+               "diffusers": ["WanTransformer3DModel", "AutoencoderKLWan", "UniPCMultistepScheduler"]}
+    clip = {**entry("w", GB), "path": str(tmp_path), "task": "text-to-video", "dtype": "bfloat16",
+            "pipeline": "WanImageToVideoPipeline", "classes": classes, "turns": ["text_encoder"],
+            **({"decode_in_tiles": said} if said is not None else {})}
+    made = pytorch_server.ClipInTurns(clip, Runtime())
+    assert "vae" not in made.text and "vae" in made.drawing
+    assert made.image.vae.tiled is tiles and made.decodes_in_tiles is tiles
+    text = made.load(clip, Runtime(), leave_out=made.drawing)  # the text half, as a turn loads it
+    assert text.vae is None and not hasattr(text, "decodes_in_tiles"), "no decoder in the text half to tile"
+
+
 INDEX = {"_class_name": "StableDiffusionXLPipeline", "_diffusers_version": "0.43.0",
          "text_encoder": ["transformers", "CLIPTextModel"], "text_encoder_2": ["transformers", "CLIPTextModelWithProjection"],
          "tokenizer": ["transformers", "CLIPTokenizer"], "unet": ["diffusers", "UNet2DConditionModel"],
