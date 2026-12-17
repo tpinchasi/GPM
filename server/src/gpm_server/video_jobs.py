@@ -86,6 +86,7 @@ _SEED_MAX = 2**63 - 1
 #: The columns an app's reads take: never `request` — what it sent, a picture among it, is read
 #: only by the runner that claims the job.
 _SHOWN = ("id, owner, app, model, status, progress, seconds, size, public_key, created_at, queued_at, not_before, "
+          "cost_usd, cost_max_usd, held_usd, charged_at, "
           "attempts, claimed_by, heartbeat_at, started_at, finished_at, expires_at, host_id, served_model, "
           "clip_bytes, media_type, error_code, error_message")
 #: Failures whose words are the engine's, which may repeat what the app sent: the operator sees
@@ -725,9 +726,29 @@ def _hosted_seconds(model: str, asked: Any, settings: Any, limits: Limits) -> in
     return _whole(asked, "seconds", limits.least_seconds, most)
 
 
+def costs_of(row: Any) -> tuple[Optional[float], Optional[float]]:
+    """What a job says of its money (D371), `(cost_usd, cost_max_usd)`: once it has
+    ended, what it was charged, all told, and no bound; while it waits or runs, no charge yet and the
+    most it can be charged as things stand — what earlier runs were charged, plus what the run in
+    progress holds, or, where none holds anything, the most a run was worked out to hold when the job
+    was written. Either is None where the pool cannot know it: a job written before the pool kept
+    them, or one written without its bound."""
+    keys = row.keys()
+    spent = row["cost_usd"] if "cost_usd" in keys else None
+    if row["status"] not in ACTIVE:
+        return (None if spent is None else round(float(spent), 9)), None
+    held = row["held_usd"] if "held_usd" in keys and row["charged_at"] is None else None
+    most = held if held is not None else (row["cost_max_usd"] if "cost_max_usd" in keys else None)
+    if spent is None or most is None:
+        return None, None
+    return None, round(float(spent) + float(most), 9)
+
+
 def video_object(row: Any) -> dict[str, Any]:
-    """A job as OpenAI's video paths answer it."""
+    """A job as OpenAI's video paths answer it, with what it costs (`costs_of`): fields OpenAI's
+    object does not have, which its clients keep or ignore."""
     error = {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None
+    cost, cost_max = costs_of(row)
     return {
         "id": row["id"], "object": "video", "model": row["model"], "status": row["status"],
         "progress": 100 if row["status"] == COMPLETED else int(row["progress"] or 0),
@@ -735,6 +756,7 @@ def video_object(row: Any) -> dict[str, Any]:
         "completed_at": int(row["finished_at"]) if row["status"] == COMPLETED and row["finished_at"] else None,
         "expires_at": int(row["expires_at"]) if row["expires_at"] else None,
         "seconds": str(row["seconds"]), "size": row["size"], "remixed_from_video_id": None, "error": error,
+        "cost_usd": cost, "cost_max_usd": cost_max,
     }
 
 
@@ -755,10 +777,13 @@ class VideoJobs:
     # --- the app's side (the router's request path, off its loop) ---
 
     def create(self, job_id: str, owner: str, app: Optional[str], request: VideoRequest, public_key: bytes,
-               settings: Any, now: Optional[float] = None, *, tag: Optional[str] = None) -> dict[str, Any]:
+               settings: Any, now: Optional[float] = None, *, tag: Optional[str] = None,
+               cost_max_usd: Optional[float] = None) -> dict[str, Any]:
         """Write a job down, queued — unless its key already has as many jobs or clips as it may,
         or the store is full: counted and written in one transaction, so two requests at once
-        cannot both take the last place."""
+        cannot both take the last place. It starts charged nothing; `cost_max_usd` is the most a run
+        of it can be charged, as worked out when it is written (D371) — None where that was
+        not worked out."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
             self._room(conn, owner, settings, now)
@@ -771,6 +796,7 @@ class VideoJobs:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job_id, owner, app, request.model, QUEUED, request.seconds, request.size,
                  json.dumps(request.inputs), public_key, now, now, request.consent, day, tag))
+            conn.execute("UPDATE video_jobs SET cost_usd = 0, cost_max_usd = ? WHERE id = ?", (cost_max_usd, job_id))
             return dict(conn.execute(f"SELECT {_SHOWN} FROM video_jobs WHERE id = ?", (job_id,)).fetchone())
 
     def room_for(self, owner: str, settings: Any, now: Optional[float] = None) -> None:
@@ -910,6 +936,9 @@ class VideoJobs:
         now = time.time() if now is None else now
         conn.execute("UPDATE video_jobs SET charged_at = ?, charged_usd = ? WHERE id = ? AND charged_at IS NULL",
                      (now, amount, job_id))
+        # What the job was charged, all told, as its app reads it (D371): every run's charge
+        # added. NULL stays NULL — a job written before the pool kept it says it cannot know.
+        conn.execute("UPDATE video_jobs SET cost_usd = cost_usd + ? WHERE id = ?", (amount, job_id))
         conn.execute("INSERT INTO request_log (ts, request_id, host_id, model_requested, model_served, outcome, reason, "
                      "kind, cost_usd, app, status_code, latency_ms, request_bytes, tag) "
                      "VALUES (?, ?, ?, ?, ?, ?, ?, 'video', ?, ?, ?, ?, ?, ?)",

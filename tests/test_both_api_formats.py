@@ -168,6 +168,22 @@ def test_an_openai_stream_from_claude_arrives_as_openai_chunks_with_its_usage(po
     assert last_cost(pool, "claude") == pytest.approx(CLAUDE_COST)
 
 
+def test_an_openai_stream_from_claude_ends_saying_what_it_cost(pool):
+    """D372 through a translation: the chunk that ends the answer, in the app's format,
+    says what the request log was charged."""
+    answer = chat(pool, {"model": "claude", "messages": HI, "stream": True})
+    frames = [json.loads(line[6:]) for line in answer.text.splitlines() if line.startswith("data: {")]
+    said = [f for f in frames if "gpm" in f]
+    assert said == [frames[-1]] and frames[-1]["choices"][0]["finish_reason"] is not None
+    assert said[0]["gpm"]["cost_usd"] == pytest.approx(CLAUDE_COST, abs=1e-6)
+    assert last_cost(pool, "claude") == pytest.approx(said[0]["gpm"]["cost_usd"], abs=1e-6)
+
+
+def test_an_anthropic_stream_is_passed_as_it_came_with_no_cost_in_it(pool):
+    answer = messages(pool, {"model": "claude", "max_tokens": 64, "messages": HI}, stream=True)
+    assert answer.status_code == 200 and '"gpm"' not in answer.text
+
+
 def test_a_tool_call_from_claude_comes_back_as_openai_tool_calls(pool, provider):
     fake, _ = provider
     fake.behaviour = ["tool"]

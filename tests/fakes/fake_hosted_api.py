@@ -3,7 +3,8 @@ in every answer and, when asked, at the end of a stream — and the refusals pro
 speaks Anthropic's Messages format too (`/v1/messages`, S12): its answers, its stream of typed
 events, its usage with cache reads and writes, its refusals.
 
-What it is told (`behaviour`) it does to the next requests; what it was sent it remembers
+What it is told (`behaviour`) it does to the next requests (a stream `cut` after its first word,
+or `cut_after_end` after the chunk that ends it, its connection dropped); what it was sent it remembers
 (`seen`), so a test can say exactly what left the pool for a provider.
 """
 
@@ -243,6 +244,14 @@ class FakeHostedApi:
                 chunk = {"id": "c", "object": "chat.completion.chunk", "model": model,
                          "choices": [{"index": 0, "delta": {"content": word}, "finish_reason": None}]}
                 yield f"data: {json.dumps(chunk)}\n\n".encode()
+                if what == "cut":
+                    raise RuntimeError("the connection is lost mid-answer")
+            # The chunk that ends the choice, as OpenAI sends it: an empty delta and its reason.
+            done = {"id": "c", "object": "chat.completion.chunk", "model": model,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+            yield f"data: {json.dumps(done)}\n\n".encode()
+            if what == "cut_after_end":
+                raise RuntimeError("the connection is lost after the answer ended, before [DONE]")
             if with_usage:
                 yield f"data: {json.dumps({'id': 'c', 'object': 'chat.completion.chunk', 'choices': [], 'usage': self._usage()})}\n\n".encode()
             yield b"data: [DONE]\n\n"

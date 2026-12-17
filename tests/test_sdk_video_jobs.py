@@ -51,6 +51,9 @@ def test_a_clip_is_started_waited_for_fetched_and_removed(monkeypatch, tmp_path)
         done = client.wait_for_video(job, on_progress=seen.append, **QUICK)
         assert done.status == "completed" and done.progress == 100 and done.done and done.error is None
         assert done.expires_at - done.completed_at == 86400
+        assert (job.cost_usd, job.cost_max_usd) == (None, 0.0), "the pool's own machines charge nothing"
+        assert (done.cost_usd, done.cost_max_usd) == (0.0, None)
+        assert client.video_status(job).cost_usd == 0.0
         assert seen[-1].status == "completed" and len({(j.status, j.progress) for j in seen}) == len(seen), \
             "told of each change once"
         assert any(j.status == "in_progress" and 0 < j.progress < 100 for j in seen), [(j.status, j.progress) for j in seen]
@@ -436,3 +439,14 @@ def test_a_look_at_a_job_is_still_sent_again_after_a_lost_connection():
     with PoolClient(base_url="http://pool.test", api_key="k",
                     transport=pool_transport(PATIENT, httpx.MockTransport(answer))) as client:
         assert client.video_status("video_1").status == "completed" and len(seen) == 2, "a look leaves nothing behind"
+
+
+def test_a_jobs_cost_is_read_as_dollars_or_none():
+    from gpm_client.video_jobs import job_from
+    running = job_from({"id": "video_1", "status": "in_progress", "cost_usd": None, "cost_max_usd": 0.31})
+    assert (running.cost_usd, running.cost_max_usd) == (None, 0.31)
+    done = job_from({"id": "video_1", "status": "completed", "cost_usd": 0.28, "cost_max_usd": None})
+    assert (done.cost_usd, done.cost_max_usd) == (0.28, None)
+    for odd in ("0.28", True, -1, float("nan")):
+        assert job_from({"id": "video_1", "status": "completed", "cost_usd": odd}).cost_usd is None
+    assert job_from({"id": "video_1", "status": "queued"}).cost_max_usd is None, "a pool before says nothing"

@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import math
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -505,6 +506,138 @@ class _UsageFrameFilter:
     def flush(self) -> bytes:
         rest, self.pending = self.pending, b""
         return rest
+
+
+#: A blank line in an event stream: a line's end — `\r\n`, `\n`, or a `\r` not before a `\n` — and
+#: another, in any mix of the three.
+_BLANK_LINE = re.compile(rb"(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r)")
+
+
+def _data_of(frame: bytes) -> Optional[bytes]:
+    """A frame's data — its `data:` lines' payloads joined by a line feed, as an event stream says
+    — or None where it has none."""
+    said = [line[len(b"data:"):] for line in frame.splitlines() if line.startswith(b"data:")]
+    if not said:
+        return None
+    return b"\n".join(part[1:] if part.startswith(b" ") else part for part in said).strip()
+
+
+class _CostAtTheEnd:
+    """What a streamed chat answer cost, said in its last chunk (D372): `"gpm": {"cost_usd":
+    …}` added to the last chunk before `[DONE]` — the usage chunk where the app asked for one, else
+    the chunk that ends its choices. The frames that close a stream — a chunk ending a choice, one
+    with no choices (the usage chunk), and `[DONE]` — are held back as they come, and passed on at
+    once should a chunk with more to say follow them; every other frame passes as it comes, whole and
+    untouched. Nothing new is ever sent: an OpenAI client ignores a key it does not know, and a chunk
+    with no choices is sent only where the provider sent one. Each read is scanned once, from where
+    the last scan stopped: a frame however large costs its own length, never the buffer's again."""
+
+    def __init__(self) -> None:
+        self.pending = b""
+        self.held: list[tuple[bytes, bytes]] = []
+        #: Where in `pending` to look for the next blank line: before it, none.
+        self._from = 0
+
+    @staticmethod
+    def _closes(frame: bytes) -> Optional[bool]:
+        """True: a frame that closes the stream; False: one with more to say; None: neither (a
+        comment, a frame with no data) — held with the frames before it, so their order is kept."""
+        data = _data_of(frame)
+        if data is None:
+            return None
+        if data == b"[DONE]":
+            return True
+        try:
+            chunk = json.loads(data)
+        except (ValueError, RecursionError):
+            return False
+        choices = chunk.get("choices") if isinstance(chunk, dict) else None
+        if not isinstance(choices, list):
+            return False  # an error, or not a chunk at all
+        return not choices or any(isinstance(c, dict) and c.get("finish_reason") is not None for c in choices)
+
+    def _flush(self) -> bytes:
+        out = b"".join(frame + sep for frame, sep in self.held)
+        self.held = []
+        return out
+
+    def feed(self, chunk: bytes) -> bytes:
+        buffer = self.pending + chunk
+        out = bytearray()
+        at = 0
+        while (found := _BLANK_LINE.search(buffer, max(at, self._from))) is not None:
+            if found.end() == len(buffer) and buffer.endswith(b"\r"):
+                break  # perhaps a `\r\n` whose `\n` is still to come
+            frame, sep = buffer[at:found.start()], found.group()
+            at, self._from = found.end(), found.end()
+            closes = self._closes(frame)
+            if closes or (closes is None and self.held):
+                self.held.append((frame, sep))
+            else:
+                out += self._flush()
+                out += frame + sep
+        self.pending = buffer[at:]
+        # A blank line's first end may be the read's last byte: looked at again with the next.
+        self._from = max(0, len(self.pending) - 3)
+        return bytes(out)
+
+    @staticmethod
+    def _with_cost(frame: bytes, sep: bytes, data: bytes, chunk: dict, cost_usd: float) -> bytes:
+        gpm = {"cost_usd": round(float(cost_usd), 9)}
+        lines = frame.splitlines()
+        data_lines = [i for i, line in enumerate(lines) if line.startswith(b"data:")]
+        if "gpm" in chunk or len(data_lines) > 1 or not data.endswith(b"}"):
+            # Written again, on one line: a chunk that names `gpm` itself, or one said over several.
+            chunk["gpm"] = gpm
+            said = json.dumps(chunk, ensure_ascii=False, separators=(",", ":")).encode()
+        else:
+            # The provider's own bytes, the one key added before the chunk's last brace.
+            said = (data[:-1] + (b"," if chunk else b"") + b'"gpm":'
+                    + json.dumps(gpm, separators=(",", ":")).encode() + b"}")
+        kept = [b"data: " + said if i == data_lines[0] else line
+                for i, line in enumerate(lines) if i == data_lines[0] or i not in data_lines]
+        newline = b"\r\n" if sep.startswith(b"\r\n") else b"\r" if sep.startswith(b"\r") else b"\n"
+        return newline.join(kept)
+
+    def finish(self, cost_usd: Optional[float]) -> bytes:
+        """The frames held, the last chunk among them saying `cost_usd` (unchanged where it is None,
+        or no chunk is held), and what was left unended."""
+        if cost_usd is not None:
+            for at in range(len(self.held) - 1, -1, -1):
+                frame, sep = self.held[at]
+                data = _data_of(frame)
+                if data is None or data == b"[DONE]":
+                    continue
+                try:
+                    chunk = json.loads(data)
+                except (ValueError, RecursionError):
+                    break
+                if isinstance(chunk, dict):
+                    self.held[at] = (self._with_cost(frame, sep, data, chunk, cost_usd), sep)
+                break
+        left, self.pending, self._from = self.pending, b"", 0
+        return self._flush() + left
+
+
+async def _with_its_cost(frames: AsyncIterator[bytes], costed: _CostAtTheEnd,
+                         settled: list[Optional[float]]) -> AsyncIterator[bytes]:
+    """A stream with what it cost in its last chunk (D372): worked out as the stream's own
+    end settles it (`settled[0]`), so said only of one that ended well. A stream that fails after its
+    closing frames were held — its provider's connection lost, its run limit passed — still sends
+    them, as they came and with no cost, before it is cut: a whole answer never looks cut short."""
+    try:
+        async for chunk in frames:
+            passed = costed.feed(chunk)
+            if passed:
+                yield passed
+    except Exception:
+        left = costed.finish(None)
+        if left:
+            yield left
+        raise
+    left = costed.finish(settled[0])
+    if left:
+        yield left
 
 
 def dropped_header(names: Any) -> str:
@@ -3043,6 +3176,12 @@ def create_app(
         # An engine's refusal, read for the request log's code and figures (D261): a few kilobytes.
         refusal_body: Optional[bytearray] = bytearray() if upstream.status_code >= 400 else None
 
+        # A streamed chat answer a budget held for says what it cost in its last chunk (D372):
+        # set as the stream ends well, read once it has.
+        costed = _CostAtTheEnd() if (held.hold is not None and asks_stream and path == translate.CHAT_PATH
+                                     and upstream.status_code == 200 and whole is None) else None
+        settled: list[Optional[float]] = [None]
+
         async def stream() -> AsyncIterator[bytes]:
             outcome = "ok"
             # The counts live in the final frame, so a few kilobytes of tail is all it takes —
@@ -3134,6 +3273,8 @@ def create_app(
                         # A stream cut before its usage came is charged what was held for it.
                         charged = _charge(state, held, counted, send_path, facts)
                     await free(held, cost=charged.get("cost_usd") if held.hold is not None else 0.0)
+                    if outcome == "ok" and held.hold is not None:
+                        settled[0] = charged.get("cost_usd")
                     said = engine_refusal(upstream.status_code, bytes(refusal_body)) if refusal_body is not None else {}
                     if outcome == "run_limit":
                         said = {"reason": "run_limit_exceeded"}
@@ -3156,7 +3297,7 @@ def create_app(
                     )
 
         # Ahead of a stream only the most it may cost can be said; what it cost is in the request
-        # log and the budget once it ends (D165).
+        # log and the budget once it ends (D165) — and, for a chat answer, in its last chunk.
         most = f"X-GPM-Cost-Max-USD={held.hold.amount:.6f}" if held.hold is not None else None
         passed_on = _downstream_headers(upstream, assignment, wait_s, delivery, attempts, most,
                                         translation=translation, route=logged["route"], affinity=stayed)
@@ -3179,7 +3320,9 @@ def create_app(
         storing = slot is not None and upstream.status_code == 200
         if slot is not None:
             passed_on["X-GPM-Cache"] = "miss"
-        return StreamingResponse(kept_as_it_passes() if storing else stream(), status_code=upstream.status_code,
-                                 headers=passed_on)
+        body_out = kept_as_it_passes() if storing else stream()
+        # A stream kept to be answered again is kept as it was before the cost: a hit costs nothing.
+        return StreamingResponse(_with_its_cost(body_out, costed, settled) if costed is not None else body_out,
+                                 status_code=upstream.status_code, headers=passed_on)
 
     return app

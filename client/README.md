@@ -395,6 +395,9 @@ with PoolClient() as pool:
   with `Retry-After`. `on_progress(job)` is called whenever its state or progress changes.
   `timeout_s=` stops waiting with `VideoWaitTimedOut` — the job goes on; wait again, or remove it.
   It bounds each look too: a pool that cannot be reached is not waited for past it.
+- **What it costs:** `job.cost_max_usd` is the most the job can be charged while it waits or runs;
+  `job.cost_usd`, once it has ended, what it was charged — `0` on the pool's own machines, a clip a
+  hosted API makes its dollars. `None` where the pool cannot say.
 - **The clip opens only with the key that started the job**: the pool keeps it sealed to that key,
   and nobody else — its operator included — can open it. `video_content()` before the job is
   completed is `PoolRequestError` 409 `video_not_ready`.
@@ -575,7 +578,7 @@ API answers:
 - **Every hosted answer carries its cost.** A whole answer carries `X-GPM-Cost-USD`, which is
   `reply.cost_usd` in the SDK. A streamed answer carries `X-GPM-Cost-Max-USD`, the most it can
   cost, since the headers go out before the usage that prices it. The exact figure is charged
-  when the stream ends.
+  when the stream ends, and a chat stream says it in its last chunk (`stream_cost()`, below).
 
 What you send reaches that provider, so ask the operator which models are served by a hosted
 API if that matters to your data. When a provider refuses a request, as when it is too long
@@ -713,6 +716,24 @@ with http.stream("POST", "/v1/chat/completions", json={
 
 Everything above about mid-stream failure applies: once bytes have arrived, an interruption
 raises `PoolStreamInterrupted` rather than silently starting over.
+
+**What a streamed answer cost.** A chat stream from a hosted API ends with its cost in its last
+chunk, `"gpm": {"cost_usd": …}` — the usage chunk if you asked for one, else the chunk that ends the
+answer. Once the stream has been read to its end, `stream_cost()` reads it for you, from the response
+or from OpenAI's stream object:
+
+```python
+from gpm_client import stream_cost
+
+stream = openai_client.chat.completions.create(model="claude", messages=..., stream=True)
+for chunk in stream:
+    ...
+print(stream_cost(stream))   # dollars; None for the pool's own machines, or a stream cut short
+```
+
+`stream_cost()` is `None` for a stream from the pool's own machines, one cut short, and any answer
+given from a cache — the pool's answer cache or this SDK's own files (`cache_dir`) — which costs
+nothing and keeps no stream anyway.
 
 **If you stop reading, the pool stops working.** Closing the response cancels the upstream
 request and frees the worker immediately — which on a rented host means it stops costing the
@@ -954,7 +975,7 @@ Response headers, on every call:
 | `X-GPM-Runtime-Class` | e.g. `apple-mlx`, `cuda-gguf` |
 | `X-GPM-Wait-S` | Seconds spent queued — so queue time is never mistaken for generation time |
 | `X-GPM-Cost-USD` | On a whole answer from a hosted API: what it cost your budget, in dollars |
-| `X-GPM-Cost-Max-USD` | On a streamed answer from a hosted API: the most it can cost |
+| `X-GPM-Cost-Max-USD` | On a streamed answer from a hosted API: the most it can cost; what it did cost is in the stream's last chunk (`stream_cost()`) |
 | `X-GPM-Translated`, `X-GPM-Dropped` | On an answer translated between API formats: between which, and what was dropped at your asking |
 | `X-GPM-Route` | Which role of the workload's serving plan answered, and which source: `steady/rented`, `until_ready/shared`, `when_full/hosted-burst`, `substitute/<model>` (`reply.route`) |
 | `X-GPM-Substituted-For` | On an answer from a substitute model the workload's plan allows: the model you asked for (`reply.substituted_for`; the SDK also logs a warning once per client) |
