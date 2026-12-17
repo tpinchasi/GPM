@@ -307,7 +307,7 @@ def test_the_decoder_decodes_in_tiles_where_the_build_says_so_and_never_whole_in
 
 
 def test_a_clips_decoder_decodes_in_tiles_by_default_wherever_it_can_and_whole_where_it_cannot():
-    """DTILES-DEFAULT: a clip's build that says nothing decodes in tiles where its decoder can, and
+    """D377: a clip's build that says nothing decodes in tiles where its decoder can, and
     whole — never refused — where it cannot; `false` decodes whole; a picture's build is never tiled."""
     told = []
     vae = types.SimpleNamespace(enable_tiling=lambda: told.append("tiles"))
@@ -378,7 +378,7 @@ class MetalRuntime:
 
 @pytest.mark.parametrize("said,found,tiles", [
     (True, True, True), (False, False, False),
-    # Unsaid (DTILES-DEFAULT): as its load found — in tiles where its decoder can, whole where not.
+    # Unsaid (D377): as its load found — in tiles where its decoder can, whole where not.
     (None, True, True), (None, False, False)])
 def test_a_twelve_second_clip_is_counted_as_one_chunk_on_the_card_and_all_its_frames_beside_it(
         tmp_path, no_torch, monkeypatch, said, found, tiles):
@@ -410,7 +410,7 @@ def test_a_twelve_second_clip_is_counted_as_one_chunk_on_the_card_and_all_its_fr
     measured = made.builds["talker"]
     assert (64 * 64, chunk) in measured.clips, "measured by what the card drew at once"
     assert (measured.by_clip_tiled if tiles else measured.by_clip) is measured.clips, \
-        "a tiled clip's figure kept apart from a whole one's (DTILES-DEFAULT)"
+        "a tiled clip's figure kept apart from a whole one's (D377)"
     assert not (measured.by_clip if tiles else measured.by_clip_tiled)
     row = made.describe()["data"][0]
     assert row["inputs"] == ["image", "speech_track"] and row["unguided"] is True
@@ -535,7 +535,7 @@ def test_the_pool_sends_decode_in_tiles_and_holds_it_to_a_clips_build():
     assert "decode_in_tiles" not in pool_config(plain).trained_build_specs(["talker"])["talker"], \
         "an older agent is sent nothing new for a build that does not use it"
     assert pool_config(plain).catalog["talk"].variants[0].decode_in_tiles is None, \
-        "unset: its agent's default, in tiles wherever the decoder can (DTILES-DEFAULT)"
+        "unset: its agent's default, in tiles wherever the decoder can (D377)"
     whole = pool_config({**talker, "decode_in_tiles": False})
     assert whole.trained_build_specs(["talker"])["talker"]["decode_in_tiles"] is False, "the opt-out is sent"
     with pytest.raises(ValueError, match="decode_in_tiles"):

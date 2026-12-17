@@ -524,7 +524,7 @@ def stand_in_libraries(monkeypatch, calls):
 
 
 @pytest.mark.parametrize("task,said,can,tiles", [
-    ("text-to-video", None, True, True),      # unset: in tiles where its decoder can (DTILES-DEFAULT)
+    ("text-to-video", None, True, True),      # unset: in tiles where its decoder can (D377)
     ("text-to-video", None, False, False),    # and whole, never refused, where it cannot
     ("text-to-video", True, True, True),
     ("text-to-video", False, True, False),    # the opt-out: whole
@@ -558,7 +558,7 @@ def test_a_build_loaded_whole_decodes_a_clip_in_tiles_by_default_where_its_decod
 @pytest.mark.parametrize("said,tiles", [(None, True), (True, True), (False, False)])
 def test_a_clips_build_in_turns_tiles_its_image_halfs_decoder_and_its_text_half_holds_none(
         tmp_path, monkeypatch, said, tiles):
-    """DTILES-DEFAULT: in turns, the image half holds the decoder and tiles it as a build loaded whole
+    """D377: in turns, the image half holds the decoder and tiles it as a build loaded whole
     does — `false` decoding whole though its decoder could tile; the text half loads no decoder."""
     stand_in_libraries(monkeypatch, [])
 

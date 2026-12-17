@@ -662,7 +662,7 @@ class Variant(BaseModel):
     #: they load, and raises it to what the machine measured the build to need in turns. Unset:
     #: the estimate, as before. A build loaded whole is not counted by it.
     memory_in_turns_gb: Optional[float] = Field(default=None, ge=LEAST_MEMORY_IN_TURNS_GB, le=MOST_MEMORY_IN_TURNS_GB)
-    #: How a `pytorch` text-to-video build's decoder decodes a clip (D338, DTILES-DEFAULT):
+    #: How a `pytorch` text-to-video build's decoder decodes a clip (D338, D377):
     #: unset, in tiles wherever its decoder can — a lower peak for that pass, at the cost of faint
     #: seams — and whole where it cannot, the agent's own default; `true`, in tiles, the build's
     #: load failing where its decoder cannot; `false`, whole. Sent to its agent only where set,

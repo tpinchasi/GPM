@@ -450,7 +450,7 @@ class ModelWork:
         takes = {m["tag"]: list(m["inputs"]) for m in state.get("models_on_disk", []) if isinstance(m.get("inputs"), list)}
         unguided = {m["tag"] for m in state.get("models_on_disk", [])
                     if m.get("unguided") is True and m["tag"] in takes}
-        # And, loaded, whether a clip's build decodes in tiles (DTILES-DEFAULT).
+        # And, loaded, whether a clip's build decodes in tiles (D377).
         tiles = {m["tag"]: m["decode_in_tiles"] for m in state.get("models_on_disk", [])
                  if isinstance(m.get("decode_in_tiles"), bool) and m["tag"] in takes}
         loaded = set(state.get("models_loaded", []))

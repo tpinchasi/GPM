@@ -779,7 +779,7 @@ server's `/v1/models` says `inputs` `["image", "speech_track"]` on such a build'
 puts that on its models report — the only word the pool reads that a build follows a speech track
 (hosts-routing-capacity §4.4).
 
-**A decoder in tiles** (D338, DTILES-DEFAULT): **every text-to-video build decodes its clips in
+**A decoder in tiles** (D338, D377): **every text-to-video build decodes its clips in
 tiles by default** — its decoder's `enable_tiling()` called at load, a lower peak for the pass that
 decodes a clip's frames at the cost of faint seams — wherever its decoder has one, and whole where
 it has none, never refused for it. Every clip's decoder the engine loads today has one (Wan's
@@ -797,7 +797,7 @@ true or false — as its entry says, else as its load found — beside its `inpu
 on the build's row of its models report, beside `inputs`. The pool reads nothing of it. **A clip's
 measured figures are kept by how it was decoded** (D263): tiled clips' apart from whole ones', and a
 clip is counted only by figures of its own decode. In the sizes file whole clips stay under
-`by_clip`, which a server of gpm-agent 0.84.0 or older reads alone, and tiled ones go under
+`by_clip`, which a server of gpm-agent 0.85.0 or older reads alone, and tiled ones go under
 `by_clip_tiled`, written on every record with clip figures; a record without it was written before,
 and its `by_clip` is read as tiled figures alone (a `true` build's may be tiled), an over-count where
 they were whole.

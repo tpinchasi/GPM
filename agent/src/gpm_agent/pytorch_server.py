@@ -2388,7 +2388,7 @@ def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str
 
 
 def decode_in_tiles(entry: dict[str, Any], vae: Any) -> bool:
-    """A clip's decoder set to decode in tiles (D338, DTILES-DEFAULT): a lower peak for its
+    """A clip's decoder set to decode in tiles (D338, D377): a lower peak for its
     pass, at the cost of faint seams. A clip's build that says nothing decodes in tiles wherever its
     decoder can, and whole where it cannot; one that says `true` and whose decoder cannot is the
     build's fault, never decoded whole instead; one that says `false` decodes whole. Whether it
@@ -2561,7 +2561,7 @@ def _unguided(entry: dict[str, Any]) -> bool:
 
 
 def decodes_in_tiles(build: Any) -> bool:
-    """Whether a clip's build decodes in tiles (D338, DTILES-DEFAULT): as its entry says where it
+    """Whether a clip's build decodes in tiles (D338, D377): as its entry says where it
     says, else as its load found — false before it is loaded."""
     said = build.entry.get("decode_in_tiles")
     if isinstance(said, bool):
@@ -2625,7 +2625,7 @@ class InTurns:
         self.reached = 0
         self.whole_turn = False
         self.image: Any = self.load(entry, runtime, leave_out=self.text)
-        #: Whether its image half's decoder decodes in tiles, as its load found (DTILES-DEFAULT).
+        #: Whether its image half's decoder decodes in tiles, as its load found (D377).
         self.decodes_in_tiles = getattr(self.image, "decodes_in_tiles", None) is True
         #: The steps the pipeline draws in when a request names none: its own call's default.
         steps = inspect.signature(type(self.image).__call__).parameters.get("num_inference_steps")
@@ -2990,7 +2990,7 @@ class SpeechClip:
         self.pipeline, self.inputs, self.components = pipeline, inputs, components
         self.most_seconds = most_seconds
         self.rate, self.chunk_frames = rate, chunk_frames
-        #: Whether its decoder decodes in tiles, as its load found (DTILES-DEFAULT).
+        #: Whether its decoder decodes in tiles, as its load found (D377).
         self.decodes_in_tiles = False
         steps = inputs.get("num_inference_steps")
         #: The steps it draws each chunk in when a request names none: its blocks' own default.
@@ -4755,7 +4755,7 @@ class Build:
         #: took on the GPU beyond what the build holds — one that answered, ran alone and with
         #: guidance (D263) — kept as `by_pixels` is.
         self.by_clip: dict[tuple[int, int], int] = {}
-        #: The same, of clips its decoder decoded in tiles (DTILES-DEFAULT): kept apart from
+        #: The same, of clips its decoder decoded in tiles (D377): kept apart from
         #: `by_clip`, which holds only clips decoded whole — a whole decode takes more, so a tiled
         #: figure must never admit one. Kept across a restart under a field of its own, which a server
         #: before it never reads.
@@ -4818,7 +4818,7 @@ class Build:
 
     @property
     def clips(self) -> dict[tuple[int, int], int]:
-        """The clips measured the way it decodes now — in tiles or whole (DTILES-DEFAULT)."""
+        """The clips measured the way it decodes now — in tiles or whole (D377)."""
         return self.by_clip_tiled if decodes_in_tiles(self) else self.by_clip
 
     def clip_working(self, pixels: int, frames: int) -> Optional[int]:
@@ -5060,7 +5060,7 @@ def _kept_by_clip(kept: Any) -> dict[tuple[int, int], int]:
 
 
 def _kept_clips(record: dict[str, Any]) -> tuple[dict[tuple[int, int], int], dict[tuple[int, int], int]]:
-    """A build's clip figures as the sizes file keeps them, whole and in tiles (DTILES-DEFAULT). A
+    """A build's clip figures as the sizes file keeps them, whole and in tiles (D377). A
     record that has `by_clip_tiled`, even empty, was written by a server that keeps the two apart, so
     its `by_clip` holds only clips decoded whole. One without it was written before: its `by_clip` may
     hold clips a build saying `decode_in_tiles: true` decoded in tiles, so they are read as tiled
@@ -5414,7 +5414,7 @@ class Server:
                                 "by_total": {str(s): v for s, v in sorted(b.by_total.items())},
                                 "by_split": {f"{p}+{r}": v for (p, r), v in sorted(b.by_split.items())},
                                 # Whole clips under `by_clip`, the only field a server before
-                                # DTILES-DEFAULT reads; tiled ones apart, which it ignores.
+                                # D377 reads; tiled ones apart, which it ignores.
                                 **({"by_clip": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip.items())},
                                     "by_clip_tiled": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip_tiled.items())}}
                                    if b.by_clip or b.by_clip_tiled else {}),
@@ -6097,7 +6097,7 @@ class Server:
             # decodes the whole clip's frames at the end, so only a decoder in tiles — in time as in
             # space — keeps the card's work to one chunk's, counted and measured by it; otherwise
             # the clip's whole frames. Read once loaded: a build that says nothing tiles where its
-            # decoder can (DTILES-DEFAULT), which its load finds.
+            # decoder can (D377), which its load finds.
             drawn = min(frames, speech["chunk_frames"])
         self._acquire(build.worker, deadline, gone, "the build's worker was busy")
         try:
@@ -6376,7 +6376,7 @@ class Server:
             # not its build's load was measured — else every clip of a build loaded beside another
             # request would run alone until it was loaded again (D263).
             took = max(after - before, 0)
-            clips = build.clips  # whole or in tiles, as it decodes (DTILES-DEFAULT)
+            clips = build.clips  # whole or in tiles, as it decodes (D377)
             if took > clips.get(clip, -1):
                 clips[clip] = took  # by its pixels and frames, kept across a restart
                 self._save_sizes()
@@ -6421,7 +6421,7 @@ class Server:
                         # (D326). Said beside `inputs`, of the same plan.
                         row["unguided"] = True
                     if build.loaded:
-                        # Whether its decoder decodes in tiles, as its load found (DTILES-DEFAULT).
+                        # Whether its decoder decodes in tiles, as its load found (D377).
                         row["decode_in_tiles"] = decodes_in_tiles(build)
                 elif build.fault is None and reads_clips(build.entry) and reads:
                     # A build whose reader reads a clip as video (D334), where its reader is

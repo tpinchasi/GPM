@@ -768,7 +768,7 @@ async def test_what_an_engine_says_a_build_takes_besides_text_is_in_the_agents_r
     # And that a build draws without guidance (D326) — only beside what it takes.
     assert said["distilled"]["unguided"] is True and "unguided" not in said["clip"]
     assert "unguided" not in said["unsaid"] and "inputs" not in said["unsaid"]
-    # And, loaded, whether a clip's build decodes in tiles (DTILES-DEFAULT) — beside what it takes too.
+    # And, loaded, whether a clip's build decodes in tiles (D377) — beside what it takes too.
     assert said["distilled"]["decode_in_tiles"] is False and "decode_in_tiles" not in said["clip"]
     assert "decode_in_tiles" not in said["unsaid"]
 

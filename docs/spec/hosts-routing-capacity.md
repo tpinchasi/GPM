@@ -1227,7 +1227,7 @@ catalog:
     unguided: true                    # a job asking for guidance goes to another build, or is refused
     weights: { hub: owner/video-model-distilled, revision: <the commit, 40 hex digits> }
   ```
-- **`decode_in_tiles`** is optional (D338, DTILES-DEFAULT): how the build's decoder decodes a
+- **`decode_in_tiles`** is optional (D338, D377): how the build's decoder decodes a
   clip. **Unset, the default**: in tiles wherever its decoder can — a lower peak for that pass, at
   the cost of faint seams — and whole where it cannot, never refused for it; the agent's engine applies
   it, and says on its models report which it found (host-agent §2.1). `true`: in tiles, and a decoder
@@ -1236,7 +1236,7 @@ catalog:
   what the engine does, so it is sent to the agent — only where set, so an older agent is sent nothing
   new for a build that leaves it unset (and decodes it whole, as it always did), and an agent too old
   to know a value refuses the set's declarations rather than decode a clip otherwise than said —
-  `false` needs gpm-agent 0.85.0 or newer (older agents refuse it), so upgrade the agent first.
+  `false` needs gpm-agent 0.86.0 or newer (older agents refuse it), so upgrade the agent first.
 
   A picture made to speak (S27): Kandinsky S2V's Lite distilled build — every component in its one
   repository (MIT), its speech encoder hearing at most 300 s, a clip drawn 125 frames (5 s) at a

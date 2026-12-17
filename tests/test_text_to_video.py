@@ -1162,8 +1162,8 @@ def tiling(made, machine):
 
 
 def test_tiled_and_whole_clip_figures_are_kept_apart_and_an_older_reader_sees_only_whole_ones(tmp_path):
-    """DTILES-DEFAULT: a whole decode takes more than a tiled one, so a tiled figure must never
-    admit a whole clip — after `decode_in_tiles: false`, or on a server before it (gpm-agent 0.84.0)
+    """D377: a whole decode takes more than a tiled one, so a tiled figure must never
+    admit a whole clip — after `decode_in_tiles: false`, or on a server before it (gpm-agent 0.85.0)
     reading the same sizes file, which reads `by_clip` alone. Tiled figures go under `by_clip_tiled`."""
     path, sizes = tmp_path / "plan.json", tmp_path / "plan.json.sizes.json"
     path.write_bytes(plan(clip=clip_entry("clip", takes=2 * GB)))
@@ -1176,7 +1176,7 @@ def test_tiled_and_whole_clip_figures_are_kept_apart_and_an_older_reader_sees_on
     record = json.loads(sizes.read_text())["builds"]["clip"]
     assert record["by_clip"] == {} and record["by_clip_tiled"] == {f"{64 * 64}:5": 2 * GB}
     assert pytorch_server._kept_by_clip(record.get("by_clip")) == {}, \
-        "what gpm-agent 0.84.0 reads of it: no tiled figure taken for a whole one"
+        "what gpm-agent 0.85.0 reads of it: no tiled figure taken for a whole one"
     # Kept across a restart, apart.
     again, machine = server(plan_path=str(path))
     tiling(again, machine)
@@ -1194,9 +1194,9 @@ def test_tiled_and_whole_clip_figures_are_kept_apart_and_an_older_reader_sees_on
 
 
 def test_clip_figures_kept_by_a_server_before_tiles_by_default_are_read_as_tiled_ones_alone(tmp_path):
-    """A sizes file of gpm-agent 0.84.0 or older keeps every clip under `by_clip`, a build saying
+    """A sizes file of gpm-agent 0.85.0 or older keeps every clip under `by_clip`, a build saying
     `decode_in_tiles: true` its tiled ones among them: read as tiled figures alone — an over-count
-    where they were whole — and a whole clip is measured again (DTILES-DEFAULT)."""
+    where they were whole — and a whole clip is measured again (D377)."""
     path, sizes = tmp_path / "plan.json", tmp_path / "plan.json.sizes.json"
     path.write_bytes(plan(clip=clip_entry("clip", takes=2 * GB, decode_in_tiles=False)))
     made, _ = server(plan_path=str(path))
@@ -1547,7 +1547,7 @@ def test_a_build_that_draws_without_guidance_says_so_beside_what_it_takes():
 
 
 def test_a_loaded_clips_build_says_whether_its_decoder_decodes_in_tiles():
-    """DTILES-DEFAULT: beside what it takes, once loaded — as its entry says, else as its load found;
+    """D377: beside what it takes, once loaded — as its entry says, else as its load found;
     a build not loaded, or a picture's, says nothing of it."""
     made, machine = server()
     original = machine.loader

@@ -278,7 +278,7 @@ def _unguided_served(said: Optional[dict[str, Any]]) -> set[str]:
 
 def _tiles_served(said: Optional[dict[str, Any]]) -> dict[str, bool]:
     """Whether each loaded clip's build decodes in tiles, as the running server says beside its
-    `inputs` (DTILES-DEFAULT) — a build it says nothing of is left out."""
+    `inputs` (D377) — a build it says nothing of is left out."""
     return {row["id"]: row["decode_in_tiles"] for row in (said or {}).get("data") or []
             if isinstance(row.get("decode_in_tiles"), bool) and isinstance(row.get("inputs"), list)}
 
@@ -329,7 +329,7 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
         raise ValueError(f"{tag}: the role is not one {task} takes")
     tiles = said.get("decode_in_tiles")
     if tiles is not None and (not isinstance(tiles, bool) or task != "text-to-video"):
-        # How a clip's decoder decodes (D338, DTILES-DEFAULT): true (in tiles, or the build fails),
+        # How a clip's decoder decodes (D338, D377): true (in tiles, or the build fails),
         # false (whole) or unset (in tiles where its decoder can), of a clip's build only.
         raise ValueError(f"{tag}: decode_in_tiles is true, false or unset, and only a text-to-video build's")
     include = repository.get("include")
@@ -964,7 +964,7 @@ class PytorchFacts:
                     # And that it draws without guidance, as the same server says (D326).
                     row["unguided"] = True
                 if row["tag"] in tiles:
-                    # And, loaded, whether its decoder decodes in tiles (DTILES-DEFAULT).
+                    # And, loaded, whether its decoder decodes in tiles (D377).
                     row["decode_in_tiles"] = tiles[row["tag"]]
         failed.update({tag: why for tag, why in self._refusals.items() if tag in self.specs})
         # A build whose package the set running does not pin (D367): one that waits
@@ -1371,7 +1371,7 @@ class PytorchFacts:
                 builds[tag]["speech_driven"] = True
             if spec.get("decode_in_tiles") is not None:
                 # How its decoder decodes the clip, where its catalog entry says (D338): left out,
-                # its server decodes a clip's in tiles wherever the decoder can (DTILES-DEFAULT).
+                # its server decodes a clip's in tiles wherever the decoder can (D377).
                 builds[tag]["decode_in_tiles"] = spec["decode_in_tiles"]
             if spec.get("quantized"):
                 # Its diffusers models' 8-bit linear layers, loaded by the server's own code (D292).

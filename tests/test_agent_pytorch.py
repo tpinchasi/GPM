@@ -2063,7 +2063,7 @@ async def test_a_clips_build_whose_model_takes_a_picture_is_planned_to_take_one_
     assert "unguided" not in (await described([{"id": TAG, "loaded": True, "unguided": True}]))[0], \
         "said only beside what it takes, of the same plan"
     assert "unguided" not in (await described([{"id": TAG, "loaded": True, "inputs": [], "unguided": "yes"}]))[0]
-    # And whether its decoder decodes in tiles, as its load found (DTILES-DEFAULT), beside its inputs.
+    # And whether its decoder decodes in tiles, as its load found (D377), beside its inputs.
     tiled = (await described([{"id": TAG, "loaded": True, "inputs": [], "decode_in_tiles": True}]))[0]
     assert tiled["decode_in_tiles"] is True
     assert (await described([{"id": TAG, "loaded": True, "inputs": [], "decode_in_tiles": False}]))[0][
