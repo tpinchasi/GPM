@@ -242,6 +242,9 @@ def test_a_track_past_what_the_build_hears_is_refused_before_it_is_decoded(no_to
         pytorch_server.speech_to_video(speech_clip(), clip_inputs(3.0, frames=40), Runtime(), lambda *said: None)
     with pytest.raises(BadInput, match="send `image`"):
         pytorch_server.speech_to_video(speech_clip(), clip_inputs(3.0, image=None), Runtime(), lambda *said: None)
+    # Its clip's sound is the track it follows (D376): a clip without sound is refused.
+    with pytest.raises(BadInput, match="carries the speech track"):
+        pytorch_server.speech_to_video(speech_clip(), clip_inputs(3.0, sound=False), Runtime(), lambda *said: None)
 
 
 def test_a_track_sent_to_a_build_that_follows_none_is_refused():

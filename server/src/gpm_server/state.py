@@ -21,6 +21,7 @@ from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
 from .engines import (
     GUIDANCE,
+    NO_SOUND,
     SAID_ONLY_INPUTS,
     SPEECH_TRACK,
     UNGUIDED,
@@ -607,6 +608,8 @@ class RouterState:
                     continue  # no machine is rented for a clip read as video (D334)
                 if SPEECH_TRACK in need.inputs:
                     continue  # no machine is rented for a speech track in this release (D337)
+                if NO_SOUND in need.inputs:
+                    continue  # nor for a clip asked for without sound (D376)
                 return False
             if not reaches_shared:
                 continue

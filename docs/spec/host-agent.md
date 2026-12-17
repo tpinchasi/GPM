@@ -628,7 +628,15 @@ from a picture answers `400` to a request without one (it is warmed up with a pl
 `images`, the reference pictures a build that draws from them takes (below). The answer's
 `outputs`: `video` (base64), `format` (`mp4`), `frames` (what the pipeline made — Wan rounds a count to
 one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds` — and, only
-for a clip with sound, `audio_rate` and `audio_channels`.
+for a clip with sound, `audio_rate` and `audio_channels`. **`sound`** (D376), a boolean: `false` hands back a clip with
+no sound stream — a build whose pipeline makes sound and whose call takes `sample_audio` (diffusers
+0.43.0's Kandinsky 6) is told `sample_audio=False` and draws none, its sound latents, audio VAE and
+vocoder never run; one whose call has no such switch makes its sound and it is left out; any other
+build's clip is as it always is. `true`, or none, is the build's own way. A speech-driven build
+refuses `false` (`400`): its track is its clip's sound. A value not a boolean is `400`. The server's
+`/v1/models` says `no_sound` among `inputs` on every text-to-video build's row but a speech-driven
+one's, and the agent puts that on its models report — the word the pool reads that the engine takes
+it; an older server refuses an input it does not know, and says nothing.
 
 **A text-to-video build that also starts from a picture** (D282). Some text-to-video pipelines belong
 to a family whose picture pipeline works with the very same components, where the model takes the

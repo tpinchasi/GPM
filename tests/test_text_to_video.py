@@ -120,11 +120,15 @@ class FakeKandinsky6(FakeWan):
 
     def __call__(self, prompt=None, image=None, negative_prompt=None, height=512, width=768, num_frames=121,
                  frame_rate=24.0, num_inference_steps=50, guidance_scale=5.0, generator=None, output_type="pil",
-                 callback_on_step_end=None):
+                 callback_on_step_end=None, sample_audio=True):
         self.frame_rates = getattr(self, "frame_rates", []) + [frame_rate]
         self.pictures = getattr(self, "pictures", []) + [image]
+        self.sample_audio = getattr(self, "sample_audio", []) + [sample_audio]
         made = super().__call__(prompt, negative_prompt, num_inference_steps, width, height, num_frames,
                                 guidance_scale, generator, callback_on_step_end, output_type)
+        if not sample_audio:
+            # As diffusers 0.43.0's: no sound latents drawn, its audio VAE and vocoder never run.
+            return types.SimpleNamespace(frames=made.frames, audio=None)
         count = made.frames.shape[1]
         samples = math.ceil(count / frame_rate * self.audio_sample_rate / 1024) * 1024
         wave = 0.5 * numpy.sin(2 * numpy.pi * 440 * numpy.arange(samples) / self.audio_sample_rate)
@@ -491,7 +495,7 @@ def test_a_build_that_takes_no_picture_refuses_one_and_each_clip_build_says_what
     with pytest.raises(BadInput, match="takes no picture to start from"):
         made.predict("t2v", ask(image=png(64, 64)), never_gone)
     said = {row["id"]: row.get("inputs") for row in made.describe()["data"]}
-    assert said == {"t2v": [], "both": ["image"], "i2v": ["image"], "pic": None}, \
+    assert said == {"t2v": ["no_sound"], "both": ["image", "no_sound"], "i2v": ["image", "no_sound"], "pic": None}, \
         "what a clip's build takes besides text, from the plan applied; a picture's build says nothing (D282)"
     assert pytorch_server.warm_up_of(clip_entry("x", start_picture=True, picture_pipeline="WanImageToVideoPipeline")
                                      ).get("image") is None
@@ -732,7 +736,7 @@ def test_a_clip_with_reference_pictures_is_counted_as_the_frames_its_pipeline_dr
     made, machine = reference_server(tmp_path, takes=2 * GB)
     made.apply_plan(plan(refs=reference_entry(tmp_path)))
     row = made.describe()["data"][0]
-    assert row["loaded"] and row["inputs"] == ["reference_images"], row
+    assert row["loaded"] and row["inputs"] == ["reference_images", "no_sound"], row
     pipeline = machine.pipelines[str(tmp_path)]
     warmed = pipeline.image.calls[-1]
     assert len(warmed["reference_images"]) == 1 and warmed["num_frames"] == 1, "warmed up with one reference"
@@ -1292,6 +1296,73 @@ def test_a_clip_from_a_build_that_makes_no_sound_is_as_it_was():
     assert read_sound(base64.b64decode(out["video"])) is None and "audio_channels" not in out
 
 
+class FakeSoundWithoutSwitch(FakeKandinsky6):
+    """A pipeline that makes its clip's sound, as Kandinsky 6's does, but whose call has no switch to
+    make none: its sound is made, and is left out of a clip asked for without it."""
+
+    def __call__(self, prompt=None, image=None, negative_prompt=None, height=512, width=768, num_frames=121,
+                 frame_rate=24.0, num_inference_steps=50, guidance_scale=5.0, generator=None, output_type="pil",
+                 callback_on_step_end=None):
+        return super().__call__(prompt, image, negative_prompt, height, width, num_frames, frame_rate,
+                                num_inference_steps, guidance_scale, generator, output_type, callback_on_step_end)
+
+
+def test_a_clip_asked_for_without_sound_has_no_sound_stream_and_kandinsky6_draws_none():
+    """D376: `sound: false` reaches the pipeline as its own switch (`sample_audio=False`,
+    diffusers 0.43.0's Kandinsky 6), so no sound is drawn, and the clip is muxed with frames alone."""
+    made, machine = server()
+    made.apply_plan(plan(sound=kandinsky_entry()))
+    pipeline = machine.pipelines["/models/sound"]
+    out = made.predict("sound", ask(frames=8, sound=False), never_gone)
+    assert pipeline.sample_audio[-1] is False, "told its own switch: no sound drawn"
+    clip = base64.b64decode(out["video"])
+    assert read_clip(clip) == (9, 64, 64, "h264") and read_sound(clip) is None, "its frames, and no sound stream"
+    assert "audio_rate" not in out and "audio_channels" not in out
+    # `sound: true` is its own way: told nothing, its sound in the clip.
+    out = made.predict("sound", ask(frames=8, sound=True), never_gone)
+    assert pipeline.sample_audio[-1] is True
+    assert read_sound(base64.b64decode(out["video"])) == ("aac", 44_100, 1, round(9 * 44_100 / 8))
+
+
+def test_a_pipeline_without_a_switch_makes_its_sound_and_it_is_left_out():
+    noisy = FakeSoundWithoutSwitch(Runtime())
+    out = pytorch_server.text_to_video(noisy, ask(frames=8, sound=False), Runtime(), lambda *_: None,
+                                       sound="audio_sample_rate")
+    assert read_sound(base64.b64decode(out["video"])) is None and "audio_rate" not in out
+    assert noisy.sample_audio == [True], "made, as it always is: its call has no switch"
+    out = pytorch_server.text_to_video(noisy, ask(frames=8), Runtime(), lambda *_: None, sound="audio_sample_rate")
+    assert read_sound(base64.b64decode(out["video"]))[0] == "aac", "asked nothing, its sound is in the clip"
+
+
+def test_a_build_that_makes_no_sound_takes_sound_false_and_hands_back_what_it_always_does():
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip")))
+    out = made.predict("clip", ask(sound=False), never_gone)
+    assert read_sound(base64.b64decode(out["video"])) is None
+    assert "sample_audio" not in machine.pipelines["/models/clip"].calls[-1], "a pipeline off the list is told nothing"
+
+
+@pytest.mark.parametrize("value", ["no", "false", 0, 1, None])
+def test_sound_is_a_boolean_or_left_out(value):
+    made, _ = server()
+    made.apply_plan(plan(sound=kandinsky_entry()))
+    if value is None:
+        assert made.predict("sound", ask(sound=value), never_gone)["audio_rate"] == 44_100, "null is left out"
+        return
+    with pytest.raises(BadInput, match="sound is true or false"):
+        made.predict("sound", ask(sound=value), never_gone)
+
+
+def test_every_clips_build_says_it_takes_sound_false():
+    """The pool sends `sound: false` only to a build whose engine says it takes it (`no_sound`):
+    an older server refuses an input it does not know."""
+    made, _ = server()
+    made.apply_plan(plan(sound=kandinsky_entry(), clip=clip_entry("clip")))
+    rows = {row["id"]: row for row in made.describe()["data"]}
+    assert rows["sound"]["inputs"] == ["image", "no_sound"] and rows["clip"]["inputs"] == ["no_sound"]
+    assert SHAPE["sound"] == {"type": "boolean"}
+
+
 @pytest.mark.parametrize("channels", [1, 2])
 def test_each_codecs_sound_encoder_carries_a_clips_sound_that_reads_back(channels):
     """D264's codecs, each with its sound's: AAC beside H.264 and AV1, Opus beside VP9 (48 kHz, its own)."""
@@ -1411,8 +1482,8 @@ def test_a_build_that_draws_without_guidance_says_so_beside_what_it_takes():
     made, _ = server()
     made.apply_plan(plan(sound=kandinsky_entry(pinned=False), clip=clip_entry("clip", pinned=False)))
     rows = {row["id"]: row for row in made.describe()["data"]}
-    assert rows["sound"]["inputs"] == ["image"] and rows["sound"]["unguided"] is True
-    assert rows["clip"]["inputs"] == [] and "unguided" not in rows["clip"]
+    assert rows["sound"]["inputs"] == ["image", "no_sound"] and rows["sound"]["unguided"] is True
+    assert rows["clip"]["inputs"] == ["no_sound"] and "unguided" not in rows["clip"]
 
 
 @pytest.mark.parametrize("entry", [clip_entry("c", unguided=False), clip_entry("c", unguided="yes"),
@@ -1504,6 +1575,25 @@ def test_kandinsky6_in_turns_hands_its_image_half_the_prompts_own_tokens_its_poo
          guidance_scale=5.0, frame_rate=8.0)
     drawn = made.image.calls[-1]
     assert drawn["negative_prompt_embeds"].shape == (1, 3, 4) and drawn["negative_pooled_prompt_embeds"] == "pooled:fog"
+
+
+def test_kandinsky6_in_turns_hands_its_image_half_sample_audio_false_for_a_clip_without_sound(tmp_path):
+    """D376: a Kandinsky 6 build served in turns passes its own switch to the drawing half."""
+    (tmp_path / "model_index.json").write_text(json.dumps(K6_INDEX))
+    text = Kandinsky6Text()
+
+    def load(entry, runtime, leave_out=()):
+        return text if "transformer" in leave_out else Kandinsky6Drawing()
+
+    entry = {**kandinsky_entry("k6"), "path": str(tmp_path), "turns": ["text_encoder", "text_encoder_2"]}
+    made = pytorch_server.ClipInTurns(entry, Runtime(), load=load)
+    out = pytorch_server.text_to_video(made, ask(guidance=1.0, sound=False), Runtime(), lambda *_: None,
+                                       **pytorch_server.clip_options(entry))
+    assert made.image.calls[-1]["sample_audio"] is False and "audio_rate" not in out
+    assert read_sound(base64.b64decode(out["video"])) is None
+    pytorch_server.text_to_video(made, ask(guidance=1.0), Runtime(), lambda *_: None,
+                                 **pytorch_server.clip_options(entry))
+    assert "sample_audio" not in made.image.calls[-1], "asked nothing, told nothing: its own way"
 
 
 @pytest.mark.parametrize("mask", [[[True, False, True]], [[False, True]], [[True], [True]], [[False, False]],
@@ -1785,6 +1875,19 @@ def test_a_job_on_a_build_that_makes_sound_hands_the_app_a_clip_that_carries_it(
     frames = read_clip(clip)[0]
     assert frames == 13 and clip_rate(clip) == 12.0, "12 asked (1 s at its 12 a second); it made 13"
     assert read_sound(clip) == ("aac", 44_100, 1, round(13 * 44_100 / 12)), "its sound as long as the frames made"
+
+
+def test_a_job_asking_no_sound_reaches_the_real_server_and_the_apps_clip_has_none(monkeypatch, real_sound_engine):
+    """D376 end to end: the agent says the build takes `sound: false` (`no_sound`, as the
+    server's own `/v1/models` says it), the job's `sound: false` reaches the pipeline as its switch,
+    and the app's mp4 has frames alone."""
+    made, machine, url = real_sound_engine
+    said = next(row for row in made.describe()["data"] if row["id"] == "clipper")["inputs"]
+    with engine_pool(monkeypatch, url, {**stage_one.CLIPPER, "fps": 12}) as pool:
+        stage_one.ready(pool, agent=stage_one.ClipAgent(inputs=said))
+        clip = run_job(pool, seconds="1", size="96x64", sound=False)
+    assert machine.pipelines["/models/clipper"].sample_audio[-1] is False
+    assert read_clip(clip)[0] == 13 and read_sound(clip) is None
 
 
 def test_a_job_deleted_while_it_runs_on_the_real_server_stops_it_between_steps(monkeypatch, real_engine):

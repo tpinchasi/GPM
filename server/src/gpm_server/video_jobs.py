@@ -26,7 +26,7 @@ import time
 from typing import Any, Callable, Iterator, Optional
 
 from . import audio_header
-from .engines import GUIDANCE, SOURCE_VIDEO, SPEECH_TRACK, multipart, openai_api
+from .engines import GUIDANCE, NO_SOUND, SOURCE_VIDEO, SPEECH_TRACK, multipart, openai_api
 from .hosted_video import Limits
 
 #: The path a job is started on, and under which it is read, fetched and removed (OpenAI's).
@@ -58,7 +58,7 @@ _JPEG_MOST_STEPS = 100_000
 _PNG_MOST_CHUNKS = 1_000
 #: The fields a job reads; any other is refused by name, or dropped where the app allows drops.
 FIELDS = frozenset({"model", "prompt", "seconds", "size", "input_reference", "reference_images", "seed",
-                    "negative_prompt", "steps", "guidance", "input_audio", "consent", "source_video"})
+                    "negative_prompt", "steps", "guidance", "input_audio", "consent", "source_video", "sound"})
 #: A job's id, as `source_video` names one (D354): `new_id`'s shape.
 _JOB_ID = re.compile(r"^video_[0-9a-f]{32}$")
 #: The most a source clip may be, in bytes, whatever `videos.foley.max_mb` says: D334's bound for a
@@ -167,15 +167,15 @@ class VideoRequest:
     @property
     def carries(self) -> frozenset[str]:
         """What it carries besides text (D143): a picture to bring to life, reference pictures to draw
-        from (D284), guidance (D326), a speech track (D337), a source clip (D354), or
-        nothing."""
+        from (D284), guidance (D326), a speech track (D337), a source clip (D354), an ask
+        for no sound (D376), or nothing."""
         return carried(self.inputs) | (frozenset({SOURCE_VIDEO}) if self.source_video is not None else frozenset())
 
 
 #: Everything a job may carry besides text, as `carried` names it.
 #: A source clip is not among them: a job carrying one is for a video-to-audio model alone, whose
 #: jobs carry nothing else (D354).
-CARRIED = frozenset({"image", "reference_images", GUIDANCE, SPEECH_TRACK})
+CARRIED = frozenset({"image", "reference_images", GUIDANCE, SPEECH_TRACK, NO_SOUND})
 
 
 def carried(inputs: dict[str, Any]) -> frozenset[str]:
@@ -185,7 +185,8 @@ def carried(inputs: dict[str, Any]) -> frozenset[str]:
     guidance refuses (D297), so the job goes to a build that takes it (D326); `speech_track`, the
     speech its clip follows (`audio`), sent only to a build whose engine says it takes one
     (D337); `source_video`, a finished clip given sound (`video`), sent only to a video-to-audio
-    build (D354)."""
+    build (D354); `no_sound`, a clip asked for with no sound track (`sound: false`), sent only
+    to a build whose engine says it takes that (D376)."""
     found = set()
     if inputs.get("video") is not None:
         found.add(SOURCE_VIDEO)
@@ -195,6 +196,8 @@ def carried(inputs: dict[str, Any]) -> frozenset[str]:
         found.add("reference_images")
     if inputs.get("audio") is not None:
         found.add(SPEECH_TRACK)
+    if inputs.get("sound") is False:
+        found.add(NO_SOUND)
     guidance = inputs.get("guidance")
     if inputs.get("negative_prompt") is not None or (
             isinstance(guidance, (int, float)) and not isinstance(guidance, bool) and guidance > 1):
@@ -248,6 +251,19 @@ def _text(value: Any, field: str, required: bool) -> Optional[str]:
         raise VideoRefused(400, "invalid_field", f"`{field}` is text of at most {MAX_PROMPT} characters"
                            + (", not empty" if required else ""))
     return value
+
+
+def _sound(value: Any, form: bool) -> Optional[bool]:
+    """`sound` (D376): JSON's true or false, or a form's `true` or `false`; None where it is
+    left out or null — the model's own way, with sound where it makes some."""
+    if value is None:
+        return None
+    if not form and isinstance(value, bool):
+        return value
+    if form and isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise VideoRefused(400, "invalid_field", "`sound` is true or false: false asks for a clip with no sound track; "
+                                             "left out, a clip has the sound its model makes")
 
 
 def picture_size(data: bytes) -> Optional[tuple[int, int]]:
@@ -520,7 +536,12 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
 
     A job naming `source_video` gives that finished clip sound (D354): `source_of(id)`
     is the job of the key presented by that id, past its time or not (None: no such job of this
-    key's), and the bounds are held on what it says (`_giving_sound`)."""
+    key's), and the bounds are held on what it says (`_giving_sound`).
+
+    `sound: false` (D376) asks for a clip with no sound track: put in the engine's inputs
+    (`sound`), refused where it contradicts the job — with `source_video` or `input_audio` — and,
+    for a hosted API's clip, refused as a field it does not take or dropped where drops are allowed.
+    `sound: true` is the model's own way and asks nothing."""
     kind = content_type.split(";")[0].strip().lower()
     form = kind == "multipart/form-data"
     fields = _from_form(content_type, body) if form else _from_json(body)
@@ -532,6 +553,10 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     model = fields.get("model")
     if not isinstance(model, str) or not model:
         raise VideoRefused(400, "model_missing", "the request names no model")
+    # `sound` (D376): only false asks anything — true is the model's own way, never sound
+    # added to a model that makes none — so only false is kept, to be held, refused or dropped.
+    if _sound(fields.pop("sound", None), form) is False:
+        fields["sound"] = False
     limits = limits_of(model) if limits_of is not None else None
     if limits is not None:
         if fields.get("source_video") is not None:
@@ -560,6 +585,9 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
             raise VideoRefused(400, "consent_required", "a clip that follows a speech track is made only with "
                                                         "consent: true — the app's statement that the people it shows "
                                                         "and makes heard agreed, or are not real people")
+        if fields.get("sound") is False:
+            raise VideoRefused(400, "invalid_field", "`sound: false` asks for a clip with no sound, and `input_audio` is "
+                                                     "the sound its clip follows and carries: send one or the other")
         if fields.get("input_reference") is None:
             raise VideoRefused(400, "invalid_field", "`input_audio` makes a picture speak: send the picture as "
                                                      "`input_reference` with it")
@@ -630,6 +658,10 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     if facts is not None:
         # The track as sent, its bytes untouched: the engine decodes it, bounded by its header again.
         inputs["audio"] = track
+    if fields.get("sound") is False:
+        # A clip with no sound track (D376): sent only to a build whose engine says it
+        # takes it; a model whose clips have none hands back what it always does.
+        inputs["sound"] = False
     return VideoRequest(model=model, seconds=seconds, size=f"{width}x{height}", inputs=inputs,
                         dropped=tuple(unknown), track_seconds=None if facts is None else facts.seconds,
                         consent=None if facts is None else ATTESTED)
@@ -648,6 +680,9 @@ def _giving_sound(model: str, fields: dict[str, Any], settings: Any, dropped: tu
         raise VideoRefused(400, "invalid_field", "`source_video` is the id of a finished video job of this key's: "
                                                  "`video_` and 32 hex digits")
     source = source.strip()
+    if fields.get("sound") is False:
+        raise VideoRefused(400, "invalid_field", "`source_video` gives a finished clip sound, and `sound: false` asks "
+                                                 "for a clip with none: remove `sound`")
     named = [k for k in _NOT_WITH_SOURCE if fields.get(k) is not None]
     if named:
         raise VideoRefused(400, "invalid_field", "`source_video` gives a finished clip sound: its length and size are "

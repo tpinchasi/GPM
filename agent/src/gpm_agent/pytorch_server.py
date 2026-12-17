@@ -1578,6 +1578,9 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False,
         elif kind == "choice":
             if not isinstance(value, str) or value not in rule.get("of", ()):
                 raise BadInput(f"{name} is one of {', '.join(rule.get('of', ()))}")
+        elif kind == "boolean":
+            if not isinstance(value, bool):
+                raise BadInput(f"{name} is true or false")
         else:
             raise ModelFault(f"the task's shape declares {name!r} of a type this server does not read")
         needed = rule.get("needs")
@@ -2690,18 +2693,20 @@ class ClipInTurns(InTurns):
                  width: Optional[int] = None, height: Optional[int] = None, num_frames: Optional[int] = None,
                  guidance_scale: Optional[float] = None, generator: Any = None, image: Any = None,
                  callback_on_step_end: Any = None, output_type: Optional[str] = None,
-                 reference_images: Any = None, frame_rate: Optional[float] = None) -> Any:
+                 reference_images: Any = None, frame_rate: Optional[float] = None,
+                 sample_audio: Optional[bool] = None) -> Any:
         """A clip drawn by the image half from the encoded prompts. Guided unless the request says
         a guidance of 1 or less, as the pipeline itself is. Sent a picture, a build whose plan names a
         pipeline built from it to start from one draws with that pipeline, made from the image half
         just loaded (D282); its prompts are encoded as they always are. Reference pictures go to the
-        image half with the rest (D284), and so does the frame rate of a build that makes sound (D297)."""
+        image half with the rest (D284), and so does the frame rate of a build that makes sound (D297),
+        and whether it makes it (`sample_audio`, D376)."""
         guided = guidance_scale is None or guidance_scale > 1
         encoding = ENCODERS[self.entry["pipeline"]]
         asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
                  "num_frames": num_frames, "guidance_scale": guidance_scale, "generator": generator, "image": image,
                  "callback_on_step_end": callback_on_step_end, "output_type": output_type,
-                 "reference_images": reference_images, "frame_rate": frame_rate}
+                 "reference_images": reference_images, "frame_rate": frame_rate, "sample_audio": sample_audio}
         built = self.entry.get("picture_pipeline") if image is not None else None
         return self._turn(lambda encoders: encoding(encoders, prompt, negative_prompt=negative_prompt, guided=guided),
                           asked, (lambda drawing: picture_pipeline_of(drawing, built)) if built else (lambda d: d))
@@ -3338,6 +3343,8 @@ def speech_to_video(clip: SpeechClip, inputs: dict[str, Any], runtime: Any,
         raise BadInput("this build makes a picture speak: send `audio`, a speech track")
     if inputs.get("image") is None:
         raise BadInput("this build makes a picture speak: send `image`, the picture")
+    if inputs.get("sound") is False:
+        raise BadInput("this build's clip carries the speech track it follows: send no `sound: false`")
     fps = int(inputs.get("fps") or CLIP_FPS)
     chunks = clip.chunks(track.seconds, fps)
     if chunks * clip.chunk_frames / fps > clip.most_seconds + 1e-6:
@@ -3392,8 +3399,10 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
     stopped. The frames are let go once encoded, before the clip is put in its answer. A build
     that makes sound — `sound` names its pipeline's attribute saying the rate (`CLIP_SOUND`) — is
     given the clip's frame rate, and its sound goes in the clip (D297); any other's `audio` is never
-    read. A speech-driven build's clip is `speech_to_video`'s (D338); a speech track sent
-    to any other is refused."""
+    read. Sent `sound: false` (D376), the clip has no sound stream: a pipeline whose call
+    takes `sample_audio` is told false and makes none — its sound latents never drawn, its audio VAE
+    and vocoder never run — and any other's sound is made and left out. A speech-driven build's
+    clip is `speech_to_video`'s (D338); a speech track sent to any other is refused."""
     if isinstance(pipeline, SpeechClip):
         return speech_to_video(pipeline, inputs, runtime, step)
     if inputs.get("audio") is not None:
@@ -3402,10 +3411,15 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
     seed = inputs["seed"] if "seed" in inputs else random.randrange(2**31)
     fps = int(inputs.get("fps") or CLIP_FPS)
     kwargs: dict[str, Any] = {"prompt": inputs["prompt"], "generator": runtime.generator(seed)}
+    silent = inputs.get("sound") is False
     if sound is not None:
         if "frame_rate" not in accepts:
             raise ModelFault("this build's pipeline makes sound but takes no frame rate to make it at")
         kwargs["frame_rate"] = float(fps)
+        if silent and "sample_audio" in accepts:
+            # Its own switch (diffusers 0.43.0's Kandinsky 6): no sound latents drawn beside the
+            # frames, no audio VAE or vocoder run. Without one, its sound is made and left out.
+            kwargs["sample_audio"] = False
     for said, name in (("steps", "num_inference_steps"), ("width", "width"), ("height", "height"),
                        ("frames", "num_frames"), ("guidance", "guidance_scale"), ("negative_prompt", "negative_prompt")):
         if said in inputs:
@@ -3435,7 +3449,7 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
                       _device_waiter(runtime)):
         made = pipeline(**kwargs)
     frames = made.frames[0]
-    heard = clip_sound(made, getattr(_drawing(pipeline), sound, None)) if sound is not None else None
+    heard = clip_sound(made, getattr(_drawing(pipeline), sound, None)) if sound is not None and not silent else None
     del made
     codec = CLIP_CODEC
     clip, container_format, count, width, height = encode_clip(frames, fps, step, codec=codec, sound=heard)
@@ -6346,7 +6360,10 @@ class Server:
                     row["inputs"] = ((["image"] if build.entry.get("start_picture") else [])
                                      + (["reference_images"] if build.entry.get("reference_pictures") else [])
                                      # And a speech track its clip follows (D338).
-                                     + (["speech_track"] if build.entry.get("speech_driven") else []))
+                                     # Or, any other, a clip asked for with no sound track
+                                     # (D376): one that makes none hands back what it always
+                                     # does.
+                                     + (["speech_track"] if build.entry.get("speech_driven") else ["no_sound"]))
                     if _unguided(build.entry):
                         # And that it draws without guidance (D297), so the pool sends it no job asking a
                         # guidance over 1 or a negative prompt, and steers one to a build that takes it
