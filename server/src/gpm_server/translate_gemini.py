@@ -280,7 +280,7 @@ def chat_request(body: bytes, *, lenient: bool = False, default_max_tokens: int)
 
 
 def _response_format(response_format: Any, config: dict[str, Any], missing: _Missing) -> None:
-    """OpenAI's `response_format` as Gemini's JSON output (D231, DGEMINI-JSON): `json_object` as
+    """OpenAI's `response_format` as Gemini's JSON output (D231, D379): `json_object` as
     `responseMimeType` `application/json`; `json_schema` as that and its schema, as JSON Schema, in
     `responseJsonSchema` — whatever `strict` says, which only ever asks for more. A `json_schema`
     naming no schema (OpenAI's `schema` is optional) is JSON with no schema, as `json_object` is.

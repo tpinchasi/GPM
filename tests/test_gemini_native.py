@@ -398,7 +398,7 @@ def test_the_console_asks_for_a_gemini_chat_models_audio_price():
     assert 'key: "audio_input", label: "$/1M audio in"' in script and 'format === "Gemini"' in script
 
 
-# --- JSON answers and sampling beside engines that cannot say them (DGEMINI-JSON) ---
+# --- JSON answers and sampling beside engines that cannot say them (D379) ---
 
 SCHEMA = {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}},
           "required": ["city", "days"], "additionalProperties": False}

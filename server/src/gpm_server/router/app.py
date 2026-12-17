@@ -470,13 +470,13 @@ def _out_of_money_for(state: RouterState, need: Need) -> Optional[dict[str, Any]
                        "(Money is back, on its card)")}
 
 
-#: What a final out-of-money refusal adds to its detail (DOOF-FINAL).
+#: What a final out-of-money refusal adds to its detail (D380).
 _NO_WAIT_FOR_MONEY = "nothing else in this pool could serve it, so waiting within the request cannot help"
 
 
 def _only_broke_could_serve(state: RouterState, need: Need) -> bool:
     """Whether nothing but hosted APIs out of money could ever serve this request, its model or a
-    substitute it may be answered by (DOOF-FINAL): then a refusal for their money is `final`,
+    substitute it may be answered by (D380): then a refusal for their money is `final`,
     since an empty provider account does not fill while a request waits. Not where a machine of
     the pool could (`machine_could_serve`, D378's count), nor where a hosted API not out of money
     could — in any state but out of service, whatever a serving plan's sources in force name now.
@@ -1485,7 +1485,7 @@ def create_app(
     def _out_of_money(need: Need, broke: dict[str, Any]) -> JSONResponse:
         """`503 no_eligible_host` where every hosted API that could serve the request is out of
         money (D230), with the provider's words. Said `final` where nothing else could ever serve
-        it (DOOF-FINAL): an empty account does not fill while a request waits, so the SDK raises
+        it (D380): an empty account does not fill while a request waits, so the SDK raises
         at once. `Retry-After` stays the reason's own: no one knows when an operator adds credit."""
         detail = broke.pop("detail")
         if _only_broke_could_serve(state, need):
@@ -2352,7 +2352,7 @@ def create_app(
                 translated = translated | {name}
             else:
                 held_back[name] = missing
-        # Refused only once every engine has been asked (DGEMINI-JSON): one engine that cannot say
+        # Refused only once every engine has been asked (D379): one engine that cannot say
         # what the request carries never refuses it for another that can, whichever is asked first.
         # What is named is what the engines serving the model cannot say.
         if held_back and not state.reachable_through(requested, facts.kind, native | translated):

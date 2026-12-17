@@ -1,5 +1,5 @@
 """A refusal because every hosted API that could serve a request is out of money says whether
-waiting can help (DOOF-FINAL): `final` where nothing else could ever serve it — no machine of the
+waiting can help (D380): `final` where nothing else could ever serve it — no machine of the
 pool (D378's count), no hosted API with money — so the SDK raises at once rather than wait out its
 `max_wait` for an account that does not fill while it waits. Where anything else could, the
 answer is as before.
