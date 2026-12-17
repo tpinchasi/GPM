@@ -2932,8 +2932,13 @@ def create_app(
                     app_asked_usage = True  # the translation reads the usage, and says it in the app's format
                 prepare = getattr(host_engine, "prepare", None)
                 if prepare is not None:
-                    # The prompt cache asked for, where the provider caches only when asked (S12).
-                    forwarded = prepare(send_path, forwarded, state.registry.host_config(assignment.host.host_id))
+                    # The prompt cache asked for, where the provider caches only when asked (S12);
+                    # the output limit named as OpenAI's own API requires (D381). A body with
+                    # pictures in it is read off the loop (D144).
+                    host_config = state.registry.host_config(assignment.host.host_id)
+                    forwarded = (await asyncio.to_thread(prepare, send_path, forwarded, host_config)
+                                 if len(forwarded) > _READ_OFF_LOOP_BYTES
+                                 else prepare(send_path, forwarded, host_config))
             headers = _upstream_headers(request)
             if translation is not None:
                 # Headers of the app's format mean nothing to a host of the other.

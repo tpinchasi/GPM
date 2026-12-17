@@ -21,6 +21,10 @@ What is different about such a host, and why the adapter looks the way it does:
   `retry-after`), *out of money* (the host is taken out: retrying would be refused for ever), or
   the request's own (returned as the provider said it). Each provider says "out of money"
   differently.
+- **OpenAI's own API is sent `max_completion_tokens`** (`prepare`, D381): its newer and reasoning
+  models refuse `max_tokens`, and it takes the newer name on every chat model, so a chat request
+  to a host at OpenAI's base URL has the field renamed. No other provider's is touched: many take
+  only `max_tokens`.
 - **Nothing is pulled, loaded or launched.** Health and the models it has come from `/models`,
   which spends nothing.
 """
@@ -33,6 +37,7 @@ from typing import Any, ClassVar, Optional
 
 import httpx
 
+from ..hosted_presets import preset_for
 from . import openai_api
 from .base import (
     CHAT,
@@ -75,8 +80,31 @@ _NO_QUOTA = (re.compile(rb'"quotaValue"\s*:\s*"?0"?\s*[,}]'),
              re.compile(rb"(?<![A-Za-z_])limit:\s*0(?![\d.xX]|,\d)"))
 #: An error's `message` in raw bytes, for a body too long to parse whole.
 _MESSAGE = re.compile(rb'"message"\s*:\s*("(?:[^"\\]|\\.)*")')
+#: The preset whose provider takes the output limit as `max_completion_tokens` alone on some of
+#: its models, and on all of them as that (D381): OpenAI's own API.
+COMPLETION_LIMIT_PRESETS = frozenset({"openai"})
+#: The path whose limit is renamed there: chat. `/v1/completions` keeps `max_tokens`, its only name.
+_CHAT_PATH = "/v1/chat/completions"
 #: Statuses that mean "not now": busy, overloaded, or briefly unavailable.
 BUSY_STATUSES = frozenset({429, 502, 503, 529})
+
+
+def with_completion_limit(body: bytes) -> bytes:
+    """A chat request's `max_tokens` sent as `max_completion_tokens` (D381) — dropped instead
+    where the request names `max_completion_tokens` too, which wins as the newer name. Anything
+    that is not a JSON object with `max_tokens` is returned as it came."""
+    if b'"max_tokens"' not in body:
+        return body
+    try:
+        request = json.loads(body)
+    except (ValueError, RecursionError):
+        return body
+    if not isinstance(request, dict) or "max_tokens" not in request:
+        return body
+    limit = request.pop("max_tokens")
+    if "max_completion_tokens" not in request:
+        request["max_completion_tokens"] = limit
+    return json.dumps(request, separators=(",", ":")).encode()
 
 
 def said(body: bytes) -> str:
@@ -186,6 +214,19 @@ class HostedOpenAIEngine:
             return body, True
         request["stream_options"] = {**(options if isinstance(options, dict) else {}), "include_usage": True}
         return json.dumps(request, separators=(",", ":")).encode(), False
+
+    @classmethod
+    def prepare(cls, path: str, body: bytes, host: Any) -> bytes:
+        """A chat request to OpenAI's own API with its output limit named as OpenAI's newer and
+        reasoning models require (D381); every other request, and every other provider's, as it
+        came. `host` is the configured host, whose base URL says which provider it is."""
+        if path != _CHAT_PATH:
+            return body
+        base_url = getattr(getattr(host, "transport", None), "base_url", None)
+        found = preset_for(base_url, cls.name) if base_url else None
+        if found is None or found.id not in COMPLETION_LIMIT_PRESETS:
+            return body
+        return with_completion_limit(body)
 
     @staticmethod
     def is_usage_frame(frame: bytes) -> bool:

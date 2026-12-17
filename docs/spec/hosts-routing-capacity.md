@@ -59,6 +59,11 @@ transport names `bearer_env`, read from that variable instead. Its engine is `op
 `/v1/models` for health and its models, which spends nothing. Each catalog variant for it names the
 provider's name for the model, the kinds it serves there, and its price (§4.1); it holds only such
 variants (`engine: openai-api`) — one that names no engine is a machine's, never a provider's.
+A chat request to OpenAI's own API (`base_url: https://api.openai.com/v1`) has its `max_tokens`
+sent as `max_completion_tokens`, which every OpenAI chat model takes and its newer and reasoning
+models require, so an app need not know which OpenAI model a pool name stands for; where the
+request names both, `max_completion_tokens` is kept and `max_tokens` dropped. Other providers are
+sent the field as the app wrote it (D381).
 
 **A hosted API speaking Anthropic's Messages format is `engine: anthropic-api`** (D169, D170) —
 Claude, at `https://api.anthropic.com/v1`, and any provider serving `/v1/messages` the same way. A
