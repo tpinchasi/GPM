@@ -388,9 +388,11 @@ async def test_the_async_sdk_sends_the_tag_on_every_inference_method(method):
     try:
         with contextlib.suppress(Exception):
             await SDK_CALLS[method](client, tag="tenant=42")
+        with contextlib.suppress(Exception):
+            await SDK_CALLS[method](client)
     finally:
         await client.aclose()
-    assert [r.headers.get("X-GPM-Tag") for r in seen.requests] == ["tenant=42"]
+    assert [r.headers.get("X-GPM-Tag") for r in seen.requests] == ["tenant=42", None], "none sent: no header"
 
 
 @pytest.mark.parametrize("bad", ["", "two words", "x" * 65, "a/b", 42])
@@ -403,9 +405,34 @@ def test_the_sdk_refuses_a_bad_tag_before_sending(bad):
     assert seen.requests == []
 
 
+class Answers(Seen):
+    """A pool that answers: a cleaned recording, then its transcription."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/pool/status":
+            return httpx.Response(200, json={"limits": {}})
+        self.requests.append(request)
+        if request.url.path == "/v1/audio/enhancements":
+            return httpx.Response(200, content=b"RIFF0000WAVE", headers={"content-type": "audio/wav"})
+        return httpx.Response(200, json={"text": "shalom"})
+
+
 def test_the_sdk_passes_the_tag_through_a_chain_of_calls():
-    seen = Seen()
+    """`transcribe_cleaned` is two requests: each carries the tag. (`ask_about_video`'s chains, which
+    need the video decoder, are in test_sdk_video.)"""
+    seen = Answers()
     with PoolClient(base_url="http://pool", api_key=APP_KEY, transport=httpx.MockTransport(seen)) as client:
-        with contextlib.suppress(Exception):
-            client.transcribe_cleaned(MODEL, b"RIFF0000WAVE", enhance_model=MODEL, tag="tenant=42")
-    assert seen.requests[0].headers["X-GPM-Tag"] == "tenant=42"
+        said = client.transcribe_cleaned(MODEL, b"RIFF0000WAVE", enhance_model=MODEL, tag="tenant=42")
+        client.transcribe_cleaned(MODEL, b"RIFF0000WAVE", enhance_model=MODEL)
+    assert said.text == "shalom"
+    assert [(r.url.path, r.headers.get("X-GPM-Tag")) for r in seen.requests] == [
+        ("/v1/audio/enhancements", "tenant=42"), ("/v1/audio/transcriptions", "tenant=42"),
+        ("/v1/audio/enhancements", None), ("/v1/audio/transcriptions", None)]
+
+
+async def test_the_async_sdk_passes_the_tag_through_a_chain_of_calls():
+    seen = Answers()
+    async with AsyncPoolClient(base_url="http://pool", api_key=APP_KEY, transport=httpx.MockTransport(seen)) as client:
+        said = await client.transcribe_cleaned(MODEL, b"RIFF0000WAVE", enhance_model=MODEL, tag="tenant=42")
+    assert said.text == "shalom"
+    assert [r.headers.get("X-GPM-Tag") for r in seen.requests] == ["tenant=42", "tenant=42"]

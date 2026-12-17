@@ -308,6 +308,46 @@ def test_without_a_transcription_model_or_sound_only_the_frames_are_asked_about(
         "kept nowhere, the transcription included"
 
 
+class RefusesClips(Pool):
+    """A pool whose model reads no clip as video: a question carrying the clip itself is refused
+    `input_not_accepted`, so the SDK asks again about its frames."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions" and b"video" in request.content and b"image_url" not in request.content:
+            self.asked.append(request)
+            return httpx.Response(400, json={"error": "bad_request", "reason": "input_not_accepted", "detail": "no clip"})
+        return super().__call__(request)
+
+
+@pytest.mark.parametrize("as_video, pool_of, paths", [
+    (False, Pool, ["/v1/audio/transcriptions", "/v1/chat/completions"]),
+    (True, Pool, ["/v1/audio/transcriptions", "/v1/chat/completions"]),
+    (True, RefusesClips, ["/v1/audio/transcriptions", "/v1/chat/completions", "/v1/chat/completions"]),
+])
+def test_a_question_about_a_video_carries_its_tag_on_every_request_it_makes(as_video, pool_of, paths):
+    """`tag=` (DREQUEST-TAG) reaches the transcription and every question — the clip itself, and
+    its frames where the clip is refused."""
+    pool = pool_of()
+    with PoolClient("http://pool.test", api_key=KEY, transport=pool_transport(transport=httpx.MockTransport(pool))) as client:
+        answer = client.ask_about_video("reader", clip(2.0), "What happens?", transcribe_model="whisper",
+                                        as_video=as_video, tag="tenant=42")
+    assert [r.url.path for r in pool.asked] == paths
+    assert [r.headers.get("x-gpm-tag") for r in pool.asked] == ["tenant=42"] * len(paths)
+    assert answer.as_video is (as_video and pool_of is Pool)
+
+
+@pytest.mark.parametrize("as_video", [False, True])
+async def test_the_async_client_carries_the_tag_on_every_request_of_a_question(as_video):
+    pool = Pool()
+    transport = async_pool_transport(transport=httpx.MockTransport(pool))
+    async with AsyncPoolClient("http://pool.test", api_key=KEY, transport=transport) as client:
+        await client.ask_about_video("reader", clip(2.0), "What happens?", transcribe_model="whisper",
+                                     as_video=as_video, tag="tenant=42")
+        await client.ask_about_video("reader", clip(2.0), "What happens?", transcribe_model="whisper",
+                                     as_video=as_video)
+    assert [r.headers.get("x-gpm-tag") for r in pool.asked] == ["tenant=42", "tenant=42", None, None]
+
+
 async def test_the_async_client_asks_the_same_way():
     pool = Pool()
     transport = async_pool_transport(transport=httpx.MockTransport(pool))

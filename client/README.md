@@ -1000,6 +1000,8 @@ The tag is yours: the pool never reads meaning into it, and it never steers rout
 cache or a budget. The operator reads requests, tokens and cost per tag with `GET
 /pool/stats?by=tag` and `GET /pool/spending?by=tag` (or `gpm stats --by tag`, `gpm spending --by
 tag`); each tag is shown with the app that sent it, so two apps using the same tag never mix.
+A call answered from this client's own cache (`cache_dir=`) never reaches the pool, so it is not
+counted in any tag's requests. A live voice session (`realtime()`) takes no tag.
 
 ## Optional request headers
 
