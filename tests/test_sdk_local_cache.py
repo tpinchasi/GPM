@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_client import (
     AsyncPoolClient,
     PoolClient,
@@ -302,7 +303,7 @@ def test_over_a_real_connection_an_answer_is_kept_as_it_passes_and_is_still_a_re
     raised."""
     _Loopback.asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Loopback)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    serve_in_thread(server)
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}"
         with httpx.Client(base_url=url, transport=pool_transport(cache_dir=tmp_path / "kept"),

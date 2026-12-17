@@ -10,12 +10,12 @@ import shutil
 import socket
 import sys
 import tempfile
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_agent.container_engine import ContainerFacts, machine_login
 from gpm_agent.models import ModelWork, Refused
 from gpm_agent.settings import Settings, SettingsError
@@ -101,7 +101,7 @@ class FakeDocker:
             container = self.containers[cid]
             binding = next(iter(container["HostConfig"]["PortBindings"].values()))[0]
             server = ThreadingHTTPServer((binding["HostIp"], int(binding["HostPort"])), Predictor)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            serve_in_thread(server)
             self.servers[cid] = server
             container["State"], container["Status"] = "running", "Up"
             return httpx.Response(204)

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_agent import cli, modelhub, whisper_cpp
 from gpm_agent import platform as host_platform
 from gpm_agent.engines import EngineRefused, engine_facts
@@ -499,7 +500,7 @@ async def test_something_else_on_the_port_is_named_rather_than_mistaken_for_the_
             pass
 
     other = ThreadingHTTPServer(("127.0.0.1", machine.port), Other)
-    threading.Thread(target=other.serve_forever, daemon=True).start()
+    serve_in_thread(other)
     try:
         await machine.fetch(TAG)
         async with machine.client() as client:

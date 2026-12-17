@@ -16,7 +16,6 @@ No model, no GPU, no network.
 from __future__ import annotations
 
 import json
-import threading
 import time
 import types
 
@@ -26,6 +25,7 @@ from fakes.fake_hosted_api import KEY as PROVIDER_KEY
 from fakes.fake_hosted_api import FakeHostedApi
 from fakes.fake_ollama import inference_seen
 from fakes.harness import APP_KEY, BackgroundLoop, EngineSpec, ServerHandle, pool_harness
+from fakes.serving import serve_in_thread
 from gpm_agent import pytorch_server
 from gpm_server import run_limits
 from gpm_server.router import videos
@@ -232,7 +232,7 @@ class Machine:
         self.server.apply_plan(json.dumps({"reserve_bytes": GB, "builds": {
             "drawer": picture_entry("drawer", GB, pinned=True)}}).encode())
         self.http = pytorch_server.serve(self.server, 0)
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        serve_in_thread(self.http)
         self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
 
     def idle(self, timeout=10.0):

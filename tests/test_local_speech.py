@@ -18,6 +18,7 @@ import httpx
 import numpy
 import pytest
 from fakes.harness import APP_KEY, EngineSpec, ServerHandle, pool_harness
+from fakes.serving import serve_in_thread
 from fakes.speech import MARK, RATE, VOWEL, Runtime, speech_entry, speech_loader, stand_in_soundfile
 from gpm_agent import pytorch_server
 from gpm_server.supervisor.control import create_control_app
@@ -64,7 +65,7 @@ class Machine:
         self.server.apply_plan(json.dumps({"reserve_bytes": 8 * GB,
                                            "builds": {"speaker": speech_entry(**entry)}}).encode())
         self.http = pytorch_server.serve(self.server, 0)
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        serve_in_thread(self.http)
         self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
 
     @property

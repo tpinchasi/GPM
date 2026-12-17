@@ -59,15 +59,72 @@ class BackgroundLoop:
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
 
     def stop(self) -> None:
+        # What is still pending is cancelled and let finish, as `asyncio.run` does at its end: a
+        # task cancelled just before the stop (a request's disconnect watcher, say) would
+        # otherwise be destroyed while still pending.
+        with contextlib.suppress(Exception):
+            self.run(_cancel_the_rest())
         self.loop.call_soon_threadsafe(self.loop.stop)
         self._thread.join(timeout=5)
+
+
+async def _cancel_the_rest() -> None:
+    rest = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+    for task in rest:
+        task.cancel()
+    await asyncio.wait_for(asyncio.gather(*rest, return_exceptions=True), timeout=5)
+
+
+class PromptServer(uvicorn.Server):
+    """uvicorn's server, stopping as soon as it is told.
+
+    Stock uvicorn notices `should_exit` on its next 0.1 s tick and then pauses a fixed 0.1 s in
+    its shutdown; a suite that starts and stops thousands of servers spends minutes on those
+    waits. Here the main loop wakes when `wake()` is called and the shutdown polls instead of
+    pausing. Nothing else changes: the listener closes first, requests in flight finish, and the
+    app's lifespan shutdown runs, as in `uvicorn.Server.shutdown` (whose order this follows).
+    """
+
+    POLL_S = 0.005
+
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self._woken = asyncio.Event()
+
+    def wake(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Tell the main loop, from any thread, to look at `should_exit` now."""
+        loop.call_soon_threadsafe(self._woken.set)
+
+    async def main_loop(self) -> None:
+        counter = 0
+        while not await self.on_tick(counter):
+            counter = (counter + 1) % 864000
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._woken.wait(), 0.1)
+
+    async def shutdown(self, sockets: Optional[list[Any]] = None) -> None:
+        for server in self.servers:
+            server.close()
+        for sock in sockets or []:
+            sock.close()
+        for connection in list(self.server_state.connections):
+            connection.shutdown()
+        # An idle connection closes on the next turn of the loop; one with a response in flight
+        # once that response is sent. uvicorn sleeps 0.1 s, then polls each 0.1 s; this polls.
+        while (self.server_state.connections or self.server_state.tasks) and not self.force_exit:
+            await asyncio.sleep(self.POLL_S)
+        for server in self.servers:
+            await server.wait_closed()
+        if not self.force_exit:
+            await self.lifespan.shutdown()
 
 
 class ServerHandle:
     def __init__(self, app: Any, loop: BackgroundLoop, port: Optional[int] = None):
         self.port = port or unused_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
-        self._server = uvicorn.Server(
+        self._loop = loop
+        self._server = PromptServer(
             uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="warning")
         )
         self._future = loop.spawn(self._server.serve())
@@ -77,10 +134,27 @@ class ServerHandle:
                 raise RuntimeError(f"server on port {self.port} did not start")
             time.sleep(0.01)
 
-    def stop(self) -> None:
+    def begin_stop(self) -> None:
+        """Ask the server to stop, without waiting for it to finish."""
         self._server.should_exit = True
+        self._server.wake(self._loop.loop)
+
+    def wait_stopped(self) -> None:
         with contextlib.suppress(Exception):
             self._future.result(timeout=10)
+
+    def stop(self) -> None:
+        self.begin_stop()
+        self.wait_stopped()
+
+
+def stop_all(servers: Any) -> None:
+    """Stop several servers at once: each drains as `ServerHandle.stop` does, side by side."""
+    servers = list(servers)
+    for server in servers:
+        server.begin_stop()
+    for server in servers:
+        server.wait_stopped()
 
 
 @dataclasses.dataclass
@@ -367,14 +441,12 @@ class PoolHarness:
 
         tunnel_module.build_ssh_command = self._real_ssh_command
         self.server.stop()
-        for engine in self.rentable.values():
-            engine.server.stop()
+        stop_all(engine.server for engine in self.rentable.values())
         self._supervisor_task.cancel()
         with contextlib.suppress(Exception):
             self.loop.run(self.supervisor.aclose())
         self.database.close()
-        for engine in self.engines.values():
-            engine.server.stop()
+        stop_all(engine.server for engine in self.engines.values())
         self.loop.stop()
         self._tmp.cleanup()
 

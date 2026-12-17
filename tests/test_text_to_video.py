@@ -24,6 +24,7 @@ import httpx
 import pytest
 import test_video_jobs as stage_one
 from fakes.harness import APP_KEY, EngineSpec, pool_harness
+from fakes.serving import serve_in_thread
 from gpm_agent import pytorch_builds, pytorch_server
 from gpm_agent.pytorch_server import BadInput, Cancelled, DeadlinePassed, DoesNotFit, Server
 from gpm_server.config import VideoJobsConfig
@@ -1695,7 +1696,7 @@ def http_server(monkeypatch):
     made, machine = server()
     made.apply_plan(plan(clip=clip_entry("clip", step_delay_s=0.04), slow=clip_entry("slow", step_delay_s=0.3)))
     listening = pytorch_server.serve(made, 0)
-    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    serve_in_thread(listening)
     yield made, machine, f"http://127.0.0.1:{listening.server_address[1]}"
     listening.shutdown()
 
@@ -1853,7 +1854,7 @@ def real_engine(monkeypatch):
     made, machine = server()
     made.apply_plan(plan(clipper=clip_entry("clipper", step_delay_s=0.02)))
     listening = pytorch_server.serve(made, 0)
-    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    serve_in_thread(listening)
     yield made, machine, f"http://127.0.0.1:{listening.server_address[1]}"
     listening.shutdown()
 
@@ -1940,7 +1941,7 @@ def real_sound_engine(monkeypatch):
     made, machine = server()
     made.apply_plan(plan(clipper=kandinsky_entry("clipper", step_delay_s=0.02)))
     listening = pytorch_server.serve(made, 0)
-    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    serve_in_thread(listening)
     yield made, machine, f"http://127.0.0.1:{listening.server_address[1]}"
     listening.shutdown()
 

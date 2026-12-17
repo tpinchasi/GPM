@@ -17,6 +17,7 @@ onnx = pytest.importorskip("onnx")
 pytest.importorskip("onnxruntime")
 Image = pytest.importorskip("PIL.Image")
 
+from fakes.serving import serve_in_thread  # noqa: E402
 from gpm_agent import onnx_server  # noqa: E402
 from onnx import TensorProto, helper  # noqa: E402
 
@@ -89,8 +90,7 @@ def server(tmp_path):
         "owner/id/model.onnx": {"path": identity(tmp_path / "i.onnx"), "spec": TENSOR_SPEC, "max_batch": 4},
     }
     running = onnx_server.serve(plan, 0, CPU)
-    thread = threading.Thread(target=running.serve_forever, daemon=True)
-    thread.start()
+    serve_in_thread(running)
     with httpx.Client(base_url=f"http://127.0.0.1:{running.server_address[1]}", timeout=30) as client:
         yield client
     running.shutdown()
@@ -179,7 +179,7 @@ def test_a_build_whose_declarations_do_not_match_its_file_is_listed_as_not_loade
     plan = {"a/b/wrong.onnx": {"path": classifier(tmp_path / "w.onnx"), "spec": wrong},
             "a/b/labels.onnx": {"path": classifier(tmp_path / "l.onnx"), "spec": labels}}
     running = onnx_server.serve(plan, 0, CPU)
-    threading.Thread(target=running.serve_forever, daemon=True).start()
+    serve_in_thread(running)
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{running.server_address[1]}", timeout=30) as client:
             rows = {row["id"]: row for row in client.get("/v1/models").json()["data"]}
@@ -235,7 +235,7 @@ def test_a_file_with_a_fixed_batch_takes_requests_one_at_a_time(tmp_path):
     """Found in review: requests stacked into a batch the file cannot take failed together."""
     plan = {"a/b/fixed.onnx": {"path": fixed_batch(tmp_path / "f.onnx"), "spec": TENSOR_SPEC, "max_batch": 8}}
     running = onnx_server.serve(plan, 0, CPU)
-    threading.Thread(target=running.serve_forever, daemon=True).start()
+    serve_in_thread(running)
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{running.server_address[1]}", timeout=30) as client:
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -249,7 +249,7 @@ def test_a_file_with_a_fixed_batch_takes_requests_one_at_a_time(tmp_path):
 def test_a_build_that_needs_a_card_does_not_load_where_it_would_run_on_the_processor(tmp_path):
     plan = {"a/b/card.onnx": {"path": identity(tmp_path / "c.onnx"), "spec": TENSOR_SPEC, "card": True}}
     running = onnx_server.serve(plan, 0, CPU)
-    threading.Thread(target=running.serve_forever, daemon=True).start()
+    serve_in_thread(running)
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{running.server_address[1]}", timeout=30) as client:
             (row,) = client.get("/v1/models").json()["data"]
@@ -383,7 +383,7 @@ def test_a_caller_that_hangs_up_ends_its_run_in_onnx_runtime(tmp_path):
 
     plan = {"a/b/slow.onnx": {"path": slow(tmp_path / "s.onnx"), "spec": SLOW_SPEC, "max_batch": 1}}
     running = onnx_server.serve(plan, 0, CPU)
-    threading.Thread(target=running.serve_forever, daemon=True).start()
+    serve_in_thread(running)
     try:
         body = json.dumps({"model": "a/b/slow.onnx", "inputs": {"trips": 2**40, "t": [0.5] * 8}}).encode()
         caller = socket.create_connection(("127.0.0.1", running.server_address[1]), timeout=10)

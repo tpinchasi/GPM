@@ -31,6 +31,7 @@ from typing import Optional
 import gpm_agent
 import httpx
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_agent import app as agent_app
 from gpm_agent import cli, installs, modelhub, vllm_install, vllm_launch, vllm_server, vllm_state
 from gpm_agent import facts as facts_module
@@ -838,7 +839,7 @@ async def test_a_vllm_the_agent_did_not_start_is_reported_and_left_alone(machine
             pass
 
     theirs = ThreadingHTTPServer(("127.0.0.1", machine.port), Theirs)
-    threading.Thread(target=theirs.serve_forever, daemon=True).start()
+    serve_in_thread(theirs)
     try:
         program = machine.install(V1)
         machine.downloaded(CHAT)
