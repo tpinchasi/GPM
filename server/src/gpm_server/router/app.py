@@ -31,6 +31,7 @@ from .. import (
     picture_links,
     plan_assistant,
     refusal_figures,
+    request_tag,
     run_limits,
     translate,
     video_jobs,
@@ -1780,6 +1781,12 @@ def create_app(
             or (_OPENAI_MEDIA_READER if path in _MEDIA_PATHS else None) or state.engine
         request_id = uuid.uuid4().hex
         session_id = request.headers.get("x-gpm-session")
+        # What the app attributes this request to (DREQUEST-TAG): kept on its log rows, read by
+        # nothing that routes, keeps or admits it. A bad one is refused below, once it can be logged.
+        try:
+            tag, bad_tag = request_tag.read(request.headers.getlist("x-gpm-tag")), None
+        except request_tag.BadTag as bad:
+            tag, bad_tag = None, str(bad)
         started = time.monotonic()
 
         who = await _who(state, request)
@@ -1794,9 +1801,11 @@ def create_app(
             refused = _video_caller_refused(who, named)
             if refused is not None:
                 return refused
+            if bad_tag is not None:
+                return _error(400, "bad_request", "invalid_field", bad_tag)
             lenient = (request.headers.get("x-gpm-unsupported") or "").strip().lower() == "drop"
             return await videos.create(state, _token(request), who.app, request.headers.get("content-type", ""),
-                                       body, lenient, video_runner.fetching)
+                                       body, lenient, video_runner.fetching, tag=tag)
         if named is not None and named != who.workload:
             # A client pointed at one workload with another's key fails loudly, rather than
             # quietly serving under whichever the key happens to reach.
@@ -1858,6 +1867,8 @@ def create_app(
                 else "; the most the request may cost is held from it"))
         except BadUpload as upload:
             refused = ("bad_upload", f"the upload could not be read as one clean form: {upload.why}")
+        if bad_tag is not None:
+            refused = ("invalid_field", bad_tag)
         requested = facts.model
 
         # The request's options (S19, D201): as sent, else its plan's defaults. A value not on
@@ -1916,6 +1927,7 @@ def create_app(
                     keep_on=logged["keep_on"],
                     route=logged["route"] if fields.get("host_id") is not None else None,
                     budget=logged["budget"] if fields.get("cost_usd") else None,
+                    tag=tag,
                     **fields,  # type: ignore[arg-type]
                 )
             )

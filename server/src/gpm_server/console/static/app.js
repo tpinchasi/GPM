@@ -7142,6 +7142,8 @@ const DASH_TABS = [
     about: "Your own machines, each rented provider account and each hosted API: spend over time, requests, errors, and refusals for money." },
   { id: "models", label: "Models", by: "model",
     about: "Each model apps asked for: requests, latency and tokens. Rented machines' cost is per machine, not per model, so it is in the totals only." },
+  { id: "tags", label: "Tags", by: "tag",
+    about: "What each app attributed its requests to, in the X-GPM-Tag it sent — one of its own customers, say: requests, tokens and hosted cost per tag. A tag is its app's own, so each is shown with its app; requests sent with none are its app's \"(no tag)\"." },
   { id: "cache", label: "Answer cache", by: "model",
     about: "Answers the pool gave again from what it kept for a session (D245) — no machine ran and nothing was paid — against those it could have kept and did not have yet. What a hit saved is an estimate: an answer of the same model, in the same range, on a machine." },
 ];
@@ -7305,6 +7307,12 @@ const DASH_COLUMNS = {
     ["Machine time saved (est.)", (s) => (s.totals.cache_saved_s === null ? "—" : millis(1000 * s.totals.cache_saved_s))],
     ["Cost saved (est.)", (s) => usd(s.totals.cache_saved_usd)],
     ["Requests in all", (s) => count(s.totals.requests)]],
+  tags: [
+    ["Tag", (s) => el("span", {}, el("strong", { class: "mono" }, s.key.tag ?? "(no tag)"), " ",
+      el("span", { class: "muted" }, s.key.workload || s.key.app || "shared pool (configured app key)"))],
+    ["Requests", (s) => count(s.totals.requests)], ["Errors", errorsCell],
+    ["Tokens in", (s) => count(s.totals.tokens_in)], ["Tokens out", (s) => count(s.totals.tokens_out)],
+    ["Hosted cost", (s) => usd(s.totals.hosted_usd)]],
   models: [
     ["Model", (s) => el("span", { class: "mono" }, s.label)], ["Requests", (s) => count(s.totals.requests)], ["Errors", errorsCell],
     ["p50", (s) => millis(s.totals.p50_ms)], ["p95", (s) => millis(s.totals.p95_ms)],
@@ -7333,6 +7341,9 @@ function dashCharts(tab, stats) {
     return [chart(`Spend per ${per}, by provider`, "cost_usd", usd), chart(`Requests per ${per}, by provider`, "requests", count),
       chart(`Refused for money, per ${per}`, "out_of_funds", count)];
   }
+  if (tab === "tags") {
+    return [chart(`Requests per ${per}, by tag`, "requests", count), chart(`Hosted cost per ${per}, by tag`, "hosted_usd", usd)];
+  }
   if (tab === "cache") {
     return [chart(`Hits per ${per}, by model`, "cache_hits", count), chart(`Misses per ${per}, by model`, "cache_misses", count)];
   }
@@ -7343,7 +7354,8 @@ screens.dashboards = async () => {
   const tab = DASH_TABS.find((t) => t.id === (state.sub || "apps")) || DASH_TABS[0];
   const range = dash.range;
   const stats = await api.stats({ range, bucket: range === "30d" ? "day" : "hour", by: tab.by });
-  const each = { apps: "Each app", hosts: "Each host", providers: "Each provider", models: "Each model", cache: "Each model" }[tab.id];
+  const each = { apps: "Each app", hosts: "Each host", providers: "Each provider", models: "Each model", tags: "Each tag",
+    cache: "Each model" }[tab.id];
   // On the cache's tab, the table has only the models whose requests it could keep; the charts keep
   // every series, so a model has the colour it has on every other tab.
   const cacheEmpty = tab.id === "cache" && !(stats.totals.cache_hits || stats.totals.cache_misses);

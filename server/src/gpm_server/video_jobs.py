@@ -755,7 +755,7 @@ class VideoJobs:
     # --- the app's side (the router's request path, off its loop) ---
 
     def create(self, job_id: str, owner: str, app: Optional[str], request: VideoRequest, public_key: bytes,
-               settings: Any, now: Optional[float] = None) -> dict[str, Any]:
+               settings: Any, now: Optional[float] = None, *, tag: Optional[str] = None) -> dict[str, Any]:
         """Write a job down, queued — unless its key already has as many jobs or clips as it may,
         or the store is full: counted and written in one transaction, so two requests at once
         cannot both take the last place."""
@@ -767,10 +767,10 @@ class VideoJobs:
                 day = self._count_speech(conn, app, settings.speech_driven.max_per_day, now)
             conn.execute(
                 "INSERT INTO video_jobs (id, owner, app, model, status, seconds, size, request, public_key, created_at, "
-                "queued_at, consent, counted_day) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "queued_at, consent, counted_day, tag) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job_id, owner, app, request.model, QUEUED, request.seconds, request.size,
-                 json.dumps(request.inputs), public_key, now, now, request.consent, day))
+                 json.dumps(request.inputs), public_key, now, now, request.consent, day, tag))
             return dict(conn.execute(f"SELECT {_SHOWN} FROM video_jobs WHERE id = ?", (job_id,)).fetchone())
 
     def room_for(self, owner: str, settings: Any, now: Optional[float] = None) -> None:
@@ -911,10 +911,10 @@ class VideoJobs:
         conn.execute("UPDATE video_jobs SET charged_at = ?, charged_usd = ? WHERE id = ? AND charged_at IS NULL",
                      (now, amount, job_id))
         conn.execute("INSERT INTO request_log (ts, request_id, host_id, model_requested, model_served, outcome, reason, "
-                     "kind, cost_usd, app, status_code, latency_ms, request_bytes) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, 'video', ?, ?, ?, ?, ?)",
+                     "kind, cost_usd, app, status_code, latency_ms, request_bytes, tag) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, 'video', ?, ?, ?, ?, ?, ?)",
                      (now, job_id, found["host_id"], found["model"], found["served_model"], charge.outcome, charge.reason,
-                      amount, found["app"], charge.status_code, charge.latency_ms, charge.request_bytes))
+                      amount, found["app"], charge.status_code, charge.latency_ms, charge.request_bytes, found["tag"]))
         charge.pending = amount
 
     # --- the operator's side (the control API) ---

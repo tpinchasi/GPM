@@ -43,7 +43,7 @@ def served(tmp_path):
     for i in range(30):
         log._insert(RequestRecord(request_id=f"a{i}", outcome="ok", status_code=200, ts=now - i * 600, host_id="mac",
                                   model_requested="chatter", kind="chat", latency_ms=300.0 + i * 10, tokens_out=40,
-                                  app="support-bot"))
+                                  app="support-bot", tag="tenant=42" if i < 12 else None))
     for i in range(10):
         log._insert(RequestRecord(request_id=f"b{i}", outcome="failed" if i < 2 else "ok", status_code=502 if i < 2 else 200,
                                   ts=now - i * 3000, host_id="mac", model_requested="writer", kind="chat", latency_ms=900.0))
@@ -112,6 +112,14 @@ def test_dashboards_draw_each_tab_with_charts_legends_and_tables(served):
             page.js(f"location.hash = '#dashboards/{tab}'; true")
             page.until(f"__text().includes({json.dumps(heading)})", within=30, what=f"the {tab} tab")
         assert "own machines" in page.js("__text()")
+
+        # What apps attributed their requests to (DREQUEST-TAG), each tag with its app; requests sent
+        # with none are their app's "(no tag)".
+        page.js("location.hash = '#dashboards/tags'; true")
+        page.until("__text().includes('Each tag') && __text().includes('tenant=42')", within=30, what="the tags tab")
+        rows = page.js("[...document.querySelectorAll('table.dash-table tbody tr')].map((r) => r.textContent)")
+        assert any("tenant=42" in r and "support-bot" in r and "12" in r for r in rows), rows
+        assert any("(no tag)" in r and "support-bot" in r and "18" in r for r in rows), rows
 
         # At a phone's width, every chart fits the screen.
         page.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=2, mobile=True)

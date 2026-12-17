@@ -1638,6 +1638,11 @@ it). Measures built on output tokens read only the kinds that produce them. It i
 console, for idle detection, for corrupt-output counters, and for the offline join described in
 §4.3. It contains **no prompt or completion text**.
 
+**What the app attributed it to** (DREQUEST-TAG): `tag`, the `X-GPM-Tag` it sent (app-contract.md
+§2), NULL where none. A video job keeps its tag on its row, and every log row of the job — its
+runs and the charge of a clip a hosted API made — carries it. Nothing that routes, keeps an answer,
+holds a budget or admits a request reads it; the stats and `GET /pool/spending` group by it.
+
 **A run stopped at its model's limit** (D314) is `failed`, reason `run_limit_exceeded`: status
 `504`, or the status a stream was sent with where one was cut. Its host's failures are not counted.
 

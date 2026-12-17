@@ -130,12 +130,13 @@ _REFUSED_AS = {403: "forbidden", 404: "not_found", 409: "conflict", 410: "gone"}
 
 
 async def create(state: Any, token: str, app: Optional[str], content_type: str, body: bytes,
-                 lenient: bool, fetching: Optional[asyncio.Semaphore] = None) -> Response:
+                 lenient: bool, fetching: Optional[asyncio.Semaphore] = None, *, tag: Optional[str] = None) -> Response:
     """`POST /v1/videos`: read once, held to every bound, written down queued — or refused, with
     nothing written. The job's key pair is derived here, from the key presented, and only its
     public half kept. A job naming a finished clip to give sound (`source_video`, D354)
     has that clip opened here with the key presented — among `fetching`'s places, as a clip
-    fetched is — and kept in its row while it may run."""
+    fetched is — and kept in its row while it may run. `tag`, what the app attributes the job to
+    (DREQUEST-TAG), is kept on its row for every log row of it, its charge's included."""
     settings = state.config.pool.videos
     owner = video_jobs.owner_of(token)
 
@@ -193,7 +194,7 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
 
     def write(asked: video_jobs.VideoRequest) -> dict[str, Any]:
         public = sealing.public_key(token, job_id)
-        return video_jobs.VideoJobs(state.db).create(job_id, owner, app, asked, public, settings)
+        return video_jobs.VideoJobs(state.db).create(job_id, owner, app, asked, public, settings, tag=tag)
 
     try:
         if asked.source_video is None:
@@ -699,7 +700,7 @@ class VideoRunner:
                         request_id=job_id, outcome=outcome, reason=reason, status_code=status_code,
                         host_id=assignment.host.host_id, worker_id=assignment.worker.worker_id,
                         model_requested=row["model"], model_served=assignment.variant.tag,
-                        runtime_class=assignment.variant.runtime_class, kind=VIDEO, app=row["app"],
+                        runtime_class=assignment.variant.runtime_class, kind=VIDEO, app=row["app"], tag=row.get("tag"),
                         latency_ms=(time.monotonic() - started) * 1000, request_bytes=len(sent)))
 
     async def _ask(self, assignment: Assignment, job_id: str, inputs: dict[str, Any],

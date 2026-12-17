@@ -985,14 +985,32 @@ client = PoolClient(keep_on="no_hosted")
 reply = client.chat("my-model", messages, priority="batch", substitute=False)
 ```
 
+### Whose request it was: `tag=`
+
+An app serving several customers of its own can say which one each call is for, without a key per
+customer. Every inference method takes `tag=`, sync and async, and so does `create_video()` — the
+job keeps it, and every charge of it carries it:
+
+```python
+reply = client.chat("my-model", messages, tag="tenant=42")
+job = client.create_video("my-video-model", "a kite over the sea", tag="tenant=42")
+```
+
+The tag is yours: the pool never reads meaning into it, and it never steers routing, the answer
+cache or a budget. The operator reads requests, tokens and cost per tag with `GET
+/pool/stats?by=tag` and `GET /pool/spending?by=tag` (or `gpm stats --by tag`, `gpm spending --by
+tag`); each tag is shown with the app that sent it, so two apps using the same tag never mix.
+
 ## Optional request headers
 
-Send these yourself on the transport path; `PoolClient` exposes `session_id` and the options above.
+Send these yourself on the transport path; `PoolClient` exposes `session_id`, `cache`, `tag` and
+the options above.
 
 | Header | What it does |
 |---|---|
 | `X-GPM-Session` | Names the conversation or job a call belongs to (`session_id=`): groups your calls in the pool's request log, keeps a conversation on the machine that has read it, and is what a kept answer is kept under |
 | `X-GPM-Cache` | `use` or `off` (`cache=`): keep this call's answer though its kind is not kept by itself, or keep nothing of it and give it nothing kept |
+| `X-GPM-Tag` | What you attribute this call to (`tag=`) — one of your own customers, say: 1 to 64 characters of letters, digits and `. _ : = @ -`, so `tenant=42` works. Kept on the call's row of the pool's request log, and on a video job so its charges carry it; the operator's stats and spending group by it (`by=tag`). It never changes where the call is served, what is kept for it or what it may spend. Anything else, or sent twice, is `400 invalid_field`; the SDK refuses a bad one before sending (`ValueError`) |
 | `X-GPM-Deadline` | Epoch seconds or ISO-8601. After this instant the request is not worth starting: the pool refuses it if the instant has already passed when it arrives, and drops it if the instant passes while it waits for a worker: you get `504 deadline_exceeded`, never retried. A request whose host is lost while the pool holds its answer is not run again past it. A request already sent to an engine runs on past it: how long a model may run is its workload's `max_run_s` |
 | `X-GPM-Runtime-Class` | Pins the request to hosts serving that class of build — for a run that must not mix builds mid-way |
 | `X-GPM-Unsupported: drop` | Where the request must be translated to the other API format: what that format cannot carry is dropped rather than refused |
