@@ -36,6 +36,23 @@ def period_starts(when: Optional[float] = None) -> tuple[float, float]:
     return day.timestamp(), day.replace(day=1).timestamp()
 
 
+def seconds_until_reset(limit: str, when: Optional[float] = None) -> Optional[float]:
+    """Seconds from `when` until the period of a refusing limit starts again (DBUDGET-FINAL): the
+    next UTC day for `per_day`, the next UTC month for `per_month` — a serving plan's source's
+    `<source>/per_day` alike. None for any other limit (`per_request` never resets)."""
+    period = limit.rsplit("/", 1)[-1]
+    moment = datetime.datetime.fromtimestamp(when, datetime.timezone.utc) if when is not None else \
+        datetime.datetime.now(datetime.timezone.utc)
+    day = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "per_day":
+        following = day + datetime.timedelta(days=1)
+    elif period == "per_month":
+        following = (day.replace(day=28) + datetime.timedelta(days=4)).replace(day=1)
+    else:
+        return None
+    return (following - moment).total_seconds()
+
+
 @dataclasses.dataclass
 class Hold:
     """Dollars held for one request until its answer says what it cost — against one budget of

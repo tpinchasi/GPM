@@ -1,8 +1,11 @@
 """The SDK's default behaviour: wait and retry for capacity, fail fast on everything else."""
 
+import asyncio
+
 import httpx
 import pytest
 from gpm_client import (
+    AsyncPoolTransport,
     PoolAuthError,
     PoolRequestError,
     PoolStreamInterrupted,
@@ -156,3 +159,50 @@ def test_an_ended_workload_is_not_waited_for():
     with pytest.raises(PoolUnavailable) as caught:
         http.post("/api/chat", json={"model": "m"})
     assert caught.value.reason == "workload_ended" and inner.calls == 1
+
+
+# --- a 503 the pool says is final (DBUDGET-FINAL) ---
+
+
+def _final(reason: str, retry_after: float = 30) -> httpx.Response:
+    body = {"error": "no_capacity", "reason": reason, "retry_after_s": retry_after, "final": True, "detail": "why"}
+    return httpx.Response(503, json=body, headers={"Retry-After": str(retry_after)})
+
+
+@pytest.mark.parametrize("reason", ["hosted_budget_spent", "queue_timeout", "some_new_reason"])
+def test_a_503_said_final_is_raised_at_once_whatever_its_reason(monkeypatch, reason):
+    slept: list[float] = []
+    monkeypatch.setattr("gpm_client.transport.time.sleep", slept.append)
+    http, inner = client([_final(reason, retry_after=40_000), ok()], RetryPolicy())  # the default 1800 s
+    with pytest.raises(PoolUnavailable) as caught:
+        http.post("/api/chat", json={"model": "m"})
+    assert caught.value.reason == reason and caught.value.detail == "why"
+    assert inner.calls == 1 and slept == []
+
+
+def test_an_async_503_said_final_is_raised_at_once():
+    calls = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return _final("hosted_budget_spent") if len(calls) == 1 else ok()
+
+    async def go() -> None:
+        transport = AsyncPoolTransport(policy=RetryPolicy(), transport=httpx.MockTransport(answer))
+        async with httpx.AsyncClient(transport=transport, base_url="http://pool") as http:
+            await http.post("/api/chat", json={"model": "m"})
+
+    with pytest.raises(PoolUnavailable) as caught:
+        asyncio.run(go())
+    assert caught.value.reason == "hosted_budget_spent" and len(calls) == 1
+
+
+@pytest.mark.parametrize("final", [None, False, "true", 1])
+def test_a_budget_spent_without_final_true_is_waited_out_as_before(final):
+    """An older pool says nothing of `final`; only the JSON `true` is the word."""
+    body = {"error": "no_capacity", "reason": "hosted_budget_spent", "retry_after_s": 0.001, "detail": "d"}
+    if final is not None:
+        body["final"] = final
+    http, inner = client([httpx.Response(503, json=body), ok()], RetryPolicy(max_wait_s=5, **FAST))
+    assert http.post("/api/chat", json={"model": "m"}).status_code == 200
+    assert inner.calls == 2

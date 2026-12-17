@@ -146,8 +146,29 @@ def test_a_workload_spent_out_is_told_so_and_the_shared_budget_is_untouched(pool
     # Up to 4 096 tokens out at $15 a million: more than two cents could hold.
     answer = ask(pool, key)
     assert answer.status_code == 503 and answer.json()["reason"] == "hosted_budget_spent"
+    assert "final" not in answer.json(), "its own machine is coming: waited for, as before (DBUDGET-FINAL)"
     with pool.client() as client:
         assert client.post("/v1/chat/completions", json={"model": MODEL, "messages": []}).headers["x-gpm-host"] == "laptop"
+
+
+def test_a_workload_served_by_hosted_apis_alone_is_told_its_spent_budget_is_final(pool):
+    """No machine of its own, none it may borrow: waiting within the request cannot help
+    (DBUDGET-FINAL), and the day's end is when it may."""
+    store = WorkloadStore(pool.database)
+    now = time.time()
+    store.create(Workload(
+        name="hosted-only", model=MODEL, builds={MODEL: MODEL}, latency_s=20, parallel=0, kind="roi",
+        lease_id="lease-hosted-only", state="serving", workers_per_host=1, hosts_at_start=0,
+        plan={"may_borrow": False}, created_at=now, updated_at=now,
+        policy={"hosted": {"after_s": 0, "budget": {"per_day": 0.02}}},
+    ))
+    _, key = store.mint_key("hosted-only")
+    pool.loop.run(pool.state.registry.refresh())
+    answer = ask(pool, key)
+    body = answer.json()
+    assert answer.status_code == 503 and body["reason"] == "hosted_budget_spent"
+    assert body["final"] is True and 0 < body["retry_after_s"] <= 86400
+    assert answer.headers["retry-after"] == str(body["retry_after_s"])
 
 
 def test_a_workloads_status_says_its_own_budget(pool):

@@ -480,7 +480,15 @@ pool.workload(
 - **A budget spent** stops that kind of burst for the rest of its period — UTC days and months —
   and the request is answered 503 `hosted_budget_spent` where no machine frees in time; the other
   kind, or the queue, takes over. No request is sent beyond a budget (D166). What is left is in
-  `GET /pool/status` under `budgets`.
+  `GET /pool/status` under `budgets`. The refusal is said **`final`** (DBUDGET-FINAL) where no
+  machine of the pool could ever serve the model — none of the workload's own machine hosts in any
+  state but out of service, none of the shared workload's it may use (all of them, for a shared
+  request; those it may borrow or reserves, for a workload's), none of the operator's configured
+  machines that could hold it (shared requests), and none the pool could rent for it (the shared
+  workload's rented models, whether or not a lease is open now; a workload's own models served on
+  machines), counting no rented machine for a request kept off them. Final and refused by
+  `per_day` or `per_month`, its `Retry-After` is the seconds until that UTC day or month starts
+  again (app contract §2). Where a machine could serve it, which limit refused it changes nothing.
 - **A hosted budget nearly spent, and spent, is an event** (D375). Each supervisor
   pass reads what each hosted budget's workload — the shared one's `pool.bursts.hosted`, and each
   preparing or serving workload's own — has spent this UTC day and month (the request log's
