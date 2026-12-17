@@ -225,6 +225,70 @@ def test_the_sdks_transport_keeps_a_streams_cost_on_its_response_once_read(monke
         assert asyncio.run(read_async()) == pytest.approx(CLAUDE_COST, abs=1e-6)
 
 
+def _read_what_comes(pool, body):
+    """The bytes of a stream as they come, however it ends: a stream cut short ends in an error."""
+    got = bytearray()
+    try:
+        with httpx.stream("POST", f"{pool.url}/v1/chat/completions", json=body, timeout=30,
+                          headers={"Authorization": f"Bearer {APP_KEY}"}) as answer:
+            for piece in answer.iter_raw():
+                got += piece
+    except httpx.HTTPError:
+        pass
+    return bytes(got)
+
+
+def test_a_stream_cut_short_says_no_cost(monkeypatch, provider):
+    fake, url = provider
+    fake.behaviour = ["cut", "ok"]
+    with hosted_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        got = _read_what_comes(pool, {"model": "claude", "messages": [{"role": "user", "content": "hi"}], "stream": True})
+        assert b"hello" in got and b'"gpm"' not in got and b"[DONE]" not in got
+
+
+def test_a_stream_lost_after_its_end_was_held_still_sends_its_end_with_no_cost(monkeypatch, provider):
+    """The chunk that ends the answer is held for the cost; the provider's connection lost before
+    `[DONE]`, it is still sent, as it came — the answer is whole — with no cost on it."""
+    fake, url = provider
+    fake.behaviour = ["cut_after_end", "ok"]
+    with hosted_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        got = _read_what_comes(pool, {"model": "claude", "messages": [{"role": "user", "content": "hi"}], "stream": True})
+        frames = [json.loads(f[6:]) for f in got.decode().split("\n\n") if f.startswith("data: {")]
+        assert frames and frames[-1]["choices"][0]["finish_reason"] == "stop", got
+        assert b'"gpm"' not in got
+
+
+def test_an_answer_given_again_from_the_cache_says_no_cost_in_its_body_and_a_stream_is_never_kept(
+        monkeypatch, provider, tmp_path):
+    fake, url = provider
+    monkeypatch.setenv("TEST_HOSTED_KEY", KEY)
+    with pool_harness(
+            [EngineSpec(id="box", resident={"llama:7b"})], model_set=["llama", "claude"], catalog=CATALOG,
+            extra_hosts=[{"id": "provider", "kind": "hosted", "workers": 4, "capabilities": [],
+                          "transport": {"type": "http", "base_url": f"{url}/v1", "bearer_env": "TEST_HOSTED_KEY"}}],
+            pool_settings={"bursts": {"hosted": {"after_s": 0.3, "budget": {"per_day": 1.0}}},
+                           "answer_cache": {"enabled": True, "directory": str(tmp_path / "kept")}}) as pool:
+        pool.reprobe()
+        headers = {"Authorization": f"Bearer {APP_KEY}", "X-GPM-Session": "s1", "X-GPM-Cache": "use"}
+        body = {"model": "claude", "messages": [{"role": "user", "content": "hi"}]}
+        first = httpx.post(f"{pool.url}/v1/chat/completions", json=body, headers=headers, timeout=30)
+        deadline = time.monotonic() + 5
+        again = first
+        while time.monotonic() < deadline:
+            again = httpx.post(f"{pool.url}/v1/chat/completions", json=body, headers=headers, timeout=30)
+            if again.headers.get("x-gpm-cache") == "hit":
+                break
+            time.sleep(0.05)
+        assert again.headers.get("x-gpm-cache") == "hit" and "gpm" not in again.json()
+        asked = len(fake.seen)
+        streams = [httpx.post(f"{pool.url}/v1/chat/completions", json={**body, "stream": True}, headers=headers,
+                              timeout=30) for _ in range(2)]
+        assert len(fake.seen) == asked + 2, "a stream is never kept, so never given again"
+        assert all('"gpm"' in s.text and s.headers.get("x-gpm-cache") != "hit" for s in streams)
+
+
 # --- budgets ---
 
 

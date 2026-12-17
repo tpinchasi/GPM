@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import math
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -507,20 +508,18 @@ class _UsageFrameFilter:
         return rest
 
 
-def _next_frame(pending: bytes) -> Optional[tuple[bytes, bytes, bytes]]:
-    """The first whole frame of an event stream, the blank line that ends it, and what follows —
-    a blank line written `\n\n`, `\r\n\r\n` or `\r\r`; None while no frame is whole."""
-    found = [(at, sep) for sep in (b"\n\n", b"\r\n\r\n", b"\r\r") if (at := pending.find(sep)) >= 0]
-    if not found:
-        return None
-    at, sep = min(found)
-    return pending[:at], sep, pending[at + len(sep):]
+#: A blank line in an event stream: a line's end — `\r\n`, `\n`, or a `\r` not before a `\n` — and
+#: another, in any mix of the three.
+_BLANK_LINE = re.compile(rb"(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r)")
 
 
 def _data_of(frame: bytes) -> Optional[bytes]:
-    """A frame's one `data:` line's payload; None where it has none, or several."""
-    lines = [line for line in frame.splitlines() if line.startswith(b"data:")]
-    return lines[0][len(b"data:"):].strip() if len(lines) == 1 else None
+    """A frame's data — its `data:` lines' payloads joined by a line feed, as an event stream says
+    — or None where it has none."""
+    said = [line[len(b"data:"):] for line in frame.splitlines() if line.startswith(b"data:")]
+    if not said:
+        return None
+    return b"\n".join(part[1:] if part.startswith(b" ") else part for part in said).strip()
 
 
 class _CostAtTheEnd:
@@ -530,11 +529,14 @@ class _CostAtTheEnd:
     with no choices (the usage chunk), and `[DONE]` — are held back as they come, and passed on at
     once should a chunk with more to say follow them; every other frame passes as it comes, whole and
     untouched. Nothing new is ever sent: an OpenAI client ignores a key it does not know, and a chunk
-    with no choices is sent only where the provider sent one."""
+    with no choices is sent only where the provider sent one. Each read is scanned once, from where
+    the last scan stopped: a frame however large costs its own length, never the buffer's again."""
 
     def __init__(self) -> None:
         self.pending = b""
         self.held: list[tuple[bytes, bytes]] = []
+        #: Where in `pending` to look for the next blank line: before it, none.
+        self._from = 0
 
     @staticmethod
     def _closes(frame: bytes) -> Optional[bool]:
@@ -560,16 +562,42 @@ class _CostAtTheEnd:
         return out
 
     def feed(self, chunk: bytes) -> bytes:
-        self.pending += chunk
+        buffer = self.pending + chunk
         out = bytearray()
-        while (found := _next_frame(self.pending)) is not None:
-            frame, sep, self.pending = found
+        at = 0
+        while (found := _BLANK_LINE.search(buffer, max(at, self._from))) is not None:
+            if found.end() == len(buffer) and buffer.endswith(b"\r"):
+                break  # perhaps a `\r\n` whose `\n` is still to come
+            frame, sep = buffer[at:found.start()], found.group()
+            at, self._from = found.end(), found.end()
             closes = self._closes(frame)
             if closes or (closes is None and self.held):
                 self.held.append((frame, sep))
             else:
-                out += self._flush() + frame + sep
+                out += self._flush()
+                out += frame + sep
+        self.pending = buffer[at:]
+        # A blank line's first end may be the read's last byte: looked at again with the next.
+        self._from = max(0, len(self.pending) - 3)
         return bytes(out)
+
+    @staticmethod
+    def _with_cost(frame: bytes, sep: bytes, data: bytes, chunk: dict, cost_usd: float) -> bytes:
+        gpm = {"cost_usd": round(float(cost_usd), 9)}
+        lines = frame.splitlines()
+        data_lines = [i for i, line in enumerate(lines) if line.startswith(b"data:")]
+        if "gpm" in chunk or len(data_lines) > 1 or not data.endswith(b"}"):
+            # Written again, on one line: a chunk that names `gpm` itself, or one said over several.
+            chunk["gpm"] = gpm
+            said = json.dumps(chunk, ensure_ascii=False, separators=(",", ":")).encode()
+        else:
+            # The provider's own bytes, the one key added before the chunk's last brace.
+            said = (data[:-1] + (b"," if chunk else b"") + b'"gpm":'
+                    + json.dumps(gpm, separators=(",", ":")).encode() + b"}")
+        kept = [b"data: " + said if i == data_lines[0] else line
+                for i, line in enumerate(lines) if i == data_lines[0] or i not in data_lines]
+        newline = b"\r\n" if sep.startswith(b"\r\n") else b"\r" if sep.startswith(b"\r") else b"\n"
+        return newline.join(kept)
 
     def finish(self, cost_usd: Optional[float]) -> bytes:
         """The frames held, the last chunk among them saying `cost_usd` (unchanged where it is None,
@@ -584,21 +612,32 @@ class _CostAtTheEnd:
                     chunk = json.loads(data)
                 except (ValueError, RecursionError):
                     break
-                if not isinstance(chunk, dict):
-                    break
-                gpm = {"cost_usd": round(float(cost_usd), 9)}
-                if "gpm" in chunk or not data.endswith(b"}"):
-                    chunk["gpm"] = gpm
-                    said = json.dumps(chunk, ensure_ascii=False, separators=(",", ":")).encode()
-                else:
-                    # The provider's own bytes, the one key added before the chunk's last brace.
-                    said = data[:-1] + (b',' if chunk else b'') + b'"gpm":' + json.dumps(gpm, separators=(",", ":")).encode() + b"}"
-                lines = [b"data: " + said if line.startswith(b"data:") else line for line in frame.splitlines()]
-                newline = b"\r\n" if sep == b"\r\n\r\n" else b"\r" if sep == b"\r\r" else b"\n"
-                self.held[at] = (newline.join(lines), sep)
+                if isinstance(chunk, dict):
+                    self.held[at] = (self._with_cost(frame, sep, data, chunk, cost_usd), sep)
                 break
-        left, self.pending = self.pending, b""
+        left, self.pending, self._from = self.pending, b"", 0
         return self._flush() + left
+
+
+async def _with_its_cost(frames: AsyncIterator[bytes], costed: _CostAtTheEnd,
+                         settled: list[Optional[float]]) -> AsyncIterator[bytes]:
+    """A stream with what it cost in its last chunk (DSTREAM-COST): worked out as the stream's own
+    end settles it (`settled[0]`), so said only of one that ended well. A stream that fails after its
+    closing frames were held — its provider's connection lost, its run limit passed — still sends
+    them, as they came and with no cost, before it is cut: a whole answer never looks cut short."""
+    try:
+        async for chunk in frames:
+            passed = costed.feed(chunk)
+            if passed:
+                yield passed
+    except Exception:
+        left = costed.finish(None)
+        if left:
+            yield left
+        raise
+    left = costed.finish(settled[0])
+    if left:
+        yield left
 
 
 def dropped_header(names: Any) -> str:
@@ -3278,24 +3317,12 @@ def create_app(
             if passing is not None:
                 await keep(bytes(passing), assignment, passed_on)
 
-        async def with_its_cost(frames: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
-            """The stream with what it cost in its last chunk (DSTREAM-COST): worked out as the
-            stream's own end settles it, so said only of one that ended well. A stream kept to be
-            answered again is kept as it was before — an answer from the cache costs nothing."""
-            assert costed is not None
-            async for chunk in frames:
-                passed = costed.feed(chunk)
-                if passed:
-                    yield passed
-            left = costed.finish(settled[0])
-            if left:
-                yield left
-
         storing = slot is not None and upstream.status_code == 200
         if slot is not None:
             passed_on["X-GPM-Cache"] = "miss"
         body_out = kept_as_it_passes() if storing else stream()
-        return StreamingResponse(with_its_cost(body_out) if costed is not None else body_out,
+        # A stream kept to be answered again is kept as it was before the cost: a hit costs nothing.
+        return StreamingResponse(_with_its_cost(body_out, costed, settled) if costed is not None else body_out,
                                  status_code=upstream.status_code, headers=passed_on)
 
     return app

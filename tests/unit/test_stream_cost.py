@@ -103,3 +103,85 @@ def test_the_sdk_reads_the_cost_as_its_chunk_passes_however_the_bytes_are_split(
     told = httpx.Response(200, headers={"content-type": "text/event-stream"})
     list(_StreamInterruptWrapper([chunk("x", gpm={"cost_usd": "free"}) + DONE], told))
     assert stream_cost(told) is None, "a figure that is not a number is no cost"
+
+
+def test_a_megabyte_in_one_read_is_scanned_once():
+    """Each read is scanned once from where the last stopped: a megabyte of small frames in one
+    read, or one frame of a megabyte arriving a byte-run at a time, takes no time at all."""
+    import time
+
+    many = chunk("w") * (1_000_000 // len(chunk("w")))
+    costed = _CostAtTheEnd()
+    started = time.monotonic()
+    assert costed.feed(many + chunk(finish="stop") + DONE) == many
+    assert time.monotonic() - started < 2.0
+    big = chunk("x" * 1_000_000)
+    costed = _CostAtTheEnd()
+    started = time.monotonic()
+    out = b"".join(costed.feed(big[i:i + 4096]) for i in range(0, len(big), 4096))
+    assert out == big and time.monotonic() - started < 2.0
+
+
+def test_blank_lines_in_any_mix_of_line_ends_are_read():
+    for sep in (b"\r\n\n", b"\n\r\n", b"\r\r", b"\r\n\r\n", b"\n\n"):
+        costed = _CostAtTheEnd()
+        word = chunk("a").replace(b"\n\n", sep)
+        # A read ending in `\r` waits for the next byte: it may be a `\r\n` begun.
+        assert costed.feed(word) == (b"" if sep.endswith(b"\r") else word), sep
+        sent = chunk(finish="stop").replace(b"\n\n", sep) + b"data: [DONE]" + sep
+        passed = costed.feed(sent)
+        assert passed == (word if sep.endswith(b"\r") else b""), sep
+        out = costed.finish(0.5)
+        assert b'"gpm":{"cost_usd":0.5}' in out and out.endswith(b"data: [DONE]" + sep), sep
+
+
+def test_a_crlf_split_between_reads_is_not_taken_for_a_blank_line():
+    costed = _CostAtTheEnd()
+    word = chunk("a").replace(b"\n\n", b"\r\n\r\n")
+    assert costed.feed(word[:-1]) == b"", "its last `\\r` may be a `\\r\\n` begun"
+    assert costed.feed(word[-1:]) == word
+
+
+def test_a_last_chunk_said_over_several_data_lines_is_written_on_one():
+    costed = _CostAtTheEnd()
+    costed.feed(b'event: chunk\ndata: {"choices": [{"index": 0, "delta": {},\ndata:  "finish_reason": "stop"}]}\n\n'
+                + DONE)
+    out = costed.finish(0.75)
+    frame = out.split(b"\n\n")[0]
+    assert frame.startswith(b"event: chunk\ndata: ") and frame.count(b"data:") == 1
+    said = json.loads(frame.split(b"\n")[1][6:])
+    assert said["gpm"] == {"cost_usd": 0.75} and said["choices"][0]["finish_reason"] == "stop"
+
+
+def test_a_stream_that_fails_after_its_end_was_held_sends_it_as_it_came():
+    import asyncio
+
+    from gpm_server.router.app import _with_its_cost
+
+    async def frames():
+        yield chunk("hi")
+        yield chunk(finish="stop")
+        raise ConnectionError("the provider's connection is lost")
+
+    async def read():
+        got = []
+        try:
+            async for piece in _with_its_cost(frames(), _CostAtTheEnd(), [0.4]):
+                got.append(piece)
+        except ConnectionError:
+            return b"".join(got), True
+        return b"".join(got), False
+
+    got, raised = asyncio.run(read())
+    assert raised and got == chunk("hi") + chunk(finish="stop"), "its end sent, with no cost, then cut"
+
+
+def test_the_sdk_reads_the_pools_last_chunk_alone():
+    from gpm_client.transport import _cost_in
+
+    earlier = chunk("a", gpm={"cost_usd": 9.0}) + chunk(finish="stop") + DONE
+    assert _cost_in(earlier, ended=True) is None, "a `gpm` on an earlier chunk is not the pool's word"
+    last = chunk("a") + chunk(finish="stop", gpm={"cost_usd": 0.1}) + DONE
+    assert _cost_in(last, ended=False) == 0.1
+    assert _cost_in(chunk(finish="stop", gpm={"cost_usd": 0.1}), ended=False) is None, "its end may be to come"
+    assert _cost_in(chunk(finish="stop", gpm={"cost_usd": 0.1}), ended=True) == 0.1

@@ -1678,3 +1678,42 @@ def test_a_job_written_before_the_pool_kept_its_cost_says_it_cannot_know(tmp_pat
     assert jobs.fail("video_a", "router-a", "engine_failed", "no", settings)
     assert video_jobs.costs_of(jobs.get_for("owner", "video_a", now=102.0)) == (None, None), \
         "a charge added to an unknown total is still unknown"
+
+
+def test_a_queued_jobs_bound_is_the_worst_case_at_the_dearest_of_its_priced_builds(monkeypatch, gemini):
+    fake, url = gemini
+    dear = {**PRICE, "video_per_second": {k: v * 3 for k, v in RATES.items()}}
+    catalog = {**CATALOG, "gem-clip": {"variants": [
+        {"tag": "models/gemini-clip", "engine": "gemini-api", "serves": ["video"], "price": PRICE},
+        {"tag": "models/gemini-clip-dear", "engine": "gemini-api", "serves": ["video"], "price": dear}]}}
+    monkeypatch.setitem(globals(), "CATALOG", catalog)
+    fake.video_behaviour = ["never"]
+    with clip_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        job = start(pool).json()
+        cheap = hosted_video.worst_case(Price.model_validate(PRICE), 4, "1280x720", "a red kite over the sea", 0)
+        dearest = hosted_video.worst_case(Price.model_validate(dear), 4, "1280x720", "a red kite over the sea", 0)
+        assert dearest.total > cheap.total
+        assert job["cost_max_usd"] == pytest.approx(dearest.total, abs=1e-6)
+
+
+def test_a_job_kept_by_a_pool_before_the_cost_columns_says_it_cannot_know(tmp_path):
+    """A database written before the cost columns: opened again, they are added, NULL — and said null."""
+    from gpm_server.db import Database
+    path = tmp_path / "pool.db"
+    jobs = video_jobs.VideoJobs(Database(path))
+    settings = types.SimpleNamespace(keep_s=86400.0, max_attempts=3, max_jobs_per_key=4, max_clips_per_key=20,
+                                     store_max_mb=100.0)
+    request = video_jobs.VideoRequest(model="gem-clip", seconds=4, size="1280x720", inputs={"prompt": "kite"})
+    jobs.create("video_a", "owner", None, request, b"k" * 32, settings, now=100.0, cost_max_usd=0.6)
+    jobs.db._conn.close()
+    old = sqlite3.connect(path)
+    old.execute("ALTER TABLE video_jobs DROP COLUMN cost_usd")
+    old.execute("ALTER TABLE video_jobs DROP COLUMN cost_max_usd")
+    old.commit()
+    old.close()
+    reopened = video_jobs.VideoJobs(Database(path))
+    columns = {r[1] for r in reopened.db.query("PRAGMA table_info(video_jobs)")}
+    assert {"cost_usd", "cost_max_usd"} <= columns, "added again as the pool opens it"
+    shown = video_jobs.video_object(reopened.get_for("owner", "video_a", now=101.0))
+    assert (shown["cost_usd"], shown["cost_max_usd"]) == (None, None)

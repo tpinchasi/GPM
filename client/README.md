@@ -731,6 +731,10 @@ for chunk in stream:
 print(stream_cost(stream))   # dollars; None for the pool's own machines, or a stream cut short
 ```
 
+`stream_cost()` is `None` for a stream from the pool's own machines, one cut short, and any answer
+given from a cache — the pool's answer cache or this SDK's own files (`cache_dir`) — which costs
+nothing and keeps no stream anyway.
+
 **If you stop reading, the pool stops working.** Closing the response cancels the upstream
 request and frees the worker immediately — which on a rented host means it stops costing the
 operator money. This is worth knowing if you are tempted to leave streams open.

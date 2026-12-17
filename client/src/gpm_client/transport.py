@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import math
+import re
 import ssl
 import time
 from typing import Any, Optional
@@ -190,48 +191,66 @@ STREAM_COST = "gpm_cost_usd"
 _COST_TAIL_BYTES = 64 * 1024
 
 
-def _cost_in(tail: bytes) -> Optional[float]:
-    """The `gpm.cost_usd` of the last chunk of an event stream that says one, or None."""
-    for line in reversed(tail.replace(b"\r", b"\n").split(b"\n")):
-        if not line.startswith(b"data:") or b'"gpm"' not in line:
-            continue
-        try:
-            said = json.loads(line[len(b"data:"):].strip())
-        except ValueError:
-            continue
-        cost = said.get("gpm", {}).get("cost_usd") if isinstance(said, dict) and isinstance(said.get("gpm"), dict) \
-            else None
-        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
-            return float(cost)
+def _cost_in(tail: bytes, ended: bool) -> Optional[float]:
+    """The `gpm.cost_usd` the pool put on a stream's last chunk (DSTREAM-COST), or None. Only that
+    chunk is read: the last data line before `[DONE]`, or — the stream ended without one — the last
+    data line of all; a `gpm` key on any earlier chunk is not the pool's word."""
+    lines = [line[len(b"data:"):].strip() for line in tail.replace(b"\r", b"\n").split(b"\n")
+             if line.startswith(b"data:")]
+    if b"[DONE]" in lines:
+        before = lines[:len(lines) - 1 - lines[::-1].index(b"[DONE]")]
+    elif ended:
+        before = lines
+    else:
+        return None  # its last chunk may be still to come
+    if not before or b'"gpm"' not in before[-1]:
+        return None
+    try:
+        said = json.loads(before[-1])
+    except ValueError:
+        return None
+    gpm = said.get("gpm") if isinstance(said, dict) else None
+    cost = gpm.get("cost_usd") if isinstance(gpm, dict) else None
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
+        return float(cost)
     return None
 
 
 class _CostTail:
-    """The end of an event stream as it passes, read for its cost as the chunk that says it passes:
-    a client may stop reading at `[DONE]` and close the stream (OpenAI's SDK does), so it is never
-    left to the stream's own end."""
+    """The end of an event stream as it passes, read for its cost once `[DONE]` has passed — a
+    client may stop reading there and close the stream (OpenAI's SDK does) — or the stream ended."""
 
     def __init__(self, response: Optional[httpx.Response]):
         kind = response.headers.get("content-type", "").split(";")[0].strip().lower() if response is not None else ""
         self._response = response if kind == "text/event-stream" else None
         self._tail = bytearray()
-        self._said = False
+        self._saw_done = False
+        self._done = False
 
     def saw(self, chunk: bytes) -> None:
-        if self._response is None:
+        if self._response is None or self._done:
             return
         self._tail.extend(chunk)
         del self._tail[:-_COST_TAIL_BYTES]
-        # The key may be split across two reads, and its line not yet whole: looked for once seen.
-        self._said = self._said or b'"gpm"' in self._tail[-(len(chunk) + 8):]
-        if self._said and (b"\n" in chunk or b"\r" in chunk):
-            self.ended()
+        # `[DONE]` may be split across two reads, and its line not yet whole: read once it is.
+        self._saw_done = self._saw_done or b"[DONE]" in self._tail[-(len(chunk) + 8):]
+        if self._saw_done and self._read(ended=False):
+            self._done = True
 
     def ended(self) -> None:
-        if self._response is not None and self._said:
-            cost = _cost_in(bytes(self._tail))
-            if cost is not None:
-                self._response.extensions[STREAM_COST] = cost
+        if self._response is not None and not self._done:
+            self._read(ended=True)
+            self._done = True
+
+    def _read(self, ended: bool) -> bool:
+        """Whether the last chunk was found — with a cost or without one."""
+        tail = bytes(self._tail)
+        if not ended and not re.search(rb"data:\s*\[DONE\][ \t]*(?:\r\n|\n|\r)", tail):
+            return False  # `[DONE]`'s line not yet whole
+        cost = _cost_in(tail, ended)
+        if cost is not None:
+            self._response.extensions[STREAM_COST] = cost  # type: ignore[union-attr]
+        return True
 
 
 def stream_cost(answer: Any) -> Optional[float]:
