@@ -876,6 +876,12 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     # the log.
     conn.execute("CREATE INDEX IF NOT EXISTS request_log_whole ON request_log (model_served, host_id, ts) "
                  "WHERE whole = 1 AND outcome = 'ok'")
+    # A hosted budget's spending and its refusals this day and month, by workload, read every pass
+    # (DBUDGET-THRESHOLD): only the rows that cost something, and only the refusals, are indexed.
+    conn.execute("CREATE INDEX IF NOT EXISTS request_log_costed ON request_log (workload, ts, cost_usd) "
+                 "WHERE cost_usd > 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS request_log_budget_spent ON request_log (workload, ts) "
+                 "WHERE reason = 'hosted_budget_spent'")
 
 
 class Database:

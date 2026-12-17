@@ -74,7 +74,9 @@ pool:
 
 When a day's or a month's spending first reaches `alert_at` of its limit, the pool records one
 `hosted_budget_alert` event, and when it reaches the limit one `hosted_budget_reached` — each once
-a day or month, with the figures. They appear in the console's events and in
+a day or month, with the figures. Since a request is refused before it could take spending past a
+limit, the limit also counts as reached once a request has been refused for the budget while
+spending is past 80% of it (the event then says how many were refused). They appear in the console's events and in
 `GET /pool/events?kind=hosted_budget_alert` (or `gpm events`). A workload's own hosted budget
 takes `alert_at` too. The pool sends them nowhere: read them from the control API.
 
