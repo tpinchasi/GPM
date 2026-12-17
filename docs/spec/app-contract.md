@@ -411,9 +411,10 @@ model that makes sound; this is. A machine's engine leaves the sound out where i
 a switch for it (Kandinsky 6's, so no sound is drawn at all — which also changes the frames a seed
 draws), and otherwise makes it and leaves it out. Such a job goes only to a build whose engine says it
 takes `sound: false` (`no_sound` in what its agent reports — every text-to-video build of an agent
-from the release that adds it, but a speech-driven one): where no ready machine's build says so, and
-no machine the pool could rent would — a machine the pool rents runs the pool's own agent, so one
-rented for it does — it is **`400 input_not_accepted`**, nothing written. `sound: false` is **`400
+from the release that adds it, but a speech-driven one): where no ready machine's build says so it is
+**`400 input_not_accepted`**, nothing written, and, as for a speech track, **no machine is rented
+for one**. A job accepted for a model whose clips a hosted API makes by the time it runs is
+`failed` with `engine_refused`, never made with sound. `sound: false` is **`400
 invalid_field`** with `input_audio` (the track is the clip's sound) and with `source_video` (the
 job gives a clip sound); a model whose clips a hosted API makes is refused it **`400
 unsupported_feature`**, as any field it does not take — or, with `X-GPM-Unsupported: drop`, it is

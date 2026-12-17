@@ -157,10 +157,10 @@ RENTS_CLIPS = {"provider": "fake", "engine": "pytorch", "workers": 1, "models": 
                "bidding": {"premium": 0.02}, "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00}}
 
 
-def test_a_machine_the_pool_could_rent_counts_for_sound_false(monkeypatch):
-    """Unlike a speech track (D337), what takes `sound: false` is the engine's version, and a
-    machine the pool rents runs the pool's own agent: a job no ready machine takes is queued for one,
-    not refused. Nothing opens a lease here."""
+def test_a_machine_the_pool_could_rent_never_counts_for_sound_false(monkeypatch):
+    """As for a speech track (D337): a rented host may keep an older agent, and the catalog
+    cannot say a build is speech-driven — so a job no ready machine takes is refused at once, never
+    queued for a machine to be rented. Nothing opens a lease here."""
     from fakes.harness import EngineSpec, pool_harness
 
     monkeypatch.setenv("CLIP_AGENT_KEY", "test-agent-key")
@@ -175,11 +175,13 @@ def test_a_machine_the_pool_could_rent_counts_for_sound_false(monkeypatch):
     ) as pool:
         assert any(holder.host_id is None for holder in pool.state._holders_of("clips"))
         ready(pool, agent=ClipAgent(inputs=[]))
-        accepted = start(pool, sound=False)
-        assert accepted.status_code == 202, accepted.text
+        refused = start(pool, sound=False)
+        assert (refused.status_code, refused.json()["reason"]) == (400, "input_not_accepted"), refused.text
+        assert jobs_written(pool) == 0
+        assert start(pool).status_code == 202, "a job asking nothing may still wait for a rented machine"
 
 
-def test_a_queued_job_asking_no_sound_asks_the_shared_lease_for_a_machine(tmp_path):
+def test_a_queued_job_asking_no_sound_asks_the_shared_lease_for_no_machine(tmp_path):
     from gpm_server.supervisor.service import Supervisor
 
     config = PoolConfig.model_validate({
@@ -189,13 +191,15 @@ def test_a_queued_job_asking_no_sound_asks_the_shared_lease_for_a_machine(tmp_pa
     })
     database = Database(tmp_path / "jobs.sqlite3")
     now = time.time()
-    database.execute(
-        "INSERT INTO video_jobs (id, owner, model, status, seconds, size, request, public_key, created_at, "
-        "queued_at) VALUES (?, ?, 'clips', 'queued', 1, '64x64', ?, ?, ?, ?)",
-        ("video_" + "1" * 32, "owner", json.dumps({"prompt": "a kite", "sound": False}), b"\0" * 32, now, now))
+    for n, inputs in enumerate(({"prompt": "a kite", "sound": False}, {"prompt": "a \"sound\": false kite"})):
+        database.execute(
+            "INSERT INTO video_jobs (id, owner, model, status, seconds, size, request, public_key, created_at, "
+            "queued_at) VALUES (?, ?, 'clips', 'queued', 1, '64x64', ?, ?, ?, ?)",
+            (f"video_{n:032d}", "owner", json.dumps(inputs), b"\0" * 32, now, now))
     try:
         supervisor = SimpleNamespace(config=config, db=database, MACHINE_ASKED_WINDOW_S=Supervisor.MACHINE_ASKED_WINDOW_S)
-        assert Supervisor._asked_unserved(supervisor, frozenset({"clips"})) == {"clips": (0, 1)}
+        assert Supervisor._asked_unserved(supervisor, frozenset({"clips"})) == {"clips": (0, 1)}, \
+            "the silent job asks for none; the one whose prompt only says the words does"
     finally:
         database.close()
 
@@ -218,6 +222,25 @@ def test_a_hosted_clip_refuses_sound_false_and_drops_it_where_the_app_says(monke
         assert "sound" not in json.dumps(starts(fake_api)[-1]["body"]), "the API is asked nothing of it"
         plain = hosted_start(pool, sound=True)
         assert plain.status_code == 202 and "x-gpm-dropped" not in plain.headers, "true asks nothing"
+
+
+def test_a_job_whose_model_turned_hosted_while_it_waited_fails_rather_than_be_made_with_sound(monkeypatch, gemini):  # noqa: F811,E501
+    """Accepted for a model its machines made, run once a hosted API makes it (the catalog
+    changed): the API leaves no sound out, so the job fails, said, and the API is never asked."""
+    from gpm_server import sealing
+
+    fake_api, url = gemini
+    with hosted_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        job_id = video_jobs.new_id()
+        asked = video_jobs.VideoRequest(model="gem-clip", seconds=4, size="1280x720",
+                                        inputs={"prompt": "a kite", "sound": False})
+        video_jobs.VideoJobs(pool.database).create(job_id, video_jobs.owner_of(APP_KEY), None, asked,
+                                                   sealing.public_key(APP_KEY, job_id), pool.state.config.pool.videos)
+        said = hosted_wait_for(pool, job_id)
+        assert said["status"] == "failed" and said["error"]["code"] == "engine_refused", said
+        assert "cannot leave out" in said["error"]["message"]
+        assert fake_api.video_seen == []
 
 
 # --- the SDK ---

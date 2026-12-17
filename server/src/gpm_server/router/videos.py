@@ -634,6 +634,15 @@ class VideoRunner:
         sent = row.pop("request", None) or "{}"
         inputs = await asyncio.to_thread(json.loads, sent)
         state = self.state
+        if self._hosted(row) and inputs.get("sound") is False and not row.get("provider_job"):
+            # Accepted for a model its machines made, which a hosted API makes now (DVIDEO-SOUND):
+            # the API is asked nothing about sound and its clip has the sound it makes, so the job
+            # fails, said — never made with the sound the app asked to be without.
+            log.info("video %s: its model's clips are made by a hosted API now, which leaves no sound out", job_id)
+            await asyncio.to_thread(self.jobs.fail, job_id, self.router, "engine_refused",
+                                    f"{row['model']!r}'s clips are made by a hosted API now, which cannot leave out "
+                                    "their sound (`sound: false`); start the job again without it", self.settings)
+            return
         if self._hosted(row):
             # A hosted API makes its clip (D340): started there — or, started already, read
             # there by its operation's name — holding no worker while it is made.

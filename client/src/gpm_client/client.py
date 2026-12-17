@@ -1383,7 +1383,8 @@ class PoolClient:
         **No sound** (DVIDEO-SOUND): `sound=False` asks for a clip with no sound track, from a
         model that makes its clips' sound (Kandinsky 6's builds) or any other; left out (None), a clip
         has the sound its model makes, and `True` asks the same. Refused: no ready machine whose
-        engine takes it (`400 input_not_accepted` — an agent older than this feature), a hosted
+        engine takes it (`400 input_not_accepted` — an agent older than this feature, or no machine
+        up: none is rented for it), a hosted
         API's clip (`400 unsupported_feature`, unless the client drops what is not supported), and
         with `source_video` (`invalid_field`).
 

@@ -889,13 +889,12 @@ is never judged to take a track.
 **A clip asked for without sound** (`no_sound`, a job's `sound: false`, DVIDEO-SOUND) is the
 other input only an engine may say a build takes: the `pytorch` engine's server says it of every
 text-to-video build but a speech-driven one, from the release that adds it (host-agent §2.1). A job
-asking it goes only to a build whose ready host's engine says it; where none does, and no machine the
-pool could rent would, it is refused `400 input_not_accepted` when it is asked for, nothing written,
-and an older agent — which would refuse an input it does not know — is never sent it. **Unlike a
-track, a machine is rented for one**: it is the engine's version that takes it, not the build's
-files, and a machine the pool rents runs the agent the pool itself runs (D72) — so a machine the
-pool could rent counts as one that would take it, and a queued job carrying it asks the shared lease
-for a machine (D315) as any other does.
+asking it goes only to a build whose ready host's engine says it; where none does, it is refused
+`400 input_not_accepted` when it is asked for, nothing written, and an older agent — which would
+refuse an input it does not know — is never sent it. **As for a track, no machine is rented for
+one**: a machine the pool could rent never counts as one that would take it (a rented host kept or
+started again keeps the agent it was set up with, and the catalog cannot say a build is
+speech-driven), and a queued job carrying it asks the shared lease for none (D315).
 
 **A finished clip a video job gives sound** (`source_video`, D354) is the one input only a
 build's **catalog entry** says it takes, whatever its engine says: a container build of `task:

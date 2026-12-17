@@ -391,8 +391,9 @@ with PoolClient() as pool:
 - **A clip without sound:** some models make a clip's sound with its frames (Kandinsky 6's, for
   one). `sound=False` asks for a clip with no sound track; left out, a clip has whatever sound its
   model makes (`sound=True` asks the same, and never adds sound to a model that makes none). Asking
-  in the prompt for silence is not reliable; this is. A pool whose machines run an agent too old to
-  leave the sound out refuses it `400 input_not_accepted`, and a hosted model's clip `400
+  in the prompt for silence is not reliable; this is. It needs a machine of the pool's that is up
+  and whose agent leaves the sound out: otherwise — no such machine ready (none is rented for it), or
+  an agent too old — it is refused `400 input_not_accepted`; a hosted model's clip is refused `400
   unsupported_feature`.
 - **A start is never sent twice:** a pool that cannot be reached, or answers `503`, is waited for as
   on every call, but a connection that fails after the request may have reached the pool is

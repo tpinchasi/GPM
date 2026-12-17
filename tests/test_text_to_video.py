@@ -1577,6 +1577,25 @@ def test_kandinsky6_in_turns_hands_its_image_half_the_prompts_own_tokens_its_poo
     assert drawn["negative_prompt_embeds"].shape == (1, 3, 4) and drawn["negative_pooled_prompt_embeds"] == "pooled:fog"
 
 
+def test_kandinsky6_in_turns_hands_its_image_half_sample_audio_false_for_a_clip_without_sound(tmp_path):
+    """DVIDEO-SOUND: a Kandinsky 6 build served in turns passes its own switch to the drawing half."""
+    (tmp_path / "model_index.json").write_text(json.dumps(K6_INDEX))
+    text = Kandinsky6Text()
+
+    def load(entry, runtime, leave_out=()):
+        return text if "transformer" in leave_out else Kandinsky6Drawing()
+
+    entry = {**kandinsky_entry("k6"), "path": str(tmp_path), "turns": ["text_encoder", "text_encoder_2"]}
+    made = pytorch_server.ClipInTurns(entry, Runtime(), load=load)
+    out = pytorch_server.text_to_video(made, ask(guidance=1.0, sound=False), Runtime(), lambda *_: None,
+                                       **pytorch_server.clip_options(entry))
+    assert made.image.calls[-1]["sample_audio"] is False and "audio_rate" not in out
+    assert read_sound(base64.b64decode(out["video"])) is None
+    pytorch_server.text_to_video(made, ask(guidance=1.0), Runtime(), lambda *_: None,
+                                 **pytorch_server.clip_options(entry))
+    assert "sample_audio" not in made.image.calls[-1], "asked nothing, told nothing: its own way"
+
+
 @pytest.mark.parametrize("mask", [[[True, False, True]], [[False, True]], [[True], [True]], [[False, False]],
                                   numpy.zeros((1, 0), dtype=bool)])
 def test_a_padding_mask_other_than_one_prompts_tokens_then_padding_is_the_builds_fault(mask):

@@ -58,6 +58,11 @@ REQUESTS_PER_LOOK = 4
 VOICES_SWEEP_S = 30.0
 
 
+#: A queued video job that does not ask for a clip without sound (DVIDEO-SOUND), by its row's
+#: inputs as the router wrote them, unparsed: the rows may hold megabytes of pictures or a clip.
+_NOT_SILENT = "(request IS NULL OR instr(request, '\"sound\": false') = 0)"
+
+
 def _job_inputs(request: Any) -> dict[str, Any]:
     """A queued job's inputs, as the router wrote them; nothing where they cannot be read."""
     try:
@@ -1367,8 +1372,11 @@ class Supervisor:
                 asked.setdefault(model, [0, 0])[0] += int(row["n"])
         # A job carrying a speech track — its row records an attestation (D337) — asks for no
         # machine: only an engine says a build follows one, which no machine to be rented has said.
+        # Nor does one asking a clip without sound (DVIDEO-SOUND), for the same reason: its
+        # inputs as the router wrote them (`json.dumps`) hold the key `"sound": false`, which no
+        # text inside them can, its quotes escaped there.
         queued = self.db.query("SELECT model, COUNT(*) AS n FROM video_jobs WHERE status = 'queued' "
-                               "AND consent IS NULL GROUP BY model")
+                               "AND consent IS NULL AND " + _NOT_SILENT + " GROUP BY model")
         for row in queued:
             for model in models(row["model"]):
                 # Only where every machine the lease could rent for it makes clips — as the router
@@ -1389,7 +1397,7 @@ class Supervisor:
                     n = sum(
                         1 for job in self.db.query(
                             "SELECT request FROM video_jobs WHERE status = 'queued' AND consent IS NULL "
-                            "AND model = ?", (row["model"],))
+                            "AND " + _NOT_SILENT + " AND model = ?", (row["model"],))
                         if self.config.every_rented_machine_does(
                             model, VIDEO, row["model"], video_jobs.carried(_job_inputs(job["request"]))))
                 if n:
