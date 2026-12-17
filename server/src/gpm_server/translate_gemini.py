@@ -226,18 +226,7 @@ def chat_request(body: bytes, *, lenient: bool = False, default_max_tokens: int)
         if len(stops) > MOST_STOPS:
             missing.add(f"stop (Gemini takes at most {MOST_STOPS})")
         config["stopSequences"] = stops[:MOST_STOPS]
-    response_format = request.get("response_format")
-    if isinstance(response_format, dict):
-        kind = response_format.get("type")
-        if kind == "json_object":
-            config["responseMimeType"] = "application/json"
-        elif kind == "json_schema":
-            schema = (response_format.get("json_schema") or {}).get("schema")
-            config["responseMimeType"] = "application/json"
-            if isinstance(schema, dict):
-                config["responseJsonSchema"] = schema
-        elif kind not in (None, "text"):
-            missing.add(f"response_format {kind!r}")
+    _response_format(request.get("response_format"), config, missing)
     effort = request.get("reasoning_effort")
     if effort is not None:
         level = _LEVELS.get(str(effort).lower())
@@ -288,6 +277,40 @@ def chat_request(body: bytes, *, lenient: bool = False, default_max_tokens: int)
     if request.get("parallel_tool_calls") is False:
         missing.add("parallel_tool_calls (Gemini cannot be held to one call)")
     return _dumps(out), missing.done()
+
+
+def _response_format(response_format: Any, config: dict[str, Any], missing: _Missing) -> None:
+    """OpenAI's `response_format` as Gemini's JSON output (D231, D379): `json_object` as
+    `responseMimeType` `application/json`; `json_schema` as that and its schema, as JSON Schema, in
+    `responseJsonSchema` — whatever `strict` says, which only ever asks for more. A `json_schema`
+    naming no schema (OpenAI's `schema` is optional) is JSON with no schema, as `json_object` is.
+    Plain text is the default and says nothing. A schema or `json_schema` that is not an object,
+    a format that is not an object, and any other type are refused by name."""
+    if response_format is None:
+        return
+    if not isinstance(response_format, dict):
+        missing.add("response_format (not an object)")
+        return
+    kind = response_format.get("type")
+    if kind == "text":
+        return
+    if kind == "json_object":
+        config["responseMimeType"] = "application/json"
+        return
+    if kind == "json_schema":
+        spec = response_format.get("json_schema", {})
+        if not isinstance(spec, dict):
+            missing.add("response_format json_schema (not an object)")
+            return
+        schema = spec.get("schema")
+        if schema is not None and not isinstance(schema, dict):
+            missing.add("response_format json_schema schema (not an object)")
+            return
+        config["responseMimeType"] = "application/json"
+        if schema is not None:
+            config["responseJsonSchema"] = schema
+        return
+    missing.add(f"response_format type {kind!r}")
 
 
 _FINISH = {"STOP": "stop", "MAX_TOKENS": "length", "CONTINUATION": "length"}

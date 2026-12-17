@@ -113,7 +113,7 @@ until the operator says its money is back (**Money is back** on the console, `gp
 funds-restored <id>`, `POST /pool/hosts/{id}/funds-restored`): the router publishes what the
 provider said with its counters, the supervisor publishes the operator's word in the host table,
 and the router routes to the host again on reading a word newer than the refusal. A refusal after
-that takes it out again; a refusal is charged nothing. A router restarted forgets the mark, and
+that takes it out again; a refusal is charged nothing. Where only hosts out of money could serve a request, its `503` says so, and is said `final` where nothing else — no machine of the pool, no hosted API with money — could ever serve it (D380; app-contract.md, its status codes). A router restarted forgets the mark, and
 tries the provider once more. **A balance at $0** (D188, providers.md §12) takes it out the same way:
 the supervisor writes it in the host table and clears it when the balance is above $0 again; the
 operator's word newer than it wins, and a router restarted reads it again. Anything else is the request's own, returned to the app as the

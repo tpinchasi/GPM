@@ -396,3 +396,138 @@ def test_the_console_asks_for_a_gemini_chat_models_audio_price():
 
     script = (pathlib.Path(__file__).parent.parent / "server/src/gpm_server/console/static/app.js").read_text()
     assert 'key: "audio_input", label: "$/1M audio in"' in script and 'format === "Gemini"' in script
+
+
+# --- JSON answers and sampling beside engines that cannot say them (D379) ---
+
+SCHEMA = {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}},
+          "required": ["city", "days"], "additionalProperties": False}
+
+
+def _generation(**extra):
+    out, dropped = translate_gemini.chat_request(json.dumps({
+        "model": "m", "messages": [{"role": "user", "content": "plan"}], **extra}).encode(), default_max_tokens=4096)
+    assert dropped == []
+    return json.loads(out)["generationConfig"]
+
+
+def test_a_json_schema_and_sampling_are_carried_as_geminis_generation_config():
+    config = _generation(response_format={"type": "json_schema",
+                                          "json_schema": {"name": "trip", "strict": True, "schema": SCHEMA}},
+                         temperature=0.7, top_p=0.9, max_tokens=300, seed=7, stop=["END"])
+    assert config["responseMimeType"] == "application/json"
+    assert config["responseJsonSchema"] == SCHEMA, "the schema as it was sent: JSON Schema, not converted"
+    assert "responseSchema" not in config
+    assert (config["temperature"], config["topP"], config["seed"]) == (0.7, 0.9, 7)
+    assert config["maxOutputTokens"] == 300 and config["stopSequences"] == ["END"]
+    assert config["responseModalities"] == ["TEXT"]
+
+
+def test_json_object_asks_for_json_with_no_schema_and_text_says_nothing():
+    config = _generation(response_format={"type": "json_object"})
+    assert config["responseMimeType"] == "application/json" and "responseJsonSchema" not in config
+    plain = _generation(response_format={"type": "text"})
+    assert "responseMimeType" not in plain and "responseJsonSchema" not in plain
+
+
+@pytest.mark.parametrize("response_format", [
+    {"type": "json_schema", "json_schema": {"name": "trip"}},
+    {"type": "json_schema", "json_schema": {"name": "trip", "schema": None}},
+    {"type": "json_schema"},
+])
+def test_a_json_schema_naming_no_schema_asks_for_json_with_no_schema(response_format):
+    config = _generation(response_format=response_format)
+    assert config["responseMimeType"] == "application/json" and "responseJsonSchema" not in config
+
+
+@pytest.mark.parametrize("response_format, word", [
+    ({"type": "json_schema", "json_schema": {"name": "trip", "schema": "{}"}},
+     "response_format json_schema schema (not an object)"),
+    ({"type": "json_schema", "json_schema": "trip"}, "response_format json_schema (not an object)"),
+    ({"type": "grammar", "grammar": "root ::= x"}, "response_format type 'grammar'"),
+    ({"schema": {}}, "response_format type None"),
+    ("json", "response_format (not an object)"),
+])
+def test_a_response_format_gemini_cannot_say_is_refused_by_name_never_sent_as_any_json(response_format, word):
+    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "x"}],
+                       "response_format": response_format}).encode()
+    with pytest.raises(translate_gemini.Unsupported) as refused:
+        translate_gemini.chat_request(body, default_max_tokens=10)
+    assert refused.value.fields == [word]
+    out, dropped = translate_gemini.chat_request(body, lenient=True, default_max_tokens=10)
+    assert dropped == [word] and "responseMimeType" not in json.loads(out)["generationConfig"]
+
+
+class _PytorchFirst(frozenset):
+    """The translating engines, asked in the order that once refused a request Gemini could take:
+    the engine that cannot say it first."""
+
+    def __iter__(self):
+        return iter(sorted(frozenset.__iter__(self), key=lambda name: name != "pytorch"))
+
+    def __sub__(self, other):
+        return _PytorchFirst(frozenset(self) - other)
+
+
+def beside_other_engines(monkeypatch, url):
+    """A Gemini host beside a machine whose build answers through `predict` (it cannot say a
+    sampling setting or JSON) and a Claude API (it cannot say `json_object`), neither serving gem-chat."""
+    from gpm_server.router import app as router_app
+
+    ordered = router_app._translating
+    monkeypatch.setattr(router_app, "_translating", lambda state, path: _PytorchFirst(ordered(state, path)))
+    monkeypatch.setenv("TEST_GEMINI_KEY", KEY)
+    catalog = {**CATALOG, "claude": {"variants": [{"tag": "provider-claude", "engine": "anthropic-api",
+                                                    "price": {"input": 3.0, "output": 15.0, "cache_write": 3.75,
+                                                              "cached_input": 0.3}}]},
+               "clips": {"variants": [{"tag": "clipper", "engine": "pytorch", "task": "text-to-video", "dtype": "bfloat16",
+                                       "weights": {"hub": "owner/clip-model", "revision": "a" * 40}}]}}
+    return pool_harness(
+        [EngineSpec(id="box", resident={"llama:7b"}), EngineSpec(id="trained", resident={"clipper"}, engine="pytorch")],
+        model_set=list(catalog), catalog=catalog,
+        host_overrides={"trained": {"models": ["clips"], "agent": {"url": "http://127.0.0.1:9", "bearer_env": "TEST_GEMINI_KEY"}},
+                        "box": {"models": ["llama"]}},
+        extra_hosts=[{"id": "gemini", "kind": "hosted", "engine": "gemini-api", "workers": 4, "capabilities": [],
+                      "transport": {"type": "http", "base_url": f"{url}/v1beta", "bearer_env": "TEST_GEMINI_KEY"}},
+                     {"id": "claude-api", "kind": "hosted", "engine": "anthropic-api", "workers": 1, "capabilities": [],
+                      "transport": {"type": "http", "base_url": "http://127.0.0.1:9/v1", "bearer_env": "TEST_GEMINI_KEY"}}],
+        pool_settings={"models_per_host": "declared", "bursts": {"hosted": {"after_s": 0.3, "budget": {"per_day": 5.0}}}},
+    )
+
+
+def test_a_json_schema_with_sampling_reaches_gemini_though_other_engines_here_cannot_say_it(monkeypatch, gemini):
+    fake, url = gemini
+    with beside_other_engines(monkeypatch, url) as pool:
+        pool.reprobe()
+        schema = {"type": "json_schema", "json_schema": {"name": "trip", "schema": SCHEMA}}
+        answered = chat(pool, response_format=schema, temperature=0.7, max_tokens=300)
+        assert answered.status_code == 200, answered.text
+        config = fake.seen[-1]["body"]["generationConfig"]
+        assert config["responseJsonSchema"] == SCHEMA and config["responseMimeType"] == "application/json"
+        assert config["temperature"] == 0.7 and config["maxOutputTokens"] == 300
+        assert "x-gpm-dropped" not in answered.headers
+        loose = chat(pool, response_format={"type": "json_object"}, temperature=0.7)
+        assert loose.status_code == 200, loose.text
+        assert fake.seen[-1]["body"]["generationConfig"]["responseMimeType"] == "application/json"
+        with httpx.stream("POST", f"{pool.url}/v1/chat/completions", timeout=30,
+                          headers={"Authorization": f"Bearer {APP_KEY}"},
+                          json={"model": "gem-chat", "stream": True, "response_format": schema, "temperature": 0.7,
+                                "messages": [{"role": "user", "content": "hi"}]}) as streamed:
+            assert streamed.status_code == 200
+            lines = [line for line in streamed.iter_lines() if line.startswith("data:")]
+        assert lines[-1] == "data: [DONE]"
+        assert fake.seen[-1]["rest"] == "gemini-chat:streamGenerateContent"
+        assert fake.seen[-1]["body"]["generationConfig"]["responseJsonSchema"] == SCHEMA
+
+
+def test_a_refusal_names_what_the_engines_serving_the_model_cannot_say(monkeypatch, gemini):
+    fake, url = gemini
+    with beside_other_engines(monkeypatch, url) as pool:
+        pool.reprobe()
+        # Claude's API could carry both, the machine's build neither; Gemini all but the one.
+        refused = chat(pool, temperature=0.7, parallel_tool_calls=False)
+        assert refused.status_code == 400 and refused.json()["reason"] == "unsupported_feature"
+        detail = refused.json()["detail"]
+        assert "parallel_tool_calls" in detail and "temperature" not in detail, \
+            "Gemini's word, not that of an engine that does not serve the model"
+        assert fake.seen == []
