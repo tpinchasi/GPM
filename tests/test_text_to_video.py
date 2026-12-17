@@ -1308,7 +1308,7 @@ class FakeSoundWithoutSwitch(FakeKandinsky6):
 
 
 def test_a_clip_asked_for_without_sound_has_no_sound_stream_and_kandinsky6_draws_none():
-    """DVIDEO-SOUND: `sound: false` reaches the pipeline as its own switch (`sample_audio=False`,
+    """D376: `sound: false` reaches the pipeline as its own switch (`sample_audio=False`,
     diffusers 0.43.0's Kandinsky 6), so no sound is drawn, and the clip is muxed with frames alone."""
     made, machine = server()
     made.apply_plan(plan(sound=kandinsky_entry()))
@@ -1578,7 +1578,7 @@ def test_kandinsky6_in_turns_hands_its_image_half_the_prompts_own_tokens_its_poo
 
 
 def test_kandinsky6_in_turns_hands_its_image_half_sample_audio_false_for_a_clip_without_sound(tmp_path):
-    """DVIDEO-SOUND: a Kandinsky 6 build served in turns passes its own switch to the drawing half."""
+    """D376: a Kandinsky 6 build served in turns passes its own switch to the drawing half."""
     (tmp_path / "model_index.json").write_text(json.dumps(K6_INDEX))
     text = Kandinsky6Text()
 
@@ -1878,7 +1878,7 @@ def test_a_job_on_a_build_that_makes_sound_hands_the_app_a_clip_that_carries_it(
 
 
 def test_a_job_asking_no_sound_reaches_the_real_server_and_the_apps_clip_has_none(monkeypatch, real_sound_engine):
-    """DVIDEO-SOUND end to end: the agent says the build takes `sound: false` (`no_sound`, as the
+    """D376 end to end: the agent says the build takes `sound: false` (`no_sound`, as the
     server's own `/v1/models` says it), the job's `sound: false` reaches the pipeline as its switch,
     and the app's mp4 has frames alone."""
     made, machine, url = real_sound_engine

@@ -628,7 +628,7 @@ from a picture answers `400` to a request without one (it is warmed up with a pl
 `images`, the reference pictures a build that draws from them takes (below). The answer's
 `outputs`: `video` (base64), `format` (`mp4`), `frames` (what the pipeline made — Wan rounds a count to
 one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds` — and, only
-for a clip with sound, `audio_rate` and `audio_channels`. **`sound`** (DVIDEO-SOUND), a boolean: `false` hands back a clip with
+for a clip with sound, `audio_rate` and `audio_channels`. **`sound`** (D376), a boolean: `false` hands back a clip with
 no sound stream — a build whose pipeline makes sound and whose call takes `sample_audio` (diffusers
 0.43.0's Kandinsky 6) is told `sample_audio=False` and draws none, its sound latents, audio VAE and
 vocoder never run; one whose call has no such switch makes its sound and it is left out; any other

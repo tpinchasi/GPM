@@ -886,7 +886,7 @@ records an attestation — asks the shared lease for no machine (D315), since th
 catalog, which never says it. A build whose agent reports nothing of what it takes (an older agent)
 is never judged to take a track.
 
-**A clip asked for without sound** (`no_sound`, a job's `sound: false`, DVIDEO-SOUND) is the
+**A clip asked for without sound** (`no_sound`, a job's `sound: false`, D376) is the
 other input only an engine may say a build takes: the `pytorch` engine's server says it of every
 text-to-video build but a speech-driven one, from the release that adds it (host-agent §2.1). A job
 asking it goes only to a build whose ready host's engine says it; where none does, it is refused

@@ -796,7 +796,7 @@ def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds()
     inputs = task["predict"]["inputs"]
     assert set(inputs) == {"prompt", "negative_prompt", "image", "images", "width", "height", "frames", "fps",
                            "steps", "guidance", "seed", "audio", "sound"}
-    assert inputs["sound"] == {"type": "boolean"}, "a clip with no sound track, asked (DVIDEO-SOUND)"
+    assert inputs["sound"] == {"type": "boolean"}, "a clip with no sound track, asked (D376)"
     for name, rule in inputs.items():
         if rule["type"] in ("integer", "number"):
             assert rule.get("min") is not None and rule.get("max") is not None, name

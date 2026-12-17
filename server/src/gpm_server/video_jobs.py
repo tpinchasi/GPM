@@ -168,7 +168,7 @@ class VideoRequest:
     def carries(self) -> frozenset[str]:
         """What it carries besides text (D143): a picture to bring to life, reference pictures to draw
         from (D284), guidance (D326), a speech track (D337), a source clip (D354), an ask
-        for no sound (DVIDEO-SOUND), or nothing."""
+        for no sound (D376), or nothing."""
         return carried(self.inputs) | (frozenset({SOURCE_VIDEO}) if self.source_video is not None else frozenset())
 
 
@@ -186,7 +186,7 @@ def carried(inputs: dict[str, Any]) -> frozenset[str]:
     speech its clip follows (`audio`), sent only to a build whose engine says it takes one
     (D337); `source_video`, a finished clip given sound (`video`), sent only to a video-to-audio
     build (D354); `no_sound`, a clip asked for with no sound track (`sound: false`), sent only
-    to a build whose engine says it takes that (DVIDEO-SOUND)."""
+    to a build whose engine says it takes that (D376)."""
     found = set()
     if inputs.get("video") is not None:
         found.add(SOURCE_VIDEO)
@@ -254,7 +254,7 @@ def _text(value: Any, field: str, required: bool) -> Optional[str]:
 
 
 def _sound(value: Any, form: bool) -> Optional[bool]:
-    """`sound` (DVIDEO-SOUND): JSON's true or false, or a form's `true` or `false`; None where it is
+    """`sound` (D376): JSON's true or false, or a form's `true` or `false`; None where it is
     left out or null — the model's own way, with sound where it makes some."""
     if value is None:
         return None
@@ -538,7 +538,7 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     is the job of the key presented by that id, past its time or not (None: no such job of this
     key's), and the bounds are held on what it says (`_giving_sound`).
 
-    `sound: false` (DVIDEO-SOUND) asks for a clip with no sound track: put in the engine's inputs
+    `sound: false` (D376) asks for a clip with no sound track: put in the engine's inputs
     (`sound`), refused where it contradicts the job — with `source_video` or `input_audio` — and,
     for a hosted API's clip, refused as a field it does not take or dropped where drops are allowed.
     `sound: true` is the model's own way and asks nothing."""
@@ -553,7 +553,7 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     model = fields.get("model")
     if not isinstance(model, str) or not model:
         raise VideoRefused(400, "model_missing", "the request names no model")
-    # `sound` (DVIDEO-SOUND): only false asks anything — true is the model's own way, never sound
+    # `sound` (D376): only false asks anything — true is the model's own way, never sound
     # added to a model that makes none — so only false is kept, to be held, refused or dropped.
     if _sound(fields.pop("sound", None), form) is False:
         fields["sound"] = False
@@ -659,7 +659,7 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
         # The track as sent, its bytes untouched: the engine decodes it, bounded by its header again.
         inputs["audio"] = track
     if fields.get("sound") is False:
-        # A clip with no sound track (DVIDEO-SOUND): sent only to a build whose engine says it
+        # A clip with no sound track (D376): sent only to a build whose engine says it
         # takes it; a model whose clips have none hands back what it always does.
         inputs["sound"] = False
     return VideoRequest(model=model, seconds=seconds, size=f"{width}x{height}", inputs=inputs,

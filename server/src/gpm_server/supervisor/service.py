@@ -58,7 +58,7 @@ REQUESTS_PER_LOOK = 4
 VOICES_SWEEP_S = 30.0
 
 
-#: A queued video job that does not ask for a clip without sound (DVIDEO-SOUND), by its row's
+#: A queued video job that does not ask for a clip without sound (D376), by its row's
 #: inputs as the router wrote them, unparsed: the rows may hold megabytes of pictures or a clip.
 _NOT_SILENT = "(request IS NULL OR instr(request, '\"sound\": false') = 0)"
 
@@ -1372,7 +1372,7 @@ class Supervisor:
                 asked.setdefault(model, [0, 0])[0] += int(row["n"])
         # A job carrying a speech track — its row records an attestation (D337) — asks for no
         # machine: only an engine says a build follows one, which no machine to be rented has said.
-        # Nor does one asking a clip without sound (DVIDEO-SOUND), for the same reason: its
+        # Nor does one asking a clip without sound (D376), for the same reason: its
         # inputs as the router wrote them (`json.dumps`) hold the key `"sound": false`, which no
         # text inside them can, its quotes escaped there.
         queued = self.db.query("SELECT model, COUNT(*) AS n FROM video_jobs WHERE status = 'queued' "

@@ -609,7 +609,7 @@ class RouterState:
                 if SPEECH_TRACK in need.inputs:
                     continue  # no machine is rented for a speech track in this release (D337)
                 if NO_SOUND in need.inputs:
-                    continue  # nor for a clip asked for without sound (DVIDEO-SOUND)
+                    continue  # nor for a clip asked for without sound (D376)
                 return False
             if not reaches_shared:
                 continue

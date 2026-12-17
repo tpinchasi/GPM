@@ -834,7 +834,7 @@ def _video_body(model: str, prompt: Optional[str], *, seconds: Optional[int], si
     """A job's request as JSON (D256): what is not given is left out — the pool's own default, or
     the build's — and every picture goes inside it, never as a link. A finished clip to give sound
     is named by its job (`source_video`, D354), never sent: the pool holds it. `sound`
-    (DVIDEO-SOUND) is sent only where it is given, as JSON's true or false."""
+    (D376) is sent only where it is given, as JSON's true or false."""
     if prompt is None and source_video is None:
         raise TypeError("create_video needs a prompt, unless it names a finished clip to give sound (source_video)")
     if sound is not None and not isinstance(sound, bool):
@@ -1380,7 +1380,7 @@ class PoolClient:
         `source_video_gone`), one too long or large (`invalid_field`), or a model that gives no
         clip sound (`input_not_accepted`).
 
-        **No sound** (DVIDEO-SOUND): `sound=False` asks for a clip with no sound track, from a
+        **No sound** (D376): `sound=False` asks for a clip with no sound track, from a
         model that makes its clips' sound (Kandinsky 6's builds) or any other; left out (None), a clip
         has the sound its model makes, and `True` asks the same. Refused: no ready machine whose
         engine takes it (`400 input_not_accepted` — an agent older than this feature, or no machine
@@ -1809,7 +1809,7 @@ class AsyncPoolClient:
                            seed: Optional[int] = None, negative_prompt: Optional[str] = None,
                            steps: Optional[int] = None, guidance: Optional[float] = None,
                            source_video: Optional[VideoRef] = None, tag: Optional[str] = None,
-                                                                    sound: Optional[bool] = None) -> VideoJob:
+                           sound: Optional[bool] = None) -> VideoJob:
         """See `PoolClient.create_video`. Its pictures are read on a worker thread."""
         _job_options_honoured(self._options)
         headers = _tag_header(tag)

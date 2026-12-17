@@ -402,7 +402,7 @@ model makes it** (D297; an addition — the contract version is unchanged): a se
 file — AAC in an MP4, Opus in a WebM — cut to its frames' length, never longer; a clip from a model
 that makes none has no sound stream, as before. Nothing in the job says which — OpenAI's video object
 has no such field — so an app that cares reads the clip's own streams. **A clip asked for without
-sound** (DVIDEO-SOUND; an addition — the contract version is unchanged): **`sound`** — JSON's
+sound** (D376; an addition — the contract version is unchanged): **`sound`** — JSON's
 `true` or `false`, or a form field `true` or `false`, named once as every field is — set to `false`
 asks for a clip with **no sound stream**, whatever its model makes; left out (or `null`), a clip has
 the sound its model makes, and `true` asks the same — it never adds sound to a model that makes
@@ -750,7 +750,7 @@ its own first bytes (PNG, JPEG or WebP; any other refused before anything is sen
 given left out; `source_video` a job or its id, a finished clip to give sound (D354), with
 which `prompt` may be left out (without it, a missing `prompt` is a `TypeError` before anything is
 sent); `sound` sent only where it is `True` or `False` (`sound=False`: a clip with no sound
-track, DVIDEO-SOUND; anything else a `TypeError`) — and returns
+track, D376; anything else a `TypeError`) — and returns
 the job, `queued`, as a `VideoJob` (OpenAI's video object; `seconds` a number). `video_status()`,
 `list_videos()`, `video_content()` — a `VideoClip`, its bytes, type, build and machine, with
 `save(path)` — and `delete_video()` (the job removed whatever its state, a finished one's clip too)

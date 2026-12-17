@@ -2700,7 +2700,7 @@ class ClipInTurns(InTurns):
         pipeline built from it to start from one draws with that pipeline, made from the image half
         just loaded (D282); its prompts are encoded as they always are. Reference pictures go to the
         image half with the rest (D284), and so does the frame rate of a build that makes sound (D297),
-        and whether it makes it (`sample_audio`, DVIDEO-SOUND)."""
+        and whether it makes it (`sample_audio`, D376)."""
         guided = guidance_scale is None or guidance_scale > 1
         encoding = ENCODERS[self.entry["pipeline"]]
         asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
@@ -3399,7 +3399,7 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
     stopped. The frames are let go once encoded, before the clip is put in its answer. A build
     that makes sound — `sound` names its pipeline's attribute saying the rate (`CLIP_SOUND`) — is
     given the clip's frame rate, and its sound goes in the clip (D297); any other's `audio` is never
-    read. Sent `sound: false` (DVIDEO-SOUND), the clip has no sound stream: a pipeline whose call
+    read. Sent `sound: false` (D376), the clip has no sound stream: a pipeline whose call
     takes `sample_audio` is told false and makes none — its sound latents never drawn, its audio VAE
     and vocoder never run — and any other's sound is made and left out. A speech-driven build's
     clip is `speech_to_video`'s (D338); a speech track sent to any other is refused."""
@@ -6361,7 +6361,7 @@ class Server:
                                      + (["reference_images"] if build.entry.get("reference_pictures") else [])
                                      # And a speech track its clip follows (D338).
                                      # Or, any other, a clip asked for with no sound track
-                                     # (DVIDEO-SOUND): one that makes none hands back what it always
+                                     # (D376): one that makes none hands back what it always
                                      # does.
                                      + (["speech_track"] if build.entry.get("speech_driven") else ["no_sound"]))
                     if _unguided(build.entry):

@@ -1,4 +1,4 @@
-"""A clip asked for without sound (DVIDEO-SOUND): `sound: false` on `POST /v1/videos`, read once
+"""A clip asked for without sound (D376): `sound: false` on `POST /v1/videos`, read once
 as every field is, carried to the engine's inputs as `sound`, and sent only to a build whose engine
 says it takes it (`no_sound`) — an older agent, which says nothing of it and would refuse an input it
 does not know, is never sent one. Refused where it contradicts the job (`input_audio`,
