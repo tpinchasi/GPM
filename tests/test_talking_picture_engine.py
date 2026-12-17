@@ -284,7 +284,8 @@ def test_a_speech_driven_builds_limit_is_its_processors_own(tmp_path):
     ({"speech_driven": None}, "only modular pipelines this server makes clips with are speech-driven"),
     ({"speech_driven": "yes"}, "not a speech-driven pipeline"),
     ({"turns": ["text_encoder"]}, "not a speech-driven pipeline"),
-    ({"decode_in_tiles": False}, "decodes in tiles"),
+    ({"decode_in_tiles": "yes"}, "how its decoder decodes"),
+    ({"decode_in_tiles": 1}, "how its decoder decodes"),
 ])
 def test_a_plan_for_a_speech_driven_build_this_server_cannot_serve_is_that_builds_failure(tmp_path, change, said):
     entry = speech_entry(tmp_path)
@@ -297,11 +298,37 @@ def test_a_plan_for_a_speech_driven_build_this_server_cannot_serve_is_that_build
 def test_the_decoder_decodes_in_tiles_where_the_build_says_so_and_never_whole_in_its_place():
     told = []
     vae = types.SimpleNamespace(enable_tiling=lambda: told.append("tiles"))
-    pytorch_server.decode_in_tiles({"decode_in_tiles": True}, vae)
-    pytorch_server.decode_in_tiles({}, vae)
+    assert pytorch_server.decode_in_tiles({"task": "text-to-video", "decode_in_tiles": True}, vae) is True
     assert told == ["tiles"]
     with pytest.raises(ModelFault, match="cannot"):
-        pytorch_server.decode_in_tiles({"decode_in_tiles": True}, object())
+        pytorch_server.decode_in_tiles({"task": "text-to-video", "decode_in_tiles": True}, object())
+    with pytest.raises(ModelFault, match="cannot"):
+        pytorch_server.decode_in_tiles({"task": "text-to-video", "decode_in_tiles": True}, None)
+
+
+def test_a_clips_decoder_decodes_in_tiles_by_default_wherever_it_can_and_whole_where_it_cannot():
+    """D377: a clip's build that says nothing decodes in tiles where its decoder can, and
+    whole — never refused — where it cannot; `false` decodes whole; a picture's build is never tiled."""
+    told = []
+    vae = types.SimpleNamespace(enable_tiling=lambda: told.append("tiles"))
+    assert pytorch_server.decode_in_tiles({"task": "text-to-video"}, vae) is True and told == ["tiles"]
+    assert pytorch_server.decode_in_tiles({"task": "text-to-video"}, object()) is False, "no refusal"
+    assert pytorch_server.decode_in_tiles({"task": "text-to-video"}, None) is False
+    assert pytorch_server.decode_in_tiles({"task": "text-to-video", "decode_in_tiles": False}, vae) is False
+    assert pytorch_server.decode_in_tiles({"task": "text-to-image"}, vae) is False
+    assert told == ["tiles"], "decoded whole where it says false, and a picture's decoder left as it is"
+
+
+@pytest.mark.parametrize("said,can,tiles", [(None, True, True), (None, False, False), (True, True, True),
+                                            (False, True, False)])
+def test_a_speech_driven_build_is_loaded_with_its_decoder_as_its_entry_says(tmp_path, monkeypatch, said, can, tiles):
+    told = []
+    vae = types.SimpleNamespace(enable_tiling=lambda: told.append("tiles")) if can else object()
+    blocks = types.SimpleNamespace(inputs=[])
+    monkeypatch.setattr(pytorch_server, "_modular_loaded",
+                        lambda entry, runtime: (blocks, FakeSpeechPipeline(), {"vae": vae}))
+    loaded = pytorch_server.load_speech_clip(speech_entry(tmp_path, decode_in_tiles=said), Runtime())
+    assert loaded.decodes_in_tiles is tiles and told == (["tiles"] if tiles else [])
 
 
 def test_a_speech_driven_build_is_warmed_up_with_its_picture_and_a_second_of_silence(tmp_path):
@@ -312,12 +339,14 @@ def test_a_speech_driven_build_is_warmed_up_with_its_picture_and_a_second_of_sil
 
 
 class Loads:
-    def __init__(self):
+    def __init__(self, tiles=False):
         self.clips = []
+        self.tiles = tiles
 
     def __call__(self, entry, runtime):
         runtime.allocated_now += 5 * GB
         made = speech_clip()
+        made.decodes_in_tiles = self.tiles  # what its load found, as `load_speech_clip` says it
         self.clips.append(made)
         return made
 
@@ -347,18 +376,21 @@ class MetalRuntime:
         return ("generator", seed)
 
 
-@pytest.mark.parametrize("tiles", [True, False])
-def test_a_twelve_second_clip_is_counted_as_one_chunk_on_the_card_and_all_its_frames_beside_it(tmp_path, no_torch,
-                                                                                                    monkeypatch, tiles):
+@pytest.mark.parametrize("said,found,tiles", [
+    (True, True, True), (False, False, False),
+    # Unsaid (D377): as its load found — in tiles where its decoder can, whole where not.
+    (None, True, True), (None, False, False)])
+def test_a_twelve_second_clip_is_counted_as_one_chunk_on_the_card_and_all_its_frames_beside_it(
+        tmp_path, no_torch, monkeypatch, said, found, tiles):
     """D263's figures for such a build are keyed by one chunk's frames — the card's work — while the
     frames handed back, and the track decoded, are counted for the whole clip beside it. From review:
     its decoder's last pass decodes the whole clip, so only a decoder in tiles keeps the card's work to
     a chunk's; one decoding whole is counted at the clip's every frame."""
-    runtime, loads = MetalRuntime(), Loads()
+    runtime, loads = MetalRuntime(), Loads(found)
     made = Server(None, runtime=runtime, loader=loads, available=lambda: 40 * GB, total=lambda: 48 * GB,
                   sleep=lambda s: time.sleep(0.01), settle_s=0.0)
     made.reserve = 4 * GB
-    entry = speech_entry(tmp_path, decode_in_tiles=True if tiles else None)
+    entry = speech_entry(tmp_path, decode_in_tiles=said)
     made.apply_plan(json.dumps({"reserve_bytes": 4 * GB, "builds": {"talker": entry}}).encode())
     started = []
     original = Server._start_clip
@@ -375,9 +407,14 @@ def test_a_twelve_second_clip_is_counted_as_one_chunk_on_the_card_and_all_its_fr
     chunk = 125 if tiles else 300
     assert (pixels, frames, drawn) == (64 * 64, 300, chunk)
     assert beside == track(12.0).decoded_bytes > 12 * 48_000 * 2 * 4
-    assert (64 * 64, chunk) in made.builds["talker"].by_clip, "measured by what the card drew at once"
-    said = made.describe()["data"][0]
-    assert said["inputs"] == ["image", "speech_track"] and said["unguided"] is True
+    measured = made.builds["talker"]
+    assert (64 * 64, chunk) in measured.clips, "measured by what the card drew at once"
+    assert (measured.by_clip_tiled if tiles else measured.by_clip) is measured.clips, \
+        "a tiled clip's figure kept apart from a whole one's (D377)"
+    assert not (measured.by_clip if tiles else measured.by_clip_tiled)
+    row = made.describe()["data"][0]
+    assert row["inputs"] == ["image", "speech_track"] and row["unguided"] is True
+    assert row["decode_in_tiles"] is tiles, "whether it decodes in tiles, said beside what it takes"
     with pytest.raises(BadInput, match="send `audio`"):
         made.predict("talker", {"prompt": "p", "image": png(), "width": 64, "height": 64, "frames": 5}, lambda: False)
 
@@ -466,7 +503,9 @@ def test_the_agent_reads_tiles_as_data_and_every_folder_keeps_its_name():
     spec = pytorch_engine.checked_spec("talker", said)
     assert spec["hub"] == S2V and spec["decode_in_tiles"] is True and "watermark" not in spec
     plain = pytorch_engine.checked_spec("talker", {k: v for k, v in said.items() if k != "decode_in_tiles"})
-    assert plain["decode_in_tiles"] is False
+    assert plain["decode_in_tiles"] is None, "unset: the engine's default, tiles where the decoder can"
+    whole = pytorch_engine.checked_spec("talker", {**said, "decode_in_tiles": False})
+    assert whole["decode_in_tiles"] is False
     old = json.dumps({"task": "text-to-video", "variant": None, "include": None}, sort_keys=True)
     import hashlib
 
@@ -495,6 +534,15 @@ def test_the_pool_sends_decode_in_tiles_and_holds_it_to_a_clips_build():
     plain = {k: v for k, v in talker.items() if k != "decode_in_tiles"}
     assert "decode_in_tiles" not in pool_config(plain).trained_build_specs(["talker"])["talker"], \
         "an older agent is sent nothing new for a build that does not use it"
+    assert pool_config(plain).catalog["talk"].variants[0].decode_in_tiles is None, \
+        "unset: its agent's default, in tiles wherever the decoder can (D377)"
+    whole = pool_config({**talker, "decode_in_tiles": False})
+    assert whole.trained_build_specs(["talker"])["talker"]["decode_in_tiles"] is False, "the opt-out is sent"
+    with pytest.raises(ValueError, match="decode_in_tiles"):
+        pool_config({**talker, "decode_in_tiles": "sometimes"})
+    with pytest.raises(ValueError, match="makes no clip"):
+        pool_config({"tag": "drawer", "engine": "pytorch", "task": "text-to-image", "dtype": "float16",
+                     "decode_in_tiles": False, "weights": {"hub": "owner/drawing", "revision": COMMIT}})
     picture = {"tag": "drawer", "engine": "pytorch", "task": "text-to-image", "dtype": "float16",
                "decode_in_tiles": True, "weights": {"hub": "owner/drawing", "revision": COMMIT}}
     with pytest.raises(ValueError, match="makes no clip"):
@@ -504,7 +552,8 @@ def test_the_pool_sends_decode_in_tiles_and_holds_it_to_a_clips_build():
                                            {"hub": "owner/mark", "revision": COMMIT, "role": "watermark"}]})
 
 
-def test_every_speech_driven_build_is_planned_unguided_whole_and_speech_driven(tmp_path, monkeypatch):
+@pytest.mark.parametrize("said", [True, False, None])
+def test_every_speech_driven_build_is_planned_unguided_whole_and_speech_driven(tmp_path, monkeypatch, said):
     """From review: the guided S2V pipeline's blocks take no guidance either — its guider draws at
     its own — and its engine refuses a `guidance` over 1, so the pool must be told (D326), or a job
     asking for guidance is sent, refused, and its app's daily count spent for nothing. Both builds
@@ -514,6 +563,8 @@ def test_every_speech_driven_build_is_planned_unguided_whole_and_speech_driven(t
     from test_agent_pytorch import SPEC, TAG, engine_for
 
     clip_spec = {**SPEC, "task": "text-to-video", "dtype": "bfloat16", "decode_in_tiles": True}
+    if said is not True:
+        clip_spec = {k: v for k, v in {**clip_spec, "decode_in_tiles": said}.items() if v is not None}
     engine = engine_for(tmp_path, spec=clip_spec, reserve_memory_gb=2)
     engine._metal_budget = int(40.2 * GB)
     monkeypatch.setattr(pytorch_engine.modelhub, "is_complete", lambda directory: True)
@@ -529,4 +580,6 @@ def test_every_speech_driven_build_is_planned_unguided_whole_and_speech_driven(t
         monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory, found=found: found)
         build = engine._plan()["builds"][TAG]
         assert build["speech_driven"] is True and build["unguided"] is True, found.class_name
-        assert "turns" not in build and build["decode_in_tiles"] is True and "watermark" not in build
+        assert "turns" not in build and "watermark" not in build
+        # Its decoder as its entry says; unsaid, nothing is planned, and its server tiles where it can.
+        assert build.get("decode_in_tiles") is said

@@ -176,7 +176,7 @@ def test_a_builds_declarations_are_checked_and_kept_as_data():
                               "weights": [{"hub": REPO, "revision": COMMIT, "include": ["unet/*"], "role": "main"}]})
     assert said == {"task": "text-to-image", "dtype": "float16", "variant": "fp16", "quantized": None, "hub": REPO,
                     "revision": COMMIT, "include": ["unet/*"], "memory_bytes": 12 * GB, "memory_in_turns_bytes": None,
-                    "decode_in_tiles": False}
+                    "decode_in_tiles": None}
     said = checked_spec(TAG, {**SPEC, "task": "text-to-video", "dtype": "bfloat16", "memory_in_turns_bytes": 37_500_000_000})
     assert said["memory_in_turns_bytes"] == 37_500_000_000, "D290: what it needs in turns, as its entry states it"
     said = checked_spec(TAG, {**SPEC, "task": "text-to-video", "dtype": "bfloat16", "quantized": "int8"})
@@ -204,7 +204,9 @@ def test_a_builds_declarations_are_checked_and_kept_as_data():
     ({"task": "text-to-video", "dtype": "bfloat16",
       "weights": [{"hub": REPO, "revision": COMMIT, "role": "watermark"}]}, "not one text-to-video takes"),
     ({"decode_in_tiles": True}, "only a text-to-video build's"),
-    ({"task": "text-to-video", "dtype": "bfloat16", "decode_in_tiles": False}, "true, or unset"),
+    ({"decode_in_tiles": False}, "only a text-to-video build's"),
+    ({"task": "text-to-video", "dtype": "bfloat16", "decode_in_tiles": "yes"}, "true, false or unset"),
+    ({"task": "text-to-video", "dtype": "bfloat16", "decode_in_tiles": 1}, "true, false or unset"),
     ({"memory_bytes": True}, "whole number of bytes"),
     ({"memory_bytes": -1}, "whole number of bytes"),
     ({"memory_bytes": 2**60}, "whole number of bytes"),
@@ -2061,6 +2063,14 @@ async def test_a_clips_build_whose_model_takes_a_picture_is_planned_to_take_one_
     assert "unguided" not in (await described([{"id": TAG, "loaded": True, "unguided": True}]))[0], \
         "said only beside what it takes, of the same plan"
     assert "unguided" not in (await described([{"id": TAG, "loaded": True, "inputs": [], "unguided": "yes"}]))[0]
+    # And whether its decoder decodes in tiles, as its load found (D377), beside its inputs.
+    tiled = (await described([{"id": TAG, "loaded": True, "inputs": [], "decode_in_tiles": True}]))[0]
+    assert tiled["decode_in_tiles"] is True
+    assert (await described([{"id": TAG, "loaded": True, "inputs": [], "decode_in_tiles": False}]))[0][
+        "decode_in_tiles"] is False
+    assert "decode_in_tiles" not in (await described([{"id": TAG, "loaded": True, "decode_in_tiles": True}]))[0]
+    assert "decode_in_tiles" not in (await described([{"id": TAG, "loaded": True, "inputs": [],
+                                                       "decode_in_tiles": "yes"}]))[0]
 
 
 def test_a_clips_build_that_draws_from_reference_pictures_is_planned_in_turns_to_take_them(tmp_path, monkeypatch):

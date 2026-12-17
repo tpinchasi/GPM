@@ -2383,20 +2383,26 @@ def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str
     if hasattr(pipeline, "set_progress_bar_config"):
         pipeline.set_progress_bar_config(disable=True)
     if "vae" not in leave_out:
-        decode_in_tiles(entry, getattr(pipeline, "vae", None))
+        pipeline.decodes_in_tiles = decode_in_tiles(entry, getattr(pipeline, "vae", None))
     return pipeline
 
 
-def decode_in_tiles(entry: dict[str, Any], vae: Any) -> None:
-    """A clip's decoder set to decode in tiles where its build says so (D338): a lower peak
-    for its pass, at the cost of faint seams. A build that says so and whose decoder cannot is the
-    build's fault, never decoded whole instead."""
-    if not entry.get("decode_in_tiles"):
-        return
+def decode_in_tiles(entry: dict[str, Any], vae: Any) -> bool:
+    """A clip's decoder set to decode in tiles (D338, D377): a lower peak for its
+    pass, at the cost of faint seams. A clip's build that says nothing decodes in tiles wherever its
+    decoder can, and whole where it cannot; one that says `true` and whose decoder cannot is the
+    build's fault, never decoded whole instead; one that says `false` decodes whole. Whether it
+    decodes in tiles."""
+    said = entry.get("decode_in_tiles")
+    if said is False or (said is None and entry.get("task") != TEXT_TO_VIDEO):
+        return False
     tile = getattr(vae, "enable_tiling", None)
     if not callable(tile):
-        raise ModelFault("the build says its decoder decodes in tiles (decode_in_tiles), and its decoder cannot")
+        if said:
+            raise ModelFault("the build says its decoder decodes in tiles (decode_in_tiles), and its decoder cannot")
+        return False
     tile()
+    return True
 
 
 
@@ -2554,6 +2560,15 @@ def _unguided(entry: dict[str, Any]) -> bool:
     return entry.get("task") == TEXT_TO_VIDEO and entry.get("unguided") is True
 
 
+def decodes_in_tiles(build: Any) -> bool:
+    """Whether a clip's build decodes in tiles (D338, D377): as its entry says where it
+    says, else as its load found — false before it is loaded."""
+    said = build.entry.get("decode_in_tiles")
+    if isinstance(said, bool):
+        return said
+    return getattr(build.pipeline, "decodes_in_tiles", None) is True
+
+
 def picture_pipeline_of(pipeline: Any, name: str) -> Any:
     """The pipeline `name`, built from a loaded one's own components and settings (D282): the very
     same modules, nothing read from disk and no memory more — as diffusers' own documentation builds
@@ -2610,6 +2625,8 @@ class InTurns:
         self.reached = 0
         self.whole_turn = False
         self.image: Any = self.load(entry, runtime, leave_out=self.text)
+        #: Whether its image half's decoder decodes in tiles, as its load found (D377).
+        self.decodes_in_tiles = getattr(self.image, "decodes_in_tiles", None) is True
         #: The steps the pipeline draws in when a request names none: its own call's default.
         steps = inspect.signature(type(self.image).__call__).parameters.get("num_inference_steps")
         self.default_steps: Optional[int] = steps.default if steps is not None and isinstance(steps.default, int) else None
@@ -2973,6 +2990,8 @@ class SpeechClip:
         self.pipeline, self.inputs, self.components = pipeline, inputs, components
         self.most_seconds = most_seconds
         self.rate, self.chunk_frames = rate, chunk_frames
+        #: Whether its decoder decodes in tiles, as its load found (D377).
+        self.decodes_in_tiles = False
         steps = inputs.get("num_inference_steps")
         #: The steps it draws each chunk in when a request names none: its blocks' own default.
         self.default_steps: Optional[int] = steps if isinstance(steps, int) and not isinstance(steps, bool) else None
@@ -3015,9 +3034,11 @@ def load_speech_clip(entry: dict[str, Any], runtime: Any) -> SpeechClip:
     driven = SPEECH_DRIVEN[entry["pipeline"]]
     most_seconds = speech_limit(entry)
     blocks, pipeline, components = _modular_loaded(entry, runtime)
-    decode_in_tiles(entry, components.get("vae"))
+    tiles = decode_in_tiles(entry, components.get("vae"))
     inputs = {i.name: getattr(i, "default", None) for i in blocks.inputs if i.name}
-    return SpeechClip(pipeline, inputs, components, most_seconds, driven["rate"], driven["chunk_frames"])
+    clip = SpeechClip(pipeline, inputs, components, most_seconds, driven["rate"], driven["chunk_frames"])
+    clip.decodes_in_tiles = tiles
+    return clip
 
 
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
@@ -4734,6 +4755,11 @@ class Build:
         #: took on the GPU beyond what the build holds — one that answered, ran alone and with
         #: guidance (D263) — kept as `by_pixels` is.
         self.by_clip: dict[tuple[int, int], int] = {}
+        #: The same, of clips its decoder decoded in tiles (D377): kept apart from
+        #: `by_clip`, which holds only clips decoded whole — a whole decode takes more, so a tiled
+        #: figure must never admit one. Kept across a restart under a field of its own, which a server
+        #: before it never reads.
+        self.by_clip_tiled: dict[tuple[int, int], int] = {}
         #: What it held idle, and what its load and warm-up took at their peak, in its last measured
         #: load — kept across a restart, as `by_pixels` is: what a load for a known size needs (D234).
         self.known_held = 0
@@ -4790,6 +4816,11 @@ class Build:
         size larger than any seen, or a request that names none, is counted at the whole figure."""
         return _sized(self.by_pixels, self.working, pixels) if self.loaded else 0
 
+    @property
+    def clips(self) -> dict[tuple[int, int], int]:
+        """The clips measured the way it decodes now — in tiles or whole (D377)."""
+        return self.by_clip_tiled if decodes_in_tiles(self) else self.by_clip
+
     def clip_working(self, pixels: int, frames: int) -> Optional[int]:
         """What a clip of `frames` frames of `pixels` each may take on the GPU beyond what the build
         holds (D263), from the clips measured — None where no clip of at least its pixels and at
@@ -4798,7 +4829,8 @@ class Build:
             return 0
         # Never more than the build's working memory — or what a clip was measured to take, which
         # after a restart may be more than the figure the plan gives (its peak is not kept).
-        return _sized_clip(self.by_clip, max(self.working, max(self.by_clip.values(), default=0)), pixels, frames)
+        clips = self.clips
+        return _sized_clip(clips, max(self.working, max(clips.values(), default=0)), pixels, frames)
 
     def load_need(self, pixels: Optional[int]) -> int:
         """What loading it for a picture of `pixels` needs of the machine's available memory (D234):
@@ -4915,8 +4947,8 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         raise ModelFault(f"{tag}: not a speech-driven pipeline this server makes a picture speak with")
     if entry["task"] == TEXT_TO_VIDEO and entry.get("modular") and not driven:
         raise ModelFault(f"{tag}: the only modular pipelines this server makes clips with are speech-driven")
-    if "decode_in_tiles" in entry and (entry["decode_in_tiles"] is not True or entry["task"] != TEXT_TO_VIDEO):
-        raise ModelFault(f"{tag}: only a clip's build decodes in tiles, and it says so as true")
+    if "decode_in_tiles" in entry and (not isinstance(entry["decode_in_tiles"], bool) or entry["task"] != TEXT_TO_VIDEO):
+        raise ModelFault(f"{tag}: only a clip's build says how its decoder decodes, as true or false")
     if entry["task"] == TEXT_TO_VIDEO:
         missing = encoder_missing()
         if missing:
@@ -5025,6 +5057,18 @@ def _kept_by_clip(kept: Any) -> dict[tuple[int, int], int]:
                     and type(took) is int and took >= 0:
                 known[(int(pixels), int(frames))] = took
     return known
+
+
+def _kept_clips(record: dict[str, Any]) -> tuple[dict[tuple[int, int], int], dict[tuple[int, int], int]]:
+    """A build's clip figures as the sizes file keeps them, whole and in tiles (D377). A
+    record that has `by_clip_tiled`, even empty, was written by a server that keeps the two apart, so
+    its `by_clip` holds only clips decoded whole. One without it was written before: its `by_clip` may
+    hold clips a build saying `decode_in_tiles: true` decoded in tiles, so they are read as tiled
+    figures alone — an over-count where they were whole, never an under-count — and whole clips are
+    measured again."""
+    if "by_clip_tiled" in record:
+        return _kept_by_clip(record.get("by_clip")), _kept_by_clip(record.get("by_clip_tiled"))
+    return {}, _kept_by_clip(record.get("by_clip"))
 
 
 def _sized_clip(by_clip: dict[tuple[int, int], int], whole: int, pixels: int, frames: int) -> Optional[int]:
@@ -5292,7 +5336,7 @@ class Server:
                     made.by_total = self._known_totals(kept, tag, entry)
                     made.by_split = self._known_splits(kept, tag, entry)
                     record = self._kept_record(kept, tag, entry)
-                    made.by_clip = {} if record is None else _kept_by_clip(record.get("by_clip"))
+                    made.by_clip, made.by_clip_tiled = ({}, {}) if record is None else _kept_clips(record)
             self._drop_retired()
         for build in [b for b in list(self.builds.values())
                       if b.pinned and not b.loaded and b.fault is None and (b.error is None or asked_again)]:
@@ -5369,12 +5413,16 @@ class Server:
                                 "by_pixels": {str(s): v for s, v in sorted(b.by_pixels.items())},
                                 "by_total": {str(s): v for s, v in sorted(b.by_total.items())},
                                 "by_split": {f"{p}+{r}": v for (p, r), v in sorted(b.by_split.items())},
-                                **({"by_clip": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip.items())}}
-                                   if b.by_clip else {}),
+                                # Whole clips under `by_clip`, the only field a server before
+                                # D377 reads; tiled ones apart, which it ignores.
+                                **({"by_clip": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip.items())},
+                                    "by_clip_tiled": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip_tiled.items())}}
+                                   if b.by_clip or b.by_clip_tiled else {}),
                                 **({"packages": _packages(b.entry["task"])} if b.entry["task"] in TASK_PACKAGES
                                    else {})}
                           for tag, b in self.builds.items()
-                          if (b.by_pixels or b.by_total or b.by_clip or b.known_held) and b.fault is None}
+                          if (b.by_pixels or b.by_total or b.by_clip or b.by_clip_tiled or b.known_held)
+                          and b.fault is None}
             try:
                 partial = f"{self.sizes_path}.partial"
                 with open(partial, "w", encoding="utf-8") as handle:
@@ -6032,13 +6080,8 @@ class Server:
             drawn += PICTURE_OR_NONE.get(build.entry["pipeline"], 0)
         beside = 0
         if speech is not None:
-            # Drawn a chunk at a time, each remembering the last (D338). Its decoder's pass
-            # decodes the whole clip's frames at the end, so only a decoder in tiles — in time as in
-            # space — keeps the card's work to one chunk's, counted and measured by it; otherwise
-            # the clip's whole frames. The frames handed back and the track decoded are the server's
-            # own memory beside it either way.
-            if build.entry.get("decode_in_tiles"):
-                drawn = min(frames, speech["chunk_frames"])
+            # The frames handed back and the track decoded are the server's own memory beside
+            # the card's work, whatever its decoder (D338).
             beside = track.decoded_bytes
         while True:
             # A clip waits — its caller there, up to its deadline — for another build's clip running
@@ -6049,6 +6092,13 @@ class Server:
                 break
             except RunningAlone:
                 continue  # refused for another build's clip running alone: wait for it, then again
+        if speech is not None and decodes_in_tiles(build):
+            # Drawn a chunk at a time, each remembering the last (D338). Its decoder's pass
+            # decodes the whole clip's frames at the end, so only a decoder in tiles — in time as in
+            # space — keeps the card's work to one chunk's, counted and measured by it; otherwise
+            # the clip's whole frames. Read once loaded: a build that says nothing tiles where its
+            # decoder can (D377), which its load finds.
+            drawn = min(frames, speech["chunk_frames"])
         self._acquire(build.worker, deadline, gone, "the build's worker was busy")
         try:
             build.last_used = self.clock()
@@ -6081,7 +6131,7 @@ class Server:
                             self._alone = None
                 if alone:
                     log.info("%s: a clip of %d frames of %d pixels ran alone (%s)", build.tag, drawn, pixels,
-                             "measured" if (pixels, drawn) in build.by_clip else "not measured")
+                             "measured" if (pixels, drawn) in build.clips else "not measured")
         finally:
             build.last_used = self.clock()
             build.worker.release()
@@ -6326,8 +6376,9 @@ class Server:
             # not its build's load was measured — else every clip of a build loaded beside another
             # request would run alone until it was loaded again (D263).
             took = max(after - before, 0)
-            if took > build.by_clip.get(clip, -1):
-                build.by_clip[clip] = took  # by its pixels and frames, kept across a restart
+            clips = build.clips  # whole or in tiles, as it decodes (D377)
+            if took > clips.get(clip, -1):
+                clips[clip] = took  # by its pixels and frames, kept across a restart
                 self._save_sizes()
 
     def give_back(self) -> None:
@@ -6369,6 +6420,9 @@ class Server:
                         # guidance over 1 or a negative prompt, and steers one to a build that takes it
                         # (D326). Said beside `inputs`, of the same plan.
                         row["unguided"] = True
+                    if build.loaded:
+                        # Whether its decoder decodes in tiles, as its load found (D377).
+                        row["decode_in_tiles"] = decodes_in_tiles(build)
                 elif build.fault is None and reads_clips(build.entry) and reads:
                     # A build whose reader reads a clip as video (D334), where its reader is
                     # fenced: the pool sends a clip only to a build that says so — and its

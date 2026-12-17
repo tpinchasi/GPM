@@ -1151,6 +1151,66 @@ def test_what_each_clip_size_took_is_kept_across_a_restart_for_the_same_build_on
     assert third.builds["clip"].by_clip == {}, "another build under the same name knows nothing"
 
 
+def tiling(made, machine):
+    """The server's loader as `load_pipeline` says what it found: a decoder that tiles."""
+    def loader(entry, runtime):
+        loaded = machine.loader(entry, runtime)
+        loaded.decodes_in_tiles = True
+        return loaded
+
+    made.loader = loader
+
+
+def test_tiled_and_whole_clip_figures_are_kept_apart_and_an_older_reader_sees_only_whole_ones(tmp_path):
+    """D377: a whole decode takes more than a tiled one, so a tiled figure must never
+    admit a whole clip — after `decode_in_tiles: false`, or on a server before it (gpm-agent 0.85.0)
+    reading the same sizes file, which reads `by_clip` alone. Tiled figures go under `by_clip_tiled`."""
+    path, sizes = tmp_path / "plan.json", tmp_path / "plan.json.sizes.json"
+    path.write_bytes(plan(clip=clip_entry("clip", takes=2 * GB)))
+    made, machine = server(plan_path=str(path))
+    tiling(made, machine)
+    made.read_plan_if_changed()
+    made.predict("clip", ask(), never_gone)
+    build = made.builds["clip"]
+    assert build.by_clip_tiled == {(64 * 64, 5): 2 * GB} and build.by_clip == {}
+    record = json.loads(sizes.read_text())["builds"]["clip"]
+    assert record["by_clip"] == {} and record["by_clip_tiled"] == {f"{64 * 64}:5": 2 * GB}
+    assert pytorch_server._kept_by_clip(record.get("by_clip")) == {}, \
+        "what gpm-agent 0.85.0 reads of it: no tiled figure taken for a whole one"
+    # Kept across a restart, apart.
+    again, machine = server(plan_path=str(path))
+    tiling(again, machine)
+    again.read_plan_if_changed()
+    assert again.builds["clip"].by_clip_tiled == {(64 * 64, 5): 2 * GB} and again.builds["clip"].by_clip == {}
+    # Said `false`: decoded whole, its tiled figure not used — a size never measured, so it runs alone.
+    path.write_bytes(plan(clip=clip_entry("clip", takes=3 * GB, decode_in_tiles=False)))
+    again.read_plan_if_changed()
+    whole = again.builds["clip"]
+    assert whole.loaded and whole.clip_working(64 * 64, 5) is None
+    again.predict("clip", ask(), never_gone)
+    assert whole.by_clip == {(64 * 64, 5): 3 * GB} and whole.by_clip_tiled == {(64 * 64, 5): 2 * GB}
+    record = json.loads(sizes.read_text())["builds"]["clip"]
+    assert record["by_clip"] == {f"{64 * 64}:5": 3 * GB} and record["by_clip_tiled"] == {f"{64 * 64}:5": 2 * GB}
+
+
+def test_clip_figures_kept_by_a_server_before_tiles_by_default_are_read_as_tiled_ones_alone(tmp_path):
+    """A sizes file of gpm-agent 0.85.0 or older keeps every clip under `by_clip`, a build saying
+    `decode_in_tiles: true` its tiled ones among them: read as tiled figures alone — an over-count
+    where they were whole — and a whole clip is measured again (D377)."""
+    path, sizes = tmp_path / "plan.json", tmp_path / "plan.json.sizes.json"
+    path.write_bytes(plan(clip=clip_entry("clip", takes=2 * GB, decode_in_tiles=False)))
+    made, _ = server(plan_path=str(path))
+    made.read_plan_if_changed()
+    made.predict("clip", ask(), never_gone)
+    kept = json.loads(sizes.read_text())
+    del kept["builds"]["clip"]["by_clip_tiled"]  # as an older server wrote it
+    sizes.write_text(json.dumps(kept))
+    again, _ = server(plan_path=str(path))
+    again.read_plan_if_changed()
+    assert again.builds["clip"].by_clip == {} and again.builds["clip"].by_clip_tiled == {(64 * 64, 5): 2 * GB}
+    assert pytorch_server._kept_clips({"by_clip": {"4096:5": 1}, "by_clip_tiled": {}}) == ({(4096, 5): 1}, {})
+
+
 @pytest.mark.parametrize("kept", [{"4096:5": 1}, {"4096": 1, "x:5": 2, "4096:0": 3, "4096:5": -1, "4096:5:1": 4}])
 def test_clip_figures_are_read_only_in_their_own_shape(kept):
     found = pytorch_server._kept_by_clip(kept)
@@ -1484,6 +1544,27 @@ def test_a_build_that_draws_without_guidance_says_so_beside_what_it_takes():
     rows = {row["id"]: row for row in made.describe()["data"]}
     assert rows["sound"]["inputs"] == ["image", "no_sound"] and rows["sound"]["unguided"] is True
     assert rows["clip"]["inputs"] == ["no_sound"] and "unguided" not in rows["clip"]
+
+
+def test_a_loaded_clips_build_says_whether_its_decoder_decodes_in_tiles():
+    """D377: beside what it takes, once loaded — as its entry says, else as its load found;
+    a build not loaded, or a picture's, says nothing of it."""
+    made, machine = server()
+    original = machine.loader
+
+    def loader(entry, runtime):
+        loaded = original(entry, runtime)
+        loaded.decodes_in_tiles = entry["path"] == "/models/found"  # what `load_pipeline` found
+        return loaded
+
+    made.loader = loader
+    made.apply_plan(plan(found=clip_entry("found", GB), whole=clip_entry("whole", GB),
+                         said=clip_entry("said", GB, decode_in_tiles=True),
+                         out=clip_entry("out", GB, decode_in_tiles=False),
+                         idle=clip_entry("idle", GB, pinned=False), picture=picture_entry("picture", GB)))
+    rows = {row["id"]: row for row in made.describe()["data"]}
+    assert {tag: rows[tag].get("decode_in_tiles") for tag in rows} == {
+        "found": True, "whole": False, "said": True, "out": False, "idle": None, "picture": None}
 
 
 @pytest.mark.parametrize("entry", [clip_entry("c", unguided=False), clip_entry("c", unguided="yes"),

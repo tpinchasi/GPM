@@ -769,7 +769,8 @@ track as sent — at its own rate and channels, encoded beside the frames as a b
 (D266), and a recording an app brings is left as it is. The answer says `audio_rate` and
 `audio_channels`. **Its memory** (D263): its decoder's last pass decodes the whole clip, so its GPU
 figure is kept by pixels and the frames of one chunk (`min(frames, 125)`) only where it decodes in
-tiles (below), and by every frame otherwise; the frames handed back are counted for the whole clip,
+tiles (below) — said `true`, or unset and its load found a decoder that tiles, read once it is
+loaded — and by every frame otherwise; the frames handed back are counted for the whole clip,
 and the track decoded beside them — its samples, read and turned, and one channel of it as it is
 mixed, resampled, clipped and cast, float32.
 It is warmed up with its picture and one second of silence at the model's rate. A track sent to any
@@ -778,11 +779,28 @@ server's `/v1/models` says `inputs` `["image", "speech_track"]` on such a build'
 puts that on its models report — the only word the pool reads that a build follows a speech track
 (hosts-routing-capacity §4.4).
 
-**A decoder in tiles** (D338): a text-to-video build whose plan says `decode_in_tiles: true`
-— from its catalog entry, sent to the agent in `specs` — has its decoder's `enable_tiling()` called
-at load: a lower peak for the pass that decodes a clip's frames, at the cost of faint seams. A
-decoder that cannot is the build's fault, never decoded whole in its place. It changes nothing the
-build holds on disk: its folder's name is unchanged.
+**A decoder in tiles** (D338, D377): **every text-to-video build decodes its clips in
+tiles by default** — its decoder's `enable_tiling()` called at load, a lower peak for the pass that
+decodes a clip's frames at the cost of faint seams — wherever its decoder has one, and whole where
+it has none, never refused for it. Every clip's decoder the engine loads today has one (Wan's
+`AutoencoderKLWan`, Kandinsky 6's and S2V's `AutoencoderKLHunyuanVideo`, diffusers 0.43.0). It holds
+for a build loaded whole, the image half of a build in turns (its text half holds no decoder) and a
+speech-driven modular build alike; a picture's build is never tiled. A catalog entry's
+`decode_in_tiles`, sent to the agent in `specs` and planned only where said, overrides it: `true`
+tiles, and a decoder that cannot is the build's fault, never decoded whole in its place; `false`
+decodes whole. Tiling also makes the decoder's encode path tile, so a start picture larger than a
+tile is encoded in tiles too. The default is applied by the engine's own server where the plan says nothing, so a
+pool of any release gets it. A plan saying it of anything but a clip's build, or as anything but true
+or false, is the build's fault. It changes nothing the build holds on disk: its folder's name is
+unchanged. **Said**: the server's `/v1/models` row of a loaded clip's build says `decode_in_tiles`,
+true or false — as its entry says, else as its load found — beside its `inputs`, and the agent puts it
+on the build's row of its models report, beside `inputs`. The pool reads nothing of it. **A clip's
+measured figures are kept by how it was decoded** (D263): tiled clips' apart from whole ones', and a
+clip is counted only by figures of its own decode. In the sizes file whole clips stay under
+`by_clip`, which a server of gpm-agent 0.85.0 or older reads alone, and tiled ones go under
+`by_clip_tiled`, written on every record with clip figures; a record without it was written before,
+and its `by_clip` is read as tiled figures alone (a `true` build's may be tiled), an over-count where
+they were whole.
 
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (24 hours for
 `text-to-video`, D293), never past the request's `deadline_s`; the router sends the shorter of
