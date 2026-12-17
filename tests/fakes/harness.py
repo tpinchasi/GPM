@@ -59,6 +59,8 @@ class BackgroundLoop:
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
 
     def stop(self) -> None:
+        if not self.loop.is_running():
+            return  # stopped already: nothing would run what is queued
         # What is still pending is cancelled and let finish, as `asyncio.run` does at its end: a
         # task cancelled just before the stop (a request's disconnect watcher, say) would
         # otherwise be destroyed while still pending.
@@ -83,6 +85,7 @@ class PromptServer(uvicorn.Server):
     waits. Here the main loop wakes when `wake()` is called and the shutdown polls instead of
     pausing. Nothing else changes: the listener closes first, requests in flight finish, and the
     app's lifespan shutdown runs, as in `uvicorn.Server.shutdown` (whose order this follows).
+    Copied from uvicorn 0.53.0: re-check `shutdown` against uvicorn's own on an upgrade.
     """
 
     POLL_S = 0.005
