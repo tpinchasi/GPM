@@ -58,11 +58,12 @@ def ask(pool, model):
                       headers={"Authorization": f"Bearer {APP_KEY}"})
 
 
-def take_down(pool, host_id):
-    """A host unreachable for a while: it could serve, but is not ready now."""
+def take_down(pool, host_id, state="unreachable"):
+    """A host not ready for a while — unreachable, or starting — listing nothing loaded, as the
+    supervisor writes one whose health check failed: it could serve, but not now."""
     pool.stop_supervisor()
-    pool.database.execute("UPDATE hosts SET state = 'unreachable', updated_at = ? WHERE host_id = ?",
-                          (time.time() + 1, host_id))
+    pool.database.execute("UPDATE hosts SET state = ?, resident = '[]', available = '[]', updated_at = ? "
+                          "WHERE host_id = ?", (state, time.time() + 1, host_id))
     pool.loop.run(pool.state.registry.refresh())
 
 
@@ -122,7 +123,10 @@ def test_where_a_machine_could_serve_it_the_answer_is_as_before(monkeypatch, pro
         assert logged_reasons(pool, "llama").count("provider_out_of_funds") == 3, "sent once, refused twice"
 
 
-def test_where_another_hosted_api_could_serve_it_the_answer_is_as_before(monkeypatch):
+@pytest.mark.parametrize("state", ["unreachable", "preparing"])
+def test_where_another_hosted_api_could_serve_it_the_answer_is_as_before(monkeypatch, state):
+    """A hosted API with money, unreachable or starting, lists nothing loaded: it still counts,
+    both on the request its provider first says it to and on the ones after."""
     loops = [BackgroundLoop(), BackgroundLoop()]
     fakes = [FakeHostedApi(), FakeHostedApi()]
     servers = [ServerHandle(fake.app, loop) for fake, loop in zip(fakes, loops, strict=True)]
@@ -130,12 +134,17 @@ def test_where_another_hosted_api_could_serve_it_the_answer_is_as_before(monkeyp
         fakes[0].behaviour = ["out_of_funds"]
         with hosted_pool(monkeypatch, *(server.base_url for server in servers)) as pool:
             pool.reprobe()
-            take_down(pool, "p1")  # with money, but not ready now: it may come back
-            for _ in range(2):
-                refused = ask(pool, "claude")
-                body = refused.json()
-                assert refused.status_code == 503 and body["provider"]["host"] == "p0"
-                assert "final" not in body and body["retry_after_s"] == 30
+            take_down(pool, "p1", state)  # with money, but not ready now: it may come back
+            first = ask(pool, "claude")  # p0 says it is out of money in answer to this one
+            body = first.json()
+            assert first.status_code == 503 and body["provider"] == {
+                "host": "p0", "status": 429, "message": body["provider"]["message"]}
+            assert "answered 429" in body["detail"]
+            assert "final" not in body and body["retry_after_s"] == 30
+            later = ask(pool, "claude")  # known out of money now
+            body = later.json()
+            assert later.status_code == 503 and body["provider"]["host"] == "p0" and "since" in body["detail"]
+            assert "final" not in body and body["retry_after_s"] == 30
             assert len(fakes[0].seen) == 1 and fakes[1].seen == []
     finally:
         for server, loop in zip(servers, loops, strict=True):

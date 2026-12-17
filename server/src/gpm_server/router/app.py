@@ -39,7 +39,7 @@ from .. import (
     voices,
     whole_answer,
 )
-from ..catalog import carried_words
+from ..catalog import carried_words, select_variant
 from ..config import ANY_INPUT, Budget, ConfigError, PoolConfig, load_config
 from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
@@ -480,20 +480,39 @@ def _only_broke_could_serve(state: RouterState, need: Need) -> bool:
     since an empty provider account does not fill while a request waits. Not where a machine of
     the pool could (`machine_could_serve`, D378's count), nor where a hosted API not out of money
     could — in any state but out of service, whatever a serving plan's sources in force name now.
-    Errs, as D378 does, towards something that could: a wrong "could" keeps today's answer."""
+    Errs, as D378 does, towards something that could: a wrong "could" keeps today's answer.
+
+    A hosted API counts by the builds it is configured with, not by what it lists loaded now: one
+    whose health check failed, or that is starting, lists nothing, and may come back. The
+    request's schema, runtime class, kind and inputs still choose among those builds."""
     if state.machine_could_serve(need):
         return False
-    if "hosted" in need.kept_off:
-        return True  # no hosted API serves it at all; no machine could either
-    needs = [need, *(dataclasses.replace(need, model=model, substitutes=()) for model, _ in need.substitutes)]
+    names = [need.model, *(model for model, _ in need.substitutes)]
     for host in state.hosts:
         if not host.hosted or host.out_of_funds is not None or host.state is HostState.DISABLED:
             continue
         if need.engines and host.engine not in need.engines:
             continue
-        if any(state.dispatcher.variant_for(host, each) is not None for each in needs):
+        if any(_could_hold(state, host, need, name) for name in names):
             return False
     return True
+
+
+def _could_hold(state: RouterState, host: Any, need: Need, model: str) -> bool:
+    """Whether a build of `model` this host is configured with would serve this request, loaded
+    or not: the dispatcher's own choice (`variant_for`) over every build it has, not only those
+    servable now."""
+    variants = host.variants.get(model)
+    if variants is None:
+        literal = host.literal_variants.get(model)
+        if literal is None:
+            return False
+        variants = (literal,)
+    return select_variant(
+        variants, frozenset(variant.tag for variant in variants), wants_schema=need.wants_schema,
+        runtime_class_pin=need.runtime_class_pin, kind=need.kind, inputs=need.inputs,
+        traits=state.dispatcher.traits, observed=host.observed_inputs,
+    ) is not None
 
 
 def _translating(state: RouterState, path: str) -> frozenset[str]:
