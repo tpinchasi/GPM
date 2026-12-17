@@ -169,7 +169,7 @@ def test_an_openai_stream_from_claude_arrives_as_openai_chunks_with_its_usage(po
 
 
 def test_an_openai_stream_from_claude_ends_saying_what_it_cost(pool):
-    """DSTREAM-COST through a translation: the chunk that ends the answer, in the app's format,
+    """D372 through a translation: the chunk that ends the answer, in the app's format,
     says what the request log was charged."""
     answer = chat(pool, {"model": "claude", "messages": HI, "stream": True})
     frames = [json.loads(line[6:]) for line in answer.text.splitlines() if line.startswith("data: {")]

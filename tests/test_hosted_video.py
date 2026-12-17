@@ -1580,7 +1580,7 @@ def test_every_clip_started_is_charged_once_whatever_two_routers_removals_and_th
             "the routers' budget counts exactly what was charged — no transaction rolled back among it"
 
 
-# --- what a job says it costs (DVIDEO-COST) ---
+# --- what a job says it costs (D371) ---
 
 
 def test_a_hosted_job_says_the_most_it_may_cost_while_it_runs_and_what_it_was_charged_once_done(monkeypatch, gemini):

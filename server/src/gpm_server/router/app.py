@@ -523,7 +523,7 @@ def _data_of(frame: bytes) -> Optional[bytes]:
 
 
 class _CostAtTheEnd:
-    """What a streamed chat answer cost, said in its last chunk (DSTREAM-COST): `"gpm": {"cost_usd":
+    """What a streamed chat answer cost, said in its last chunk (D372): `"gpm": {"cost_usd":
     …}` added to the last chunk before `[DONE]` — the usage chunk where the app asked for one, else
     the chunk that ends its choices. The frames that close a stream — a chunk ending a choice, one
     with no choices (the usage chunk), and `[DONE]` — are held back as they come, and passed on at
@@ -621,7 +621,7 @@ class _CostAtTheEnd:
 
 async def _with_its_cost(frames: AsyncIterator[bytes], costed: _CostAtTheEnd,
                          settled: list[Optional[float]]) -> AsyncIterator[bytes]:
-    """A stream with what it cost in its last chunk (DSTREAM-COST): worked out as the stream's own
+    """A stream with what it cost in its last chunk (D372): worked out as the stream's own
     end settles it (`settled[0]`), so said only of one that ended well. A stream that fails after its
     closing frames were held — its provider's connection lost, its run limit passed — still sends
     them, as they came and with no cost, before it is cut: a whole answer never looks cut short."""
@@ -3176,7 +3176,7 @@ def create_app(
         # An engine's refusal, read for the request log's code and figures (D261): a few kilobytes.
         refusal_body: Optional[bytearray] = bytearray() if upstream.status_code >= 400 else None
 
-        # A streamed chat answer a budget held for says what it cost in its last chunk (DSTREAM-COST):
+        # A streamed chat answer a budget held for says what it cost in its last chunk (D372):
         # set as the stream ends well, read once it has.
         costed = _CostAtTheEnd() if (held.hold is not None and asks_stream and path == translate.CHAT_PATH
                                      and upstream.status_code == 200 and whole is None) else None

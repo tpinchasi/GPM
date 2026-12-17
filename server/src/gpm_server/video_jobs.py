@@ -727,7 +727,7 @@ def _hosted_seconds(model: str, asked: Any, settings: Any, limits: Limits) -> in
 
 
 def costs_of(row: Any) -> tuple[Optional[float], Optional[float]]:
-    """What a job says of its money (DVIDEO-COST), `(cost_usd, cost_max_usd)`: once it has
+    """What a job says of its money (D371), `(cost_usd, cost_max_usd)`: once it has
     ended, what it was charged, all told, and no bound; while it waits or runs, no charge yet and the
     most it can be charged as things stand — what earlier runs were charged, plus what the run in
     progress holds, or, where none holds anything, the most a run was worked out to hold when the job
@@ -782,7 +782,7 @@ class VideoJobs:
         """Write a job down, queued — unless its key already has as many jobs or clips as it may,
         or the store is full: counted and written in one transaction, so two requests at once
         cannot both take the last place. It starts charged nothing; `cost_max_usd` is the most a run
-        of it can be charged, as worked out when it is written (DVIDEO-COST) — None where that was
+        of it can be charged, as worked out when it is written (D371) — None where that was
         not worked out."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
@@ -936,7 +936,7 @@ class VideoJobs:
         now = time.time() if now is None else now
         conn.execute("UPDATE video_jobs SET charged_at = ?, charged_usd = ? WHERE id = ? AND charged_at IS NULL",
                      (now, amount, job_id))
-        # What the job was charged, all told, as its app reads it (DVIDEO-COST): every run's charge
+        # What the job was charged, all told, as its app reads it (D371): every run's charge
         # added. NULL stays NULL — a job written before the pool kept it says it cannot know.
         conn.execute("UPDATE video_jobs SET cost_usd = cost_usd + ? WHERE id = ?", (amount, job_id))
         conn.execute("INSERT INTO request_log (ts, request_id, host_id, model_requested, model_served, outcome, reason, "

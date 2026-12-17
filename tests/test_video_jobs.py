@@ -659,7 +659,7 @@ def test_a_job_removed_while_its_clip_is_kept_is_not_cut_off_midway(monkeypatch)
 
 
 def test_a_job_on_the_pools_own_machines_says_it_costs_its_app_nothing(monkeypatch):
-    """DVIDEO-COST: the pool's own machines charge an app nothing — its bound and its charge are 0."""
+    """D371: the pool's own machines charge an app nothing — its bound and its charge are 0."""
     with clip_pool(monkeypatch) as pool:
         ready(pool)
         job = start(pool).json()

@@ -57,7 +57,7 @@ class VideoJob:
     expires_at: Optional[int] = None
     error: Optional[dict] = None
     #: What the job was charged, in dollars, once it has ended — 0 on the pool's own machines; None
-    #: while it waits or runs, or where the pool cannot say (DVIDEO-COST).
+    #: while it waits or runs, or where the pool cannot say (D371).
     cost_usd: Optional[float] = None
     #: The most it can be charged as things stand, in dollars, while it waits or runs; None once it
     #: has ended, or where the pool cannot say.

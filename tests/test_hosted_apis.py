@@ -142,7 +142,7 @@ def _gpm_frames(text):
 
 
 def test_a_stream_ends_saying_what_it_cost_in_its_last_chunk_and_sends_nothing_new(monkeypatch, provider):
-    """DSTREAM-COST: the chunk that ends the choice carries `gpm.cost_usd`, what the request log
+    """D372: the chunk that ends the choice carries `gpm.cost_usd`, what the request log
     and the budget were charged; no chunk is added — every one still has its choices."""
     fake, url = provider
     with hosted_pool(monkeypatch, url) as pool:
@@ -187,7 +187,7 @@ def test_a_whole_answer_and_a_machines_stream_carry_no_cost_in_their_body(monkey
 
 
 def test_the_sdks_transport_keeps_a_streams_cost_on_its_response_once_read(monkeypatch, provider):
-    """DSTREAM-COST in the SDK: whatever client reads the stream over its transport — the OpenAI SDK's
+    """D372 in the SDK: whatever client reads the stream over its transport — the OpenAI SDK's
     `Stream` holds the response as `.response` — `stream_cost` says what it cost once it has ended."""
     import asyncio
     import types

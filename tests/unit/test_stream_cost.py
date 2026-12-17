@@ -1,4 +1,4 @@
-"""What a streamed chat answer cost, said in its last chunk (DSTREAM-COST): the router's frame
+"""What a streamed chat answer cost, said in its last chunk (D372): the router's frame
 filter alone — frames that say more pass at once, the closing ones are held only to the stream's
 end, and the one key is added to the last chunk before `[DONE]` without touching any other byte."""
 

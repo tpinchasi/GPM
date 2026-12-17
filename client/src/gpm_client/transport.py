@@ -185,14 +185,14 @@ def _next_wait(policy: RetryPolicy, start: float, attempt: int, retry_after: Opt
 
 
 #: The response extension a streamed answer's cost is put in once the stream has been read to its
-#: end (DSTREAM-COST): what the pool says in its last chunk, `gpm.cost_usd`. Read with `stream_cost`.
+#: end (D372): what the pool says in its last chunk, `gpm.cost_usd`. Read with `stream_cost`.
 STREAM_COST = "gpm_cost_usd"
 #: How much of a stream's end is kept to find its cost in: its last chunks are small.
 _COST_TAIL_BYTES = 64 * 1024
 
 
 def _cost_in(tail: bytes, ended: bool) -> Optional[float]:
-    """The `gpm.cost_usd` the pool put on a stream's last chunk (DSTREAM-COST), or None. Only that
+    """The `gpm.cost_usd` the pool put on a stream's last chunk (D372), or None. Only that
     chunk is read: the last data line before `[DONE]`, or — the stream ended without one — the last
     data line of all; a `gpm` key on any earlier chunk is not the pool's word."""
     lines = [line[len(b"data:"):].strip() for line in tail.replace(b"\r", b"\n").split(b"\n")
@@ -254,7 +254,7 @@ class _CostTail:
 
 
 def stream_cost(answer: Any) -> Optional[float]:
-    """What a streamed answer cost, in dollars, once it has been read to its end (DSTREAM-COST):
+    """What a streamed answer cost, in dollars, once it has been read to its end (D372):
     `answer` is the `httpx.Response`, or anything holding it as `.response` — the OpenAI SDK's
     `Stream` and `AsyncStream` do. None before its end, and for a stream the pool said no cost in (a
     machine's, or one cut short)."""

@@ -816,7 +816,7 @@ _ADDED_COLUMNS = {
         ("read_at", "REAL"),
     ],
     "video_jobs": [
-        # What a job costs its app, as the job says it (DVIDEO-COST): what it was charged, all told —
+        # What a job costs its app, as the job says it (D371): what it was charged, all told —
         # every run's charge added, 0 until one is — and the most a run of it can be charged, as
         # worked out when it was written (a hosted API's clip: its worst case; the pool's own
         # machines: 0). NULL: a job written before the pool kept them — said as unknown.

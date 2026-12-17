@@ -178,7 +178,7 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     if refusal is not None:
         return _error(400, "bad_request", refusal[0], refusal[1])
     hosted_engine, hosted_builds = state.hosted_clips(asked.model)
-    # The most a run of it can be charged (DVIDEO-COST): a hosted API's clip, the worst case the
+    # The most a run of it can be charged (D371): a hosted API's clip, the worst case the
     # dearest of its builds would hold; the pool's own machines charge an app nothing.
     cost_max = 0.0
     if hosted_engine is not None:
