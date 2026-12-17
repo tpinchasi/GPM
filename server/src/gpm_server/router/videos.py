@@ -136,7 +136,7 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     public half kept. A job naming a finished clip to give sound (`source_video`, D354)
     has that clip opened here with the key presented — among `fetching`'s places, as a clip
     fetched is — and kept in its row while it may run. `tag`, what the app attributes the job to
-    (DREQUEST-TAG), is kept on its row for every log row of it, its charge's included."""
+    (D370), is kept on its row for every log row of it, its charge's included."""
     settings = state.config.pool.videos
     owner = video_jobs.owner_of(token)
 

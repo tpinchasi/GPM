@@ -1,4 +1,4 @@
-"""What an app attributes a request to (`X-GPM-Tag`, DREQUEST-TAG).
+"""What an app attributes a request to (`X-GPM-Tag`, D370).
 
 An app serving several customers of its own names one on each request; the pool keeps it on the
 request's log row — a video job's charges included — and groups stats and spending by it, and reads

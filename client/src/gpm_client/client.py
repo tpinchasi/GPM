@@ -591,14 +591,14 @@ def _cache_header(cache: Optional[str]) -> dict[str, str]:
     return {"X-GPM-Cache": cache}
 
 
-#: What `X-GPM-Tag` may carry (DREQUEST-TAG): checked here as the pool checks it, so a bad tag
+#: What `X-GPM-Tag` may carry (D370): checked here as the pool checks it, so a bad tag
 #: fails before anything is sent.
 _TAG = re.compile(r"[A-Za-z0-9._:=@-]{1,64}")
 
 
 def _tag_header(tag: Optional[str]) -> dict[str, str]:
     """`tag="tenant=42"`: what the app attributes this call to — one of its own customers, say
-    (DREQUEST-TAG). The pool keeps it on the call's log row, a video job's charges included, and
+    (D370). The pool keeps it on the call's log row, a video job's charges included, and
     groups stats and spending by it; it never changes where the call is served, what is kept
     for it or what it may spend. 1 to 64 characters of letters, digits and `. _ : = @ -`."""
     if tag is None:

@@ -1781,7 +1781,7 @@ def create_app(
             or (_OPENAI_MEDIA_READER if path in _MEDIA_PATHS else None) or state.engine
         request_id = uuid.uuid4().hex
         session_id = request.headers.get("x-gpm-session")
-        # What the app attributes this request to (DREQUEST-TAG): kept on its log rows, read by
+        # What the app attributes this request to (D370): kept on its log rows, read by
         # nothing that routes, keeps or admits it. A bad one is refused below, once it can be logged.
         try:
             tag, bad_tag = request_tag.read(request.headers.getlist("x-gpm-tag")), None

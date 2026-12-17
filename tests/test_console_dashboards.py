@@ -113,7 +113,7 @@ def test_dashboards_draw_each_tab_with_charts_legends_and_tables(served):
             page.until(f"__text().includes({json.dumps(heading)})", within=30, what=f"the {tab} tab")
         assert "own machines" in page.js("__text()")
 
-        # What apps attributed their requests to (DREQUEST-TAG), each tag with its app; requests sent
+        # What apps attributed their requests to (D370), each tag with its app; requests sent
         # with none are their app's "(no tag)".
         page.js("location.hash = '#dashboards/tags'; true")
         page.until("__text().includes('Each tag') && __text().includes('tenant=42')", within=30, what="the tags tab")

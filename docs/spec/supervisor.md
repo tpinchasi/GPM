@@ -378,7 +378,7 @@ connection of its own, and again before every `GET /pool/stats`:
 - `stats_options_hourly` and `stats_tags_hourly` — the same counts again from the same rows, in
   the same transaction, per UTC hour, workload, named app, model and kind and, the first, the
   request's options and route (S19, D201), the second, the `X-GPM-Tag` its app sent (`''` none, as
-  for every answer of a live voice session, which takes none; DREQUEST-TAG): what `by=priority`, `by=keep_on`, `by=route` and `by=tag` read, with no host or
+  for every answer of a live voice session, which takes none; D370): what `by=priority`, `by=keep_on`, `by=route` and `by=tag` read, with no host or
   provider. Each is pruned with the other hourly tables.
 - `stats_rented_hourly` — per UTC hour, host, lease and connection, with the lease's workload: what
   the ledger's running totals rose by in that hour, estimate and reported apart. A total that went

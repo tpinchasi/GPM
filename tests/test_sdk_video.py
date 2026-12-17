@@ -325,7 +325,7 @@ class RefusesClips(Pool):
     (True, RefusesClips, ["/v1/audio/transcriptions", "/v1/chat/completions", "/v1/chat/completions"]),
 ])
 def test_a_question_about_a_video_carries_its_tag_on_every_request_it_makes(as_video, pool_of, paths):
-    """`tag=` (DREQUEST-TAG) reaches the transcription and every question — the clip itself, and
+    """`tag=` (D370) reaches the transcription and every question — the clip itself, and
     its frames where the clip is refused."""
     pool = pool_of()
     with PoolClient("http://pool.test", api_key=KEY, transport=pool_transport(transport=httpx.MockTransport(pool))) as client:

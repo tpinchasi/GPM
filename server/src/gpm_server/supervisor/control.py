@@ -3263,7 +3263,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
     async def stats(request: Request) -> JSONResponse:
         """Series and totals over a range: requests and how they ended, tokens, latency at p50 and
         p95, cost split hosted and rented — per hour or day, per app, model, host, provider, kind,
-        option, route or the app's own tag (DREQUEST-TAG), narrowed by any of the first six. What
+        option, route or the app's own tag (D370), narrowed by any of the first six. What
         is new in the logs is folded first, so the answer is current."""
         q = request.query_params
         now = time.time()
@@ -3903,7 +3903,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
     async def spending(request: Request) -> JSONResponse:
         """What hosted APIs and rented bursts have cost, today and this month (UTC): per workload
         and provider, against each budget (D165, D166) — or, `by=tag`, per workload, named app and
-        the tag its app sent (DREQUEST-TAG)."""
+        the tag its app sent (D370)."""
         by = request.query_params.get("by") or "provider"
         if by not in ("provider", "tag"):
             return _error(400, "bad_request", "by is provider or tag")

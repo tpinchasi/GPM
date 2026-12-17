@@ -10,7 +10,7 @@ must stay free of anything slow — folds them, a batch at a time, into hourly t
   histogram** (so a p50 or p95 can be read over any range, merged bucket by bucket), queue wait,
   worker time, hosted cost. The same counts by the request's options and route
   (`stats_options_hourly`, S19) and by what its app attributed it to (`stats_tags_hourly`,
-  `X-GPM-Tag`, DREQUEST-TAG), each a table of its own so no key changes.
+  `X-GPM-Tag`, D370), each a table of its own so no key changes.
 - `stats_rented_hourly`: per UTC hour × host × lease × provider connection — what rented machines
   and a workload's volumes cost. The ledger holds **running totals** per host and source, not
   increments: each hour gets what the totals rose by in it.
@@ -77,7 +77,7 @@ _COUNTS = ("requests", "ok", "rejected", "failed", "cancelled", "status_4xx", "s
 _REQUEST_KEY = ("hour", "workload", "app", "model", "host_id", "host_kind", "provider", "kind")
 _OPTIONS_KEY = ("hour", "workload", "app", "model", "kind", "priority", "keep_on", "route")
 _TAGS_KEY = ("hour", "workload", "app", "model", "kind", "tag")
-#: The groupings read from a table of their own, which has no host or provider (S19, DREQUEST-TAG).
+#: The groupings read from a table of their own, which has no host or provider (S19, D370).
 _PER_REQUEST = {"priority": "stats_options_hourly", "keep_on": "stats_options_hourly",
                 "route": "stats_options_hourly", "tag": "stats_tags_hourly"}
 
@@ -287,7 +287,7 @@ class Stats:
         # The same rows by their options and route (S19, D201): a table of their own, so the
         # first table's key stays as it is.
         options: dict[tuple, dict[str, Any]] = {}
-        # And by what their app attributed them to (DREQUEST-TAG).
+        # And by what their app attributed them to (D370).
         tags: dict[tuple, dict[str, Any]] = {}
         for r in rows:
             host_kind, provider = facts.get(r["host_id"] or "", ("", ""))
@@ -513,7 +513,7 @@ class Stats:
               filters: Optional[dict[str, Optional[str]]] = None) -> dict[str, Any]:
         """Series and totals over `[start, end)`, per `bucket` (`hour` or `day`, UTC), per `by`
         (`app`, `model`, `host`, `provider`, `kind`, `priority`, `keep_on`, `route`, `tag`, or None
-        for the pool as a whole). The last four read a table of their own (S19, DREQUEST-TAG), which
+        for the pool as a whole). The last four read a table of their own (S19, D370), which
         has no host or provider: a host or provider filter on them is refused (ValueError)."""
         step = HOUR_S if bucket == "hour" else DAY_S
         first = int(start // step) * step
@@ -585,7 +585,7 @@ class Stats:
                 return ("route", r["route"]), {"key": {"route": r["route"] or None},
                                                "label": r["route"] or "(no host: refused before one was chosen)"}
             if by == "tag":
-                # A tag is its app's own (DREQUEST-TAG): two apps that both say `tenant=42` mean two
+                # A tag is its app's own (D370): two apps that both say `tenant=42` mean two
                 # customers, so a series is a tag of one workload and named app, never merged.
                 workload, app, tag = r["workload"], r["app"], r["tag"]
                 owner = workload or app or "shared pool (configured app key)"
