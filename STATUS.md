@@ -9,8 +9,10 @@
 
 ## Current state — 2026-12-17
 
-**Released: v0.157.0** (2026-12-17, marked Latest): gpm-server 0.157.0, gpm-client 0.31.0,
-gpm-agent 0.86.0, gpm-mcp 0.3.0, wheels and `SHA256SUMS` attached — everything since v0.45.0.
+**Released: v0.158.0** (2026-12-17, marked Latest): gpm-server 0.158.0, gpm-client 0.32.0,
+gpm-agent 0.86.0, gpm-mcp 0.3.0, wheels and `SHA256SUMS` attached — v0.157.0 plus D378. Install
+commands in the README, the client's README and the quickstart point at it. Earlier the same day:
+**v0.157.0** (gpm-server 0.157.0, gpm-client 0.31.0) — everything since v0.45.0.
 The one before: **v0.45.0** (2026-11-24, PR #104): gpm-server 0.45.0, gpm-client 0.9.0,
 gpm-agent 0.19.0, wheels and `SHA256SUMS` attached, checked after download and installed from the
 links. Install commands in the README point at it. Older releases kept: v0.44.0, v0.43.0, v0.42.1,
@@ -87,9 +89,11 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 | #277 | A hosted-only example pool and its test; OpenAI `json_schema` sent to Claude as Anthropic's structured output; hosted budget alerts (`alert_at`, `hosted_budget_alert`, `hosted_budget_reached`; the refusing limit recorded) (gpm-server 0.155.0) | D373–D375 |
 | #278 | `sound: false` on video jobs (Kandinsky 6 by `sample_audio=False`) (gpm-server 0.156.0, gpm-agent 0.85.0, gpm-client 0.31.0) | D376 |
 | #279 | Tiled decode the default for every `pytorch` clip build; `decode_in_tiles: false` to opt out; tiled and whole memory figures kept apart (gpm-server 0.157.0, gpm-agent 0.86.0) | D377 |
+| #280 | This file for 2026-12-17; install links pointed at v0.157.0 | — |
+| #281 | A `503 hosted_budget_spent` says `final: true` where no machine could ever serve the request, with `Retry-After` at the period it could fit; the SDK raises any `503` said final at once (gpm-server 0.158.0, gpm-client 0.32.0) | D378 |
 
-`main` is at **0eefdbae: gpm-server 0.157.0, gpm-agent 0.86.0, gpm-client 0.31.0, gpm-mcp 0.3.0**, released as v0.157.0.
-**The owner's pool still runs 5bb2a37** (gpm-server 0.152.0, agents 0.84.0, deployed 2026-12-13 21:30): deploy when idle.
+`main` is at **0b65270a: gpm-server 0.158.0, gpm-agent 0.86.0, gpm-client 0.32.0, gpm-mcp 0.3.0**, released as v0.158.0.
+**The owner's pool runs 0b65270a** (gpm-server 0.158.0, every agent 0.86.0), deployed idle on 2026-12-17 at about 22:00 at the owner's word.
 **Not run on real hardware**: `sound: false` on Kandinsky 6, and the tiled default on Wan (Kandinsky 6 and S2V already ran tiled by `decode_in_tiles: true`).
 **Not run live**: the partner's capped live checks (OpenAI chat, gpt-image-1-mini, tts-1, Hebrew transcription, a 15 s 9:16 Gemini Omni clip; about $1.15 under a $2 cap) await the owner's yes.
 
@@ -503,6 +507,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 | Date | What happened |
 |---|---|
 | 2026-12-17 | **#274–#279 merged; v0.157.0 released.** A partner app's session (KingPartners) asked for a tagged release, per-request attribution, video and stream costs, a hosted-only example pool, Claude's structured output and budget alerts; the owner: "do the release only after you made the changes that were requested". Built on four branches in parallel, each independently reviewed — findings fixed: the stream cost's held frames lost on a late error and a quadratic frame scan (D372); the budget's "reached" limit guessed rather than recorded, and alert events pruned early (D375); `sound: false` waiting out the queue where a rentable machine counted, and given sound after its model turned hosted (D376); tiled and whole clip measurements mixed, under-counting after `false` or a rollback (D377). Merged in order on green CI (D370–D377). The owner then asked for `sound: false` ("include it in the release") and the tiled-decode default. GitHub's merge API answered 500 for about five minutes at 18:00; merged on retry. CI watchers fixed to `gh pr checks --watch` after three loops outlived their runs. Not deployed to the owner's pool yet. Also: the weekly `main` run fails on Python 3.11 in `test_text_to_video.py` (libx264 frame count) since 2026-11-30, and PR CI now bills minutes since the repository went private (16 shards a run) — both offered to the owner. |
+| 2026-12-17 | **#281 merged (D378); v0.158.0 released and deployed.** KingPartners reported that a `hosted_budget_spent` 503 was retried for the SDK's whole 30-minute `max_wait`. The pool now says `final: true` where no machine could serve the request, and the SDK raises at once; reviewed independently, findings fixed (a plan's machines and reserves counted; `Retry-After` at the period the request could fit). Released at the owner's "yes, release" (assets downloaded back, checksums and a clean install checked) and deployed when idle ("yes, deploy when idle"): pool and all five agents restarted. Install links moved to v0.158.0 at the owner's word. |
 | 2026-12-13 | **#271–#273 merged and deployed** (gpm-server 0.152.0, every agent 0.84.0). D367 (rebased; a review finding fixed: a switch that did not happen is kept across an agent restart). D368, HTTPS at startup, at the owner's "https for the UI and all the REST endpoints and the ability to set the SSL certificate during startup" (reviewed: three bugs, one byte of a password in an error, nits — fixed; one CI shard failed on a timing test unrelated to it, made to poll in #273). D369, a workload's profile image (review finding fixed: a profile edited to another engine shapes nothing). The owner's `ergo-bf16` (profile `high-end-llm`) is refused before any market until vLLM's Ergo image is pinned in `rented.profile_images` (the newest numbered vLLM, v0.35.0, lacks `ErgoForCausalLM`). **GPM is private again; GPM-Lite** (github.com/tpinchasi/GPM-Lite, public, Apache-2.0, fresh history, upstream of GPM from now on) is being cut from main locally — nothing pushed. |
 | 2026-12-13 | **`feat/profile-image` built** (committed, not pushed; decision `D366` and versions to be numbered at merge): `rented.profile_images` / `rented.profile_engine_options` per profile, vLLM's `expert_parallel` option, the architecture check before a rented vLLM machine is bid on (hub config × vLLM's registry by release; unknown never refuses), warnings in validate/plan/Add, and the "pin may go" note. Full suite green offline. |
 | 2026-12-12 | **Evening: the container-build check's findings fixed on `fix/container-build-findings`** (gpm-server 0.148.0, committed, not pushed; decisions D364 and D365 to be numbered at merge). A card build's `needs.memory_gb` is the least card it is rented on; a ready rented container host's detail shows its build loaded; a closed lease's `hours_left` stops at its close and its `dollars_left` is null; RunPod gives no volume where the whole disk lies outside the models directory; `gpm config plan` says no download for a host out of service. Reviewed by an independent reviewer (two findings, both fixed). |
