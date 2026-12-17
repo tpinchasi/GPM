@@ -41,9 +41,14 @@ for apps written with Anthropic's SDK — `Anthropic(base_url=<pool>, api_key=<p
 model the pool serves is reached in either format: a request goes untouched to a host that speaks
 its format, and is translated — answer, stream and errors back in the app's format — only where
 the model is served by hosts that speak the other. What a translation cannot carry (thinking, PDF
-documents, citations, server tools to an OpenAI-format host; `logprobs`, `n`, `response_format`
-to an Anthropic-format one) is refused `400 unsupported_feature`, naming it, unless the request
-sends `X-GPM-Unsupported: drop`. On Anthropic's paths the pool's own refusals take that format's
+documents, citations, server tools to an OpenAI-format host; `logprobs`, `n`, a `response_format`
+of `json_object` to an Anthropic-format one) is refused `400 unsupported_feature`, naming it, unless the request
+sends `X-GPM-Unsupported: drop`. A `response_format` of `json_schema` is carried to an
+Anthropic-format host as its structured output (DJSON-SCHEMA-TOOL): the schema becomes
+`output_config.format`, the provider holds the answer's text to it whatever `strict` says, and the
+answer comes back as an ordinary message whose `content` is the JSON, `finish_reason` `stop` —
+streamed too, as text chunks. A schema the provider will not take is its refusal, returned as it
+said it. On Anthropic's paths the pool's own refusals take that format's
 error shape — `{"type": "error", "error": {"type", "message"}}` — with `reason`, `detail` and
 `retry_after_s` beside it.
 

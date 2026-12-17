@@ -372,3 +372,76 @@ def test_each_direction_carries_tools_and_refuses_what_it_cannot():
     with pytest.raises(Unsupported, match="web_search"):
         anthropic_to_openai_request(json.dumps({"model": "g", "max_tokens": 5, "messages": HI,
                                                 "tools": [{"type": "web_search_20250305", "name": "web_search"}]}).encode())
+
+
+# --- a JSON schema asked of Claude in OpenAI's format: Anthropic's structured output (DJSON-SCHEMA-TOOL) ---
+
+SCHEMA = {"type": "object", "properties": {"city": {"type": "string"}, "warm": {"type": "boolean"}},
+          "required": ["city", "warm"], "additionalProperties": False}
+
+
+def shaped(strict=True):
+    return {"type": "json_schema", "json_schema": {"name": "weather", "strict": strict, "schema": SCHEMA}}
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_json_schema_reaches_claude_as_its_structured_output_and_comes_back_as_the_messages_text(
+        pool, provider, strict):
+    fake, _ = provider
+    answer = chat(pool, {"model": "claude", "messages": HI, "response_format": shaped(strict)})
+    assert answer.status_code == 200, answer.text
+    choice = answer.json()["choices"][0]
+    assert json.loads(choice["message"]["content"]) == {"city": "Paris", "warm": True}
+    assert choice["finish_reason"] == "stop" and "tool_calls" not in choice["message"]
+    assert answer.headers["x-gpm-translated"] == "/v1/messages -> /v1/chat/completions"
+    sent = fake.seen[-1]["body"]
+    assert sent["output_config"] == {"format": {"type": "json_schema", "schema": SCHEMA}}
+    assert "response_format" not in sent and "tools" not in sent and "tool_choice" not in sent
+    assert float(answer.headers["x-gpm-cost-usd"]) == pytest.approx(CLAUDE_COST)
+
+
+def test_a_streamed_json_schema_answer_arrives_as_openai_chunks_of_the_json(pool, provider):
+    fake, _ = provider
+    answer = chat(pool, {"model": "claude", "messages": HI, "response_format": shaped(), "stream": True})
+    assert answer.status_code == 200, answer.text
+    frames = [json.loads(line[6:]) for line in answer.text.splitlines() if line.startswith("data: {")]
+    text = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames if f.get("choices"))
+    assert json.loads(text) == {"city": "Paris", "warm": True}
+    assert [f["choices"][0]["finish_reason"] for f in frames if f.get("choices")][-1] == "stop"
+    assert fake.seen[-1]["body"]["output_config"]["format"]["schema"] == SCHEMA
+
+
+def test_a_json_schema_beside_tools_keeps_both(pool, provider):
+    fake, _ = provider
+    tools = [{"type": "function", "function": {"name": "weather", "parameters": {"type": "object"}}}]
+    answer = chat(pool, {"model": "claude", "messages": HI, "tools": tools, "response_format": shaped()})
+    assert answer.status_code == 200, answer.text
+    sent = fake.seen[-1]["body"]
+    assert sent["tools"][0]["name"] == "weather" and sent["output_config"]["format"]["type"] == "json_schema"
+
+
+@pytest.mark.parametrize("response_format, named", [
+    ({"type": "json_object"}, "response_format 'json_object'"),
+    ({"type": "json_schema", "json_schema": {"name": "x"}}, "response_format json_schema without a schema object"),
+    ({"type": "json_schema"}, "response_format json_schema without a schema object"),
+])
+def test_what_claude_cannot_be_held_to_is_refused_by_name_and_never_sent(pool, provider, response_format, named):
+    fake, _ = provider
+    sent = len(fake.seen)
+    refused = chat(pool, {"model": "claude", "messages": HI, "response_format": response_format})
+    assert refused.status_code == 400 and refused.json()["reason"] == "unsupported_feature"
+    assert named in refused.json()["detail"]
+    assert len(fake.seen) == sent
+
+
+def test_plain_text_asked_for_says_nothing_to_claude():
+    out, dropped = openai_to_anthropic_request(
+        b'{"model":"c","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"text"}}')
+    assert dropped == [] and "output_config" not in json.loads(out)
+
+
+def test_an_anthropic_format_request_asking_a_schema_is_read_as_one():
+    for body in (b'{"model":"c","output_config":{"format":{"type":"json_schema","schema":{}}}}',
+                 b'{"model":"c","output_format":{"type":"json_schema","schema":{}}}'):
+        assert anthropic_api.wants_schema("/v1/messages", body) is True
+    assert anthropic_api.wants_schema("/v1/messages", b'{"model":"c","output_config":{"effort":"low"}}') is False

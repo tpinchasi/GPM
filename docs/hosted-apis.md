@@ -158,7 +158,9 @@ account's to say: the first job tells you, in its error and in the console's eve
   every request that does not mark its own. Turn that off with *Settings → prompt caching*, or
   `cache_prompts: false` on the host. Cache reads and writes are metered at their own prices.
 - **Apps can use either API format with any model** (OpenAI's, or Anthropic's `/v1/messages`).
-  The pool translates where the model is served in the other format.
+  The pool translates where the model is served in the other format. A JSON schema asked of
+  Claude in OpenAI's format (`response_format: {type: json_schema}`) is sent as Anthropic's
+  structured output, `output_config.format`, and comes back as the message's text.
 - **Ollama's cloud is reached only as a hosted API**, priced and budgeted like any other. An
   Ollama on your machines never serves a `:cloud` model, so nothing reaches Ollama's cloud
   without a budget counting it.
