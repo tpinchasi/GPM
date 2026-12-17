@@ -5,11 +5,11 @@ with Docker never touched. Against stand-ins for Docker and the hub."""
 
 import asyncio
 import json
-import threading
 from http.server import ThreadingHTTPServer
 
 import httpx
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_agent import modelhub
 from gpm_agent.container_engine import WEIGHTS_MOUNT, ContainerFacts, weights_directory
 from gpm_agent.settings import Settings, SettingsError
@@ -163,7 +163,7 @@ def test_on_a_machine_that_is_the_image_the_agent_fetches_and_never_calls_docker
     assert waiting["models_loaded"] == [], "loaded only once its server, started by the start-up script, answers"
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Predictor)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    serve_in_thread(server)
     try:
         async def answered():
             async with httpx.AsyncClient(base_url=settings.engine_url, timeout=10) as client:

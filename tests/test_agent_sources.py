@@ -35,6 +35,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from fakes.serving import serve_in_thread
 from gpm_agent import cli, installs, modelhub, sources, vllm_install, whisper_build
 from gpm_agent import platform as host_platform
 from gpm_agent.ollama_server import OllamaServer
@@ -131,7 +132,7 @@ class Mirror:
         self.server.handle_error = lambda request, address: None
         self.port = self.server.server_address[1]
         self.url = f"https://127.0.0.1:{self.port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        serve_in_thread(self.server)
 
     def json(self, path: str, body: object) -> None:
         self.routes[path] = (200, "application/json", json.dumps(body).encode())

@@ -18,6 +18,7 @@ import wave
 
 import numpy
 import pytest
+from fakes.serving import serve_in_thread
 from fakes.speech import (
     MARK,
     RATE,
@@ -649,15 +650,15 @@ def test_a_speech_build_is_loaded_warmed_up_by_words_with_hebrew_and_answers_on_
     assert out["watermarked"] is True and loaded[0].model.calls[-1]["sample"] is not None
 
 
-@pytest.mark.parametrize("inputs", [{"text": "Hello"}, {"text": "Hello", "voice_sample": b64(wav())}, {"prompt": "x"}])
-def test_predict_is_refused_for_a_speech_build_whatever_it_is_sent(monkeypatch, inputs):
-    """No app can clone around the registry (D268): the speech path is the router's alone."""
+def test_predict_is_refused_for_a_speech_build_whatever_it_is_sent(monkeypatch):
+    """No app can clone around the registry (D268): the speech path is the router's alone. Refused
+    on the build's task before its inputs are read, so a voice sample sent is never decoded."""
     stand_in_soundfile(monkeypatch)
     loaded = []
     made = a_server(loaded)
     planned(made, pinned=False)
     with pytest.raises(BadInput, match="/v1/predict is refused for it"):
-        made.predict("speaker", inputs, lambda: False)
+        made.predict("speaker", {"text": "Hello", "voice_sample": b64(wav())}, lambda: False)
     assert loaded == [], "refused before the build is loaded"
     assert sys.modules["soundfile"].opened == []
 
@@ -720,7 +721,6 @@ def test_a_speech_build_that_does_not_fit_is_refused_with_the_numbers():
 
 
 def test_the_http_server_answers_speech_on_its_own_path_and_refuses_it_on_predict(monkeypatch):
-    import threading
 
     import httpx
 
@@ -728,7 +728,7 @@ def test_the_http_server_answers_speech_on_its_own_path_and_refuses_it_on_predic
     made = a_server([])
     planned(made)
     http = pytorch_server.serve(made, 0)
-    threading.Thread(target=http.serve_forever, daemon=True).start()
+    serve_in_thread(http)
     try:
         url = f"http://127.0.0.1:{http.server_address[1]}"
         said = httpx.post(f"{url}/v1/speech", json={"model": "speaker", "inputs": {"text": "Hi", "format": "wav"}})

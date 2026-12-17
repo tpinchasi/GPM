@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_agent import cli, installs, whisper_build
 from gpm_agent import platform as host_platform
 from gpm_agent.app import create_app
@@ -1014,7 +1015,7 @@ async def test_something_else_on_the_port_refuses_installs_and_is_never_touched(
             pass
 
     other = ThreadingHTTPServer(("127.0.0.1", rig.port), Other)
-    threading.Thread(target=other.serve_forever, daemon=True).start()
+    serve_in_thread(other)
     try:
         rig.publish(V1, C1)
         with pytest.raises(installs.Refused) as refused:

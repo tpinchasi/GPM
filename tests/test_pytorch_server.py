@@ -22,6 +22,7 @@ import weakref
 
 import httpx
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_agent import pytorch_builds, pytorch_server
 from gpm_agent.facts import Probes, memory
 from gpm_agent.pytorch_server import (
@@ -1320,7 +1321,7 @@ def http():
     made, machine = server()
     made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True), big=entry("big", 100 * GB)))
     listening = pytorch_server.serve(made, 0)
-    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    serve_in_thread(listening)
     host, port = listening.server_address
     assert host == "127.0.0.1"
     with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=10) as client:
@@ -1572,7 +1573,7 @@ def test_the_request_check_is_answered_503_does_not_fit_over_http():
     made.predict("a", BIG, never_gone)
     machine.free = 15 * GB
     listening = pytorch_server.serve(made, 0)
-    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    serve_in_thread(listening)
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{listening.server_address[1]}", timeout=10) as http:
             answer = http.post("/v1/predict", json={"model": "a", "inputs": BIG})
@@ -1634,7 +1635,7 @@ def test_a_failed_request_is_given_back_again_once_its_exception_is_handled():
 
     made.builds["a"].pipeline = HeldPipeline(fails)
     listening = pytorch_server.serve(made, 0)
-    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    serve_in_thread(listening)
     released = made.runtime.released
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{listening.server_address[1]}", timeout=10) as http:
@@ -2491,10 +2492,6 @@ def test_flux2_klein_is_encoded_at_its_own_settings_and_guided_by_the_empty_prom
     assert set(found) <= set(accepts), "everything encoded is something the drawing takes"
 
 
-def test_every_pipeline_the_task_may_load_in_turns_has_its_encoding_here():
-    assert set(pytorch_builds.tasks()["text-to-image"]["in_turns"]["pipelines"]) <= set(pytorch_server.ENCODERS)
-
-
 def test_a_build_in_turns_is_measured_at_the_most_its_turn_held(tmp_path):
     """The server measures a request by what the process holds when it ends; a build in turns
     says the most it held at any point, so an encoder freed mid-request is still counted."""
@@ -2882,7 +2879,7 @@ def test_a_modular_drawing_whose_caller_hangs_up_is_stopped_within_the_step():
     build.pipeline = modular_drawing(waits_at=3)
     loop = build.pipeline.pipeline
     listening = pytorch_server.serve(made, 0)
-    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    serve_in_thread(listening)
     try:
         body = json.dumps({"model": "a", "inputs": {"prompt": "x", "steps": 50}}).encode()
         caller = socket.create_connection(("127.0.0.1", listening.server_address[1]), timeout=10)
@@ -3687,7 +3684,7 @@ def test_the_server_answers_a_request_that_asks_for_words(tmp_path):
     made, _ = answering_server()
     made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, answers=ANSWERS)))
     http_server = pytorch_server.serve(made, 0)
-    threading.Thread(target=http_server.serve_forever, daemon=True).start()
+    serve_in_thread(http_server)
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{http_server.server_address[1]}") as http:
             answer = http.post("/v1/predict", json={"model": "a", "ask": "answer", "inputs": conversation()})

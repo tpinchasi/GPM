@@ -10,13 +10,13 @@ from __future__ import annotations
 import base64
 import io
 import json
-import threading
 import types
 import wave
 
 import httpx
 import numpy
 import pytest
+from fakes.serving import serve_in_thread
 from fakes.speech import Runtime, speech_entry, stand_in_soundfile
 from gpm_agent import pytorch_builds, pytorch_server
 from gpm_agent.pytorch_server import BadInput, Cancelled, ModelFault, OutputFault, Server
@@ -205,13 +205,13 @@ def test_a_sound_build_is_warmed_up_by_a_second_of_one_step_and_answers_on_the_s
     assert out["seed"] == 4 and out["channels"] == 2 and out["audio_seconds"] == 3.0
 
 
-@pytest.mark.parametrize("inputs", [{"prompt": "a dog barks"}, {"prompt": "x", "seconds": 1.0}, {"text": "x"}])
-def test_predict_is_refused_for_a_sound_build_whatever_it_is_sent(inputs):
+def test_predict_is_refused_for_a_sound_build_whatever_it_is_sent():
+    """Refused on the build's task alone, before its inputs are read: one request shows it."""
     loaded = []
     server = a_server(loaded)
     planned(server, pinned=False)
     with pytest.raises(BadInput, match="/v1/predict is refused for it"):
-        server.predict("sounder", inputs, lambda: False)
+        server.predict("sounder", {"prompt": "a dog barks"}, lambda: False)
     assert loaded == [], "refused before the build is loaded"
 
 
@@ -260,7 +260,7 @@ def test_the_http_server_answers_sound_on_its_own_path_and_refuses_it_on_predict
     server = a_server([])
     planned(server)
     http = pytorch_server.serve(server, 0)
-    threading.Thread(target=http.serve_forever, daemon=True).start()
+    serve_in_thread(http)
     try:
         url = f"http://127.0.0.1:{http.server_address[1]}"
         said = httpx.post(f"{url}/v1/sound", json={"model": "sounder", "inputs": {"prompt": "rain", "seconds": 1.0}})

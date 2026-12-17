@@ -31,6 +31,7 @@ from typing import Optional
 
 import httpx
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_agent import cli, installs
 from gpm_agent import platform as host_platform
 from gpm_agent.app import create_app
@@ -1300,7 +1301,7 @@ async def test_a_server_the_agent_did_not_start_is_reported_and_never_touched(ri
             pass
 
     theirs = ThreadingHTTPServer(("127.0.0.1", rig.port), Theirs)
-    threading.Thread(target=theirs.serve_forever, daemon=True).start()
+    serve_in_thread(theirs)
     try:
         rig.release(V1)
         for switch in (False, True):

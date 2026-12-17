@@ -8,13 +8,13 @@ silent, and does not while work is happening" is checked rather than assumed.
 import json
 import re
 import subprocess
-import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 from fakes.fake_ollama import unused_port
+from fakes.serving import serve_in_thread
 from gpm_server.config import PoolConfig
 from gpm_server.db import Database
 from gpm_server.deadman import (
@@ -48,7 +48,7 @@ class Terminations:
                 pass
 
         self._server = HTTPServer(("127.0.0.1", self.port), Handler)
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        serve_in_thread(self._server)
 
     @property
     def url(self) -> str:

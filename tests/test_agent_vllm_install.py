@@ -21,12 +21,12 @@ import os
 import socketserver
 import subprocess
 import sys
-import threading
 import zipfile
 from pathlib import Path
 from typing import Optional
 
 import pytest
+from fakes.serving import serve_in_thread
 from gpm_agent import installs, vllm_install
 from gpm_agent import platform as host_platform
 from gpm_agent.installs import Installer, InstallRefused, Target
@@ -617,7 +617,7 @@ async def test_pip_holds_every_wheel_of_the_set_before_it_installs_any(tmp_path)
             pass
 
     server = socketserver.TCPServer(("127.0.0.1", 0), Index)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    serve_in_thread(server)
     try:
         vllm_source = VllmSource(
             LINUX_X86, sets=[locked(requirements=requirements)], cards=lambda: [AMPERE], glibc=lambda: "2.35",

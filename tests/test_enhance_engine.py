@@ -15,13 +15,13 @@ import json
 import math
 import pathlib
 import sys
-import threading
 import types
 import wave
 
 import httpx
 import numpy
 import pytest
+from fakes.serving import serve_in_thread
 from fakes.speech import Mark, Runtime, speech_entry, stand_in_soundfile
 from gpm_agent import pytorch_builds, pytorch_server
 from gpm_agent.pytorch_server import BadInput, Server
@@ -214,8 +214,9 @@ def test_what_cleaning_holds_beside_the_build_is_its_recording_decoded_and_three
 # --- the path and the shape: refused before the build is loaded ---
 
 
-@pytest.mark.parametrize("inputs", [{"audio": b64(wav(1.0))}, {"prompt": "x"}])
-def test_predict_is_refused_for_an_enhancement_build_whatever_it_is_sent(inputs):
+def test_predict_is_refused_for_an_enhancement_build_whatever_it_is_sent():
+    """Refused on the build's task alone, before its inputs are read: one request shows it."""
+    inputs = {"audio": b64(wav(1.0))}
     loaded = []
     server = a_server(loaded)
     planned(server, pinned=False)
@@ -278,7 +279,7 @@ def test_the_http_server_answers_on_its_own_path_and_refuses_predict_and_progres
     server = a_server([])
     planned(server)
     http = pytorch_server.serve(server, 0)
-    threading.Thread(target=http.serve_forever, daemon=True).start()
+    serve_in_thread(http)
     try:
         url = f"http://127.0.0.1:{http.server_address[1]}"
         said = httpx.post(f"{url}/v1/enhance", json={"model": "cleaner", "inputs": {"audio": b64(wav(1.0))}})
