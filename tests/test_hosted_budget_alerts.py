@@ -28,10 +28,12 @@ def spend(db: Database, dollars: float, *, workload=None, ts=None) -> None:
                (ts if ts is not None else NOW, uuid.uuid4().hex, workload, dollars))
 
 
-def refuse(db: Database, *, workload=None, ts=None) -> None:
-    """A request the router refused for the budget, as it records one."""
-    db.execute("INSERT INTO request_log (ts, request_id, outcome, workload, reason) "
-               "VALUES (?, ?, 'rejected', ?, 'hosted_budget_spent')", (ts if ts is not None else NOW, uuid.uuid4().hex, workload))
+def refuse(db: Database, limit, *, workload=None, ts=None) -> None:
+    """A request the router refused for the budget, by the limit that refused it, as it records one
+    (`limit` None: a refusal from before rows said their limit)."""
+    db.execute("INSERT INTO request_log (ts, request_id, outcome, workload, reason, budget_limit) "
+               "VALUES (?, ?, 'rejected', ?, 'hosted_budget_spent', ?)",
+               (ts if ts is not None else NOW, uuid.uuid4().hex, workload, limit))
 
 
 def events(db: Database, kind=None):
@@ -85,44 +87,78 @@ def test_the_limit_reached_is_said_once_and_a_level_passed_with_it_is_not_said_a
     assert latest["kind"] == REACHED and latest["numbers"]["period"] == "2026-12-18"
 
 
-def test_a_refusal_for_the_budget_past_the_alert_share_is_the_limit_reached(tmp_path):
+def test_a_refusal_by_the_days_limit_is_the_day_reached(tmp_path):
     alerts, db = parts(tmp_path, {"per_day": 1.0, "per_month": 10.0})
     spend(db, 0.85)
-    refuse(db)
-    refuse(db)
-    assert alerts.pass_once(NOW) == 1, "the day's: the month's is far from its limit, and the day accounts for it"
+    refuse(db, "per_day")
+    refuse(db, "per_day")
+    assert alerts.pass_once(NOW) == 1, "the day's alone: the month refused nothing"
     (said,) = events(db)
     assert said["kind"] == REACHED and said["numbers"]["limit"] == "per_day"
     assert said["numbers"]["refused"] == 2 and said["numbers"]["by_refusal"] is True
     assert said["numbers"]["spent_usd"] == pytest.approx(0.85) and said["numbers"]["limit_usd"] == 1.0
-    assert said["numbers"]["share"] == pytest.approx(0.85) and "2 request(s) refused" in said["summary"]
-    refuse(db)
+    assert said["numbers"]["share"] == pytest.approx(0.85) and "2 request(s) refused by it" in said["summary"]
+    refuse(db, "per_day")
     assert alerts.pass_once(NOW) == 0, "once a period"
 
 
-def test_a_refusal_far_below_the_limits_is_a_requests_own_size_and_says_nothing(tmp_path):
-    alerts, db = parts(tmp_path, {"per_request": 0.1, "per_day": 1.0})
-    spend(db, 0.2)
-    refuse(db)
+def test_several_days_of_day_limit_refusals_never_make_the_month_reached(tmp_path):
+    alerts, db = parts(tmp_path, {"per_day": 1.0, "per_month": 10.0})
+    for day in range(1, 10):  # $0.95 a day for nine days, each day refused by its own limit
+        moment = datetime.datetime(2026, 12, day, 18, tzinfo=UTC).timestamp()
+        spend(db, 0.95, ts=moment)
+        refuse(db, "per_day", ts=moment)
+        alerts.pass_once(moment)
+    said = events(db)
+    assert {e["numbers"]["limit"] for e in said} == {"per_day", "per_month"}
+    month = [e for e in said if e["numbers"]["limit"] == "per_month"]
+    assert [e["kind"] for e in month] == [ALERT], "past 80% of the month, never reached by the day's refusals"
+    assert sum(1 for e in said if e["kind"] == REACHED) == 9, "each day's own"
+
+
+def test_a_refusal_by_the_months_limit_is_the_month_reached_even_while_the_day_is_near(tmp_path):
+    alerts, db = parts(tmp_path, {"per_day": 1.0, "per_month": 10.0})
+    spend(db, 8.0, ts=datetime.datetime(2026, 12, 3, tzinfo=UTC).timestamp())
+    spend(db, 0.85)
+    refuse(db, "per_month")
+    alerts.pass_once(NOW)
+    by_limit = {e["numbers"]["limit"]: e for e in events(db)}
+    assert by_limit["per_month"]["kind"] == REACHED and by_limit["per_month"]["numbers"]["refused"] == 1
+    assert by_limit["per_day"]["kind"] == ALERT, "the day is near its limit, and refused nothing"
+
+
+@pytest.mark.parametrize("limit", ["per_request", None, "hosted-cover/per_day"])
+def test_a_refusal_by_per_request_or_by_no_known_limit_never_counts(tmp_path, limit):
+    alerts, db = parts(tmp_path, {"per_request": 0.1, "per_day": 1.0, "per_month": 10.0})
+    spend(db, 0.5)
+    refuse(db, limit)
     assert alerts.pass_once(NOW) == 0
 
 
-def test_a_refusal_the_day_cannot_account_for_is_the_months(tmp_path):
-    alerts, db = parts(tmp_path, {"per_day": 100.0, "per_month": 10.0})
-    spend(db, 8.5, ts=datetime.datetime(2026, 12, 3, tzinfo=UTC).timestamp())
-    refuse(db)
-    assert alerts.pass_once(NOW) == 1
-    (said,) = events(db)
-    assert said["kind"] == REACHED and said["numbers"]["limit"] == "per_month" and said["numbers"]["refused"] == 1
+def test_a_month_event_outlives_a_weeks_pruning_and_is_not_said_again(tmp_path):
+    from gpm_server.stats import Stats
+
+    alerts, db = parts(tmp_path, {"per_month": 10.0})
+    early = datetime.datetime(2026, 12, 2, tzinfo=UTC).timestamp()
+    spend(db, 8.5, ts=early)
+    assert alerts.pass_once(early) == 1
+    late = datetime.datetime(2026, 12, 28, tzinfo=UTC).timestamp()
+    stats = Stats(db, lambda: alerts.supervisor.config.model_copy(update={
+        "stats": alerts.supervisor.config.stats.model_copy(update={"keep_requests_days": 7})}))
+    stats.roll_up()
+    stats.prune(late)
+    assert [e["kind"] for e in events(db)] == [ALERT], "kept past the week"
+    assert alerts.pass_once(late) == 0, "and not said again"
 
 
 def test_the_reads_use_their_own_indexes(tmp_path):
     _, db = parts(tmp_path, {"per_day": 1.0})
     for query, index in (("SELECT SUM(cost_usd) FROM request_log WHERE workload IS ? AND ts >= ? AND cost_usd > 0",
                           "request_log_costed"),
-                         ("SELECT COUNT(*) FROM request_log WHERE workload IS ? AND ts >= ? "
+                         ("SELECT COUNT(*) FROM request_log WHERE workload IS ? AND budget_limit = ? AND ts >= ? "
                           "AND reason = 'hosted_budget_spent'", "request_log_budget_spent")):
-        plan = " ".join(str(tuple(row)) for row in db.query("EXPLAIN QUERY PLAN " + query, (None, NOW)))
+        args = (None, NOW) if "budget_limit" not in query else (None, "per_day", NOW)
+        plan = " ".join(str(tuple(row)) for row in db.query("EXPLAIN QUERY PLAN " + query, args))
         assert index in plan, plan
 
 

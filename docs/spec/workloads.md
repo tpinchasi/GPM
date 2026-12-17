@@ -493,12 +493,14 @@ pool.workload(
   `period` (`2026-12-17`, `2026-12`), `limit_usd`, `spent_usd`, `share`, `alert_at`. The router
   holds each request's worst case, so a limit stops requests before what was spent reaches it
   exactly: a limit is also **reached by refusal** once the router has refused a request of that
-  workload for its budget in the period (the request log's `hosted_budget_spent`, read through a
-  partial index) while what was spent there is past 0.8 of the limit, or the budget's own
-  `alert_at` if lower — a refusal far below it was the request's own size against `per_request`
-  — and a refusal the day's limit accounts for is not taken for the month's too. A
-  `hosted_budget_reached` also says `refused` (that workload's refusals in the period) and
-  `by_refusal` (whether they, not spending, made it). They are read from
+  workload by that exact limit in its period. The router records the refusing limit on the
+  request log's refused row (`budget_limit`: `per_request`, `per_day`, `per_month`, or
+  `<source>/<limit>` for a serving plan's named source; the reason stays `hosted_budget_spent`),
+  read through a partial index; a `per_request` refusal never counts (it is one request's size),
+  and a row with no limit counts for nothing. A `hosted_budget_reached` also says `refused`
+  (those refusals in the period) and `by_refusal` (whether they, not spending, made it). Both
+  event kinds are kept by statistics pruning as long as costed request rows are (about a month),
+  so a month's event is never said twice. They are read from
   `GET /pool/events?kind=…` and the console's event list; **the pool calls nothing** — no webhook,
   no message to an app (the pool never calls into an app). A rented burst's budget takes no
   `alert_at`: its spending is its lease's.

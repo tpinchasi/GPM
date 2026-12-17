@@ -727,6 +727,10 @@ _ADDED_COLUMNS = {
         # What the app attributed the request to (`X-GPM-Tag`, D370): opaque to the pool,
         # read by nothing that routes, keeps or admits. NULL: none sent, and every row from before.
         ("tag", "TEXT"),
+        # Which limit of its budget turned a request away `hosted_budget_spent` (DBUDGET-THRESHOLD):
+        # `per_request`, `per_day` or `per_month` — of a serving plan's source, `<source>/<limit>`;
+        # NULL on every other row, and on refusals from before.
+        ("budget_limit", "TEXT"),
     ],
     "hosts": [
         ("available", "TEXT NOT NULL DEFAULT '[]'"),
@@ -880,7 +884,7 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     # (DBUDGET-THRESHOLD): only the rows that cost something, and only the refusals, are indexed.
     conn.execute("CREATE INDEX IF NOT EXISTS request_log_costed ON request_log (workload, ts, cost_usd) "
                  "WHERE cost_usd > 0")
-    conn.execute("CREATE INDEX IF NOT EXISTS request_log_budget_spent ON request_log (workload, ts) "
+    conn.execute("CREATE INDEX IF NOT EXISTS request_log_budget_spent ON request_log (workload, budget_limit, ts) "
                  "WHERE reason = 'hosted_budget_spent'")
 
 
@@ -974,6 +978,8 @@ class RequestRecord:
     whole: Optional[bool] = None
     #: What the app attributed it to (`X-GPM-Tag`, D370); None where it sent none.
     tag: Optional[str] = None
+    #: The budget's limit that refused it, on a `hosted_budget_spent` refusal (DBUDGET-THRESHOLD).
+    budget_limit: Optional[str] = None
 
 
 class RequestLog:
@@ -988,8 +994,8 @@ class RequestLog:
                 model_served, runtime_class, queue_wait_ms, latency_ms, status_code,
                 outcome, reason, tokens_out, generate_ms, workload, borrowed, concurrency, model_concurrency,
                 kind, request_bytes, tokens_in, cost_usd, app, priority, keep_on, route, budget, cache, detail,
-                whole, tag
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                whole, tag, budget_limit
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.ts,
@@ -1024,6 +1030,7 @@ class RequestLog:
                 record.detail,
                 None if record.whole is None else int(record.whole),
                 record.tag,
+                record.budget_limit,
             ),
         )
 

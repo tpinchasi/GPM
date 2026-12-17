@@ -104,24 +104,36 @@ class HostedBudgets:
     def hold(self, workload: Optional[str], budget: Optional[Budget], amount: float,
              now: Optional[float] = None, *, budget_id: str = "",
              total: Optional[dict[str, float]] = None, route: Optional[str] = None,
-             capped: bool = False) -> Optional[Hold]:
+             capped: bool = False, refused: Optional[list[str]] = None) -> Optional[Hold]:
         """Hold `amount` against every limit of `budget` (kept as `budget_id`) and of the
-        workload's hosted `total`, where it has one; or None where any would be passed."""
+        workload's hosted `total`, where it has one; or None where any would be passed — and then
+        the limit that refused it appended to `refused`, where given (DBUDGET-THRESHOLD):
+        `per_request`, `per_day`, `per_month`, a serving plan's source's as `<source>/<limit>`."""
         if budget is None:
             return None
         day, month = day_and_month(now)
         # A workload's one budget (no plan) bounds everything it spends, as it always did.
         counted = budget_id or self._TOTAL
+
+        def no(limit: str) -> None:
+            if refused is not None:
+                refused.append(f"{budget_id}/{limit}" if budget_id else limit)
+            return None
+
         with self._lock:
             if budget.per_request is not None and amount > budget.per_request:
-                return None
+                return no("per_request")
             if budget.per_day is not None and self._used(workload, counted, day) + amount > budget.per_day:
-                return None
+                return no("per_day")
             if budget.per_month is not None and self._used(workload, counted, month) + amount > budget.per_month:
-                return None
+                return no("per_month")
             if total is not None:
-                for period, limit in ((day, total.get("per_day")), (month, total.get("per_month"))):
+                for period, name in ((day, "per_day"), (month, "per_month")):
+                    limit = total.get(name)
                     if limit is not None and self._used(workload, self._TOTAL, period) + amount > limit:
+                        # The workload's total over all its sources: its own limit, by its plain name.
+                        if refused is not None:
+                            refused.append(name)
                         return None
             ids = {budget_id, self._TOTAL}
             for period in (day, month):

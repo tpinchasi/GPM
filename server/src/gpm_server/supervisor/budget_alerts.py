@@ -6,10 +6,10 @@ and, for each of its day's and month's limits, records one event when what it sp
 reaches the budget's `alert_at` share of the limit (`hosted_budget_alert`), and one when it
 reaches the limit itself (`hosted_budget_reached`). The router holds each request's worst case,
 so it refuses (`hosted_budget_spent`) before what was spent reaches a limit exactly: a limit is
-also taken as reached once the router has refused a request of that workload in the period while
-what was spent there is past the alert share (0.8, or the budget's own if lower) — a refusal far
-below it was a request's own size against `per_request`, not the period's limit — and a refusal
-the day's limit accounts for is not taken for the month's too. Each is recorded once a period for each
+also taken as reached once the router has refused a request of that workload by that very limit
+in its period — the request log's row says which limit refused it (`budget_limit`). A refusal by
+`per_request` is a request's own size and never counts; a refusal recorded before rows said their
+limit counts for nothing. Each is recorded once a period for each
 limit: the event log is what says it was, so a restarted supervisor says nothing twice. A level
 passed together with a higher one is said once, by the higher.
 
@@ -66,15 +66,15 @@ class BudgetAlerts:
                 log.warning("workload %s's hosted budget could not be read for its alerts", workload.name)
         return found
 
-    def _read(self, workload: Optional[str], since: float) -> tuple[float, int]:
-        """(dollars spent, requests refused for the budget) of one workload since a moment — each
-        from its own partial index (db.py), so a pass never reads the whole log."""
+    def _read(self, workload: Optional[str], limit: str, since: float) -> tuple[float, int]:
+        """(dollars spent, requests refused by this very limit) of one workload since a moment —
+        each from its own partial index (db.py), so a pass never reads the whole log."""
         spent = self.supervisor.db.query(
             "SELECT SUM(cost_usd) AS spent FROM request_log WHERE workload IS ? AND ts >= ? AND cost_usd > 0",
             (workload, since))[0]["spent"]
         refused = self.supervisor.db.query(
-            "SELECT COUNT(*) AS n FROM request_log WHERE workload IS ? AND ts >= ? AND reason = 'hosted_budget_spent'",
-            (workload, since))[0]["n"]
+            "SELECT COUNT(*) AS n FROM request_log WHERE workload IS ? AND budget_limit = ? AND ts >= ? "
+            "AND reason = 'hosted_budget_spent'", (workload, limit, since))[0]["n"]
         return float(spent or 0.0), int(refused or 0)
 
     def _said(self, since: float) -> set[tuple[str, Optional[str], str, str]]:
@@ -101,20 +101,14 @@ class BudgetAlerts:
         month_start = spans["per_month"][1]
         said = self._said(month_start)
         recorded = 0
-        # A refusal is taken for a limit's only where what was spent there is past this share (or the
-        # budget's own, if lower): below it, the refused request was too large for `per_request`.
         for workload, budget in budgets:
-            explained = False  # a refusal the day's limit accounts for is not the month's too
             for limit, (period, start) in spans.items():
                 most = getattr(budget, limit)
                 if most is None:
                     continue
-                used, refused = self._read(workload, start)
+                used, refused = self._read(workload, limit, start)
                 share = used / most
-                near = share >= budget.alert_share
-                by_refusal = bool(refused) and not explained and share >= min(budget.alert_share, Budget.ALERT_AT)
-                explained = explained or by_refusal or share >= 1.0
-                kind = REACHED if share >= 1.0 or by_refusal else ALERT if near else None
+                kind = REACHED if share >= 1.0 or refused else ALERT if share >= budget.alert_share else None
                 if kind is None:
                     continue
                 if (kind, workload, limit, period) in said or (REACHED, workload, limit, period) in said:
@@ -122,7 +116,7 @@ class BudgetAlerts:
                 whose = f"workload {workload!r}'s" if workload is not None else "the pool's shared"
                 words = "a day" if limit == "per_day" else "a month"
                 if kind == REACHED:
-                    why = (f"; {refused} request(s) refused for it" if refused else "") + \
+                    why = (f"; {refused} request(s) refused by it" if refused else "") + \
                         "; requests that find no machine wait for one until the next period"
                 else:
                     why = f", past its alert at {budget.alert_share:.0%}"
