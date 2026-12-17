@@ -526,7 +526,8 @@ def _translating(state: RouterState, path: str) -> frozenset[str]:
 def _takes_now(host: Any, model: str) -> bool:
     """Whether a host counts toward a model's `ready` (D362, D382): it is ready, holds the model,
     and — a hosted API — is not marked out of money, which the router would never send to until the
-    mark is cleared (D164, D188). Ready means the router would use it."""
+    mark is cleared (D164, D188). Other reasons dispatch may pass a hosted API by (no hosted burst,
+    a request kept off hosted APIs, a serving plan's choice) are not read here."""
     return (host.state is HostState.READY and host.serves(model)
             and not (host.hosted and host.out_of_funds is not None))
 
@@ -1671,12 +1672,18 @@ def create_app(
             )
         # A host is ready while any of its models is (D277): each model asks its own.
         own = {m for m in models if any(h.workload == name and _takes_now(h, m) for h in state.hosts)}
-        lent = set(waiting_for if borrowing else []) | {m for m in models if _hosted_alone(name, m)}
+        alone = {m for m in models if _hosted_alone(name, m)}
+        lent = set(waiting_for if borrowing else [])
 
         def serves_now(model: str) -> bool:
-            # Its own ready machine holds it; or, while it borrows or a hosted API alone serves it,
-            # a ready one of the shared workload's may take it.
-            return model in own or (model in lent and _shared_serves_now(model))
+            # Its own ready machine holds it; while it borrows, a ready one of the shared
+            # workload's may take it; a model hosted APIs alone serve counts only a shared hosted
+            # API, never a shared machine, which dispatch would not send it to (D165, D382).
+            if model in own:
+                return True
+            if model in alone:
+                return any(h.workload is None and h.hosted and _takes_now(h, model) for h in state.hosts)
+            return model in lent and _shared_serves_now(model)
 
         return JSONResponse(
             {

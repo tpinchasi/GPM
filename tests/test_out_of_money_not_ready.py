@@ -1,6 +1,5 @@
 """A model served only by a hosted API its provider said is out of money is not `ready` in
-`GET /pool/status`, and `best` moves to the next model on the operator's list (D382): ready means
-the router would use it. It reads ready again once the mark is cleared; a machine holding the
+`GET /pool/status`, and `best` moves to the next model on the operator's list (D382). It reads ready again once the mark is cleared; a machine holding the
 model keeps it ready.
 
 Through the real router, against a fake provider and a fake engine; nothing spends money.

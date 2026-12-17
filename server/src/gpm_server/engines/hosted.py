@@ -104,7 +104,7 @@ def with_completion_limit(body: bytes) -> bytes:
     limit = request.pop("max_tokens")
     if "max_completion_tokens" not in request:
         request["max_completion_tokens"] = limit
-    return json.dumps(request, separators=(",", ":")).encode()
+    return json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode()
 
 
 def said(body: bytes) -> str:
