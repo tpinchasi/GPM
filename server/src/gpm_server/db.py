@@ -402,6 +402,41 @@ CREATE TABLE IF NOT EXISTS stats_options_hourly (
     PRIMARY KEY (hour, workload, app, model, kind, priority, keep_on, route)
 );
 
+-- Requests per UTC hour by what their app attributed them to (`X-GPM-Tag`, D370): the same
+-- counts again, folded from the same rows in the same transaction, so `by=tag` reads without
+-- changing either table's key. Rows folded before it have none here.
+CREATE TABLE IF NOT EXISTS stats_tags_hourly (
+    hour            INTEGER NOT NULL,
+    workload        TEXT NOT NULL,
+    app             TEXT NOT NULL,
+    model           TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    tag             TEXT NOT NULL,          -- '' none sent
+    requests        INTEGER NOT NULL DEFAULT 0,
+    ok              INTEGER NOT NULL DEFAULT 0,
+    rejected        INTEGER NOT NULL DEFAULT 0,
+    failed          INTEGER NOT NULL DEFAULT 0,
+    cancelled       INTEGER NOT NULL DEFAULT 0,
+    status_4xx      INTEGER NOT NULL DEFAULT 0,
+    status_5xx      INTEGER NOT NULL DEFAULT 0,
+    out_of_funds    INTEGER NOT NULL DEFAULT 0,
+    borrowed        INTEGER NOT NULL DEFAULT 0,
+    tokens_in       INTEGER NOT NULL DEFAULT 0,
+    tokens_out      INTEGER NOT NULL DEFAULT 0,
+    latency_n       INTEGER NOT NULL DEFAULT 0,
+    latency_sum_ms  REAL NOT NULL DEFAULT 0,
+    latency_max_ms  REAL NOT NULL DEFAULT 0,
+    latency_hist    TEXT NOT NULL DEFAULT '[]',
+    busy_ms         REAL NOT NULL DEFAULT 0,
+    queue_n         INTEGER NOT NULL DEFAULT 0,
+    queue_sum_ms    REAL NOT NULL DEFAULT 0,
+    cost_usd        REAL NOT NULL DEFAULT 0,
+    cache_hits      INTEGER NOT NULL DEFAULT 0,
+    cache_misses    INTEGER NOT NULL DEFAULT 0,
+    ok_cost_usd     REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour, workload, app, model, kind, tag)
+);
+
 -- What rented machines (and a workload's volumes) cost per UTC hour (D194): the spend ledger's
 -- running totals turned into what each hour added.
 CREATE TABLE IF NOT EXISTS stats_rented_hourly (
@@ -689,6 +724,9 @@ _ADDED_COLUMNS = {
         # engine sent nothing until it was done — or as a stream (0); NULL where no host was asked,
         # and every row from before. The wait for a whole answer is learned from these (D321).
         ("whole", "INTEGER"),
+        # What the app attributed the request to (`X-GPM-Tag`, D370): opaque to the pool,
+        # read by nothing that routes, keeps or admits. NULL: none sent, and every row from before.
+        ("tag", "TEXT"),
     ],
     "hosts": [
         ("available", "TEXT NOT NULL DEFAULT '[]'"),
@@ -794,6 +832,9 @@ _ADDED_COLUMNS = {
         # same transaction as the request log's row of it. NULL: not yet charged.
         ("charged_at", "REAL"),
         ("charged_usd", "REAL"),
+        # What the app attributed the job to (`X-GPM-Tag`, D370), carried to every request
+        # log row of the job — its charge included. NULL: none sent.
+        ("tag", "TEXT"),
     ],
     "host_counters": [
         # Of `busy`, how many serve a workload's request on a lent host (D115): load the shared
@@ -919,6 +960,8 @@ class RequestRecord:
     #: A host was asked for the answer whole (True) or as a stream (False); None where none was
     #: asked (D321).
     whole: Optional[bool] = None
+    #: What the app attributed it to (`X-GPM-Tag`, D370); None where it sent none.
+    tag: Optional[str] = None
 
 
 class RequestLog:
@@ -933,8 +976,8 @@ class RequestLog:
                 model_served, runtime_class, queue_wait_ms, latency_ms, status_code,
                 outcome, reason, tokens_out, generate_ms, workload, borrowed, concurrency, model_concurrency,
                 kind, request_bytes, tokens_in, cost_usd, app, priority, keep_on, route, budget, cache, detail,
-                whole
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                whole, tag
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.ts,
@@ -968,6 +1011,7 @@ class RequestLog:
                 record.cache,
                 record.detail,
                 None if record.whole is None else int(record.whole),
+                record.tag,
             ),
         )
 

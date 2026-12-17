@@ -3262,8 +3262,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
     @app.get("/pool/stats")
     async def stats(request: Request) -> JSONResponse:
         """Series and totals over a range: requests and how they ended, tokens, latency at p50 and
-        p95, cost split hosted and rented — per hour or day, per app, model, host, provider or kind,
-        narrowed by any of them. What is new in the logs is folded first, so the answer is current."""
+        p95, cost split hosted and rented — per hour or day, per app, model, host, provider, kind,
+        option, route or the app's own tag (D370), narrowed by any of the first six. What
+        is new in the logs is folded first, so the answer is current."""
         q = request.query_params
         now = time.time()
         try:
@@ -3282,10 +3283,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if to - start > 800 * 86400:
             return _error(400, "bad_request", "a view covers at most 800 days")
         by = q.get("by") or None
-        if by not in (None, "app", "model", "host", "provider", "kind", "priority", "keep_on", "route"):
-            return _error(400, "bad_request", "by is one of app, model, host, provider, kind, priority, keep_on, route")
+        if by not in (None, "app", "model", "host", "provider", "kind", "priority", "keep_on", "route", "tag"):
+            return _error(400, "bad_request", "by is one of app, model, host, provider, kind, priority, keep_on, route, tag")
         filters = {name: q.get(name) for name in ("workload", "app", "model", "host", "provider", "kind")}
-        if by in ("priority", "keep_on", "route") and (filters["host"] or filters["provider"]):
+        if by in ("priority", "keep_on", "route", "tag") and (filters["host"] or filters["provider"]):
             return _error(400, "bad_request", f"by={by} is counted per request, not per host: drop the host and "
                                               "provider filters")
 
@@ -3899,24 +3900,36 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                              "balance": balance})
 
     @app.get("/pool/spending")
-    async def spending() -> JSONResponse:
+    async def spending(request: Request) -> JSONResponse:
         """What hosted APIs and rented bursts have cost, today and this month (UTC): per workload
-        and provider, against each budget (D165, D166)."""
-        return JSONResponse(await asyncio.to_thread(spending_payload))
+        and provider, against each budget (D165, D166) — or, `by=tag`, per workload, named app and
+        the tag its app sent (D370)."""
+        by = request.query_params.get("by") or "provider"
+        if by not in ("provider", "tag"):
+            return _error(400, "bad_request", "by is provider or tag")
+        return JSONResponse(await asyncio.to_thread(spending_payload, by))
 
-    def spending_payload() -> dict[str, Any]:
+    def spending_payload(group: str = "provider") -> dict[str, Any]:
         from ..router.budgets import period_starts
 
         day, month = period_starts()
+        # By tag, a tag is its app's own: two apps' `tenant=42` are two customers, never one row.
+        columns = "workload, app, tag" if group == "tag" else "workload, host_id"
         rows = supervisor.db.query(
-            "SELECT workload, host_id, SUM(CASE WHEN ts >= ? THEN cost_usd ELSE 0 END) AS today, "
+            f"SELECT {columns}, SUM(CASE WHEN ts >= ? THEN cost_usd ELSE 0 END) AS today, "
             "SUM(cost_usd) AS this_month, SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) AS answers_today, "
             "COUNT(*) AS answers_this_month FROM request_log "
-            "WHERE ts >= ? AND cost_usd IS NOT NULL AND cost_usd > 0 GROUP BY workload, host_id "
+            f"WHERE ts >= ? AND cost_usd IS NOT NULL AND cost_usd > 0 GROUP BY {columns} "
             "ORDER BY this_month DESC",
             (day, day, month),
         )
-        by = [{"workload": r["workload"], "provider": r["host_id"], "today": round(r["today"] or 0.0, 6),
+
+        def named(r: Any) -> dict[str, Any]:
+            if group == "tag":
+                return {"workload": r["workload"], "app": r["app"], "tag": r["tag"]}
+            return {"workload": r["workload"], "provider": r["host_id"]}
+
+        by = [{**named(r), "today": round(r["today"] or 0.0, 6),
                "this_month": round(r["this_month"] or 0.0, 6), "answers_today": int(r["answers_today"] or 0),
                "answers_this_month": int(r["answers_this_month"] or 0)} for r in rows]
         spent: dict[Optional[str], list[float]] = {}
@@ -3962,7 +3975,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         return {
             "day_starts": day, "month_starts": month,
             "hosted": {"today": round(sum(r["today"] for r in by), 6),
-                       "this_month": round(sum(r["this_month"] for r in by), 6), "by": by, "budgets": budgets},
+                       "this_month": round(sum(r["this_month"] for r in by), 6), "grouped_by": group, "by": by,
+                       "budgets": budgets},
             "rented_bursts": bursts,
             "providers": providers,
         }

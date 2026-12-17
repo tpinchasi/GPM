@@ -3,12 +3,14 @@
 The request log is one row per request and the spend ledger one row per rented host per pass:
 fine for the questions the pool asks of the last minutes and hours, too much to keep for ever,
 and slow to sum over a month. So the **supervisor** — never the router, whose request path
-must stay free of anything slow — folds them, a batch at a time, into two hourly tables:
+must stay free of anything slow — folds them, a batch at a time, into hourly tables:
 
 - `stats_requests_hourly`: per UTC hour × workload × named app (D193) × model × host × provider ×
   kind — requests and how they ended, tokens in and out, latency as a sum and a **fixed-bucket
   histogram** (so a p50 or p95 can be read over any range, merged bucket by bucket), queue wait,
-  worker time, hosted cost.
+  worker time, hosted cost. The same counts by the request's options and route
+  (`stats_options_hourly`, S19) and by what its app attributed it to (`stats_tags_hourly`,
+  `X-GPM-Tag`, D370), each a table of its own so no key changes.
 - `stats_rented_hourly`: per UTC hour × host × lease × provider connection — what rented machines
   and a workload's volumes cost. The ledger holds **running totals** per host and source, not
   increments: each hour gets what the totals rose by in it.
@@ -74,6 +76,10 @@ _COUNTS = ("requests", "ok", "rejected", "failed", "cancelled", "status_4xx", "s
            "queue_sum_ms", "cost_usd", "cache_hits", "cache_misses", "ok_cost_usd")
 _REQUEST_KEY = ("hour", "workload", "app", "model", "host_id", "host_kind", "provider", "kind")
 _OPTIONS_KEY = ("hour", "workload", "app", "model", "kind", "priority", "keep_on", "route")
+_TAGS_KEY = ("hour", "workload", "app", "model", "kind", "tag")
+#: The groupings read from a table of their own, which has no host or provider (S19, D370).
+_PER_REQUEST = {"priority": "stats_options_hourly", "keep_on": "stats_options_hourly",
+                "route": "stats_options_hourly", "tag": "stats_tags_hourly"}
 
 
 def _count(row: dict[str, Any], r: Any) -> None:
@@ -271,7 +277,7 @@ class Stats:
         after = self._mark(_REQUESTS_MARK)
         rows = self.db.query(
             "SELECT id, ts, workload, app, model_requested, host_id, kind, outcome, status_code, reason, borrowed, "
-            "tokens_in, tokens_out, latency_ms, queue_wait_ms, cost_usd, priority, keep_on, route, cache "
+            "tokens_in, tokens_out, latency_ms, queue_wait_ms, cost_usd, priority, keep_on, route, cache, tag "
             "FROM request_log WHERE id > ? ORDER BY id LIMIT ?",
             (after, batch))
         if not rows:
@@ -281,6 +287,8 @@ class Stats:
         # The same rows by their options and route (S19, D201): a table of their own, so the
         # first table's key stays as it is.
         options: dict[tuple, dict[str, Any]] = {}
+        # And by what their app attributed them to (D370).
+        tags: dict[tuple, dict[str, Any]] = {}
         for r in rows:
             host_kind, provider = facts.get(r["host_id"] or "", ("", ""))
             hour = _hour(float(r["ts"]))
@@ -288,7 +296,9 @@ class Stats:
                    r["host_id"] or "", host_kind, provider, r["kind"] or "")
             by_options = (hour, r["workload"] or "", r["app"] or "", r["model_requested"] or "", r["kind"] or "",
                           r["priority"] or "", r["keep_on"] or "", r["route"] or "")
-            for table, k in ((folded, key), (options, by_options)):
+            by_tag = (hour, r["workload"] or "", r["app"] or "", r["model_requested"] or "", r["kind"] or "",
+                      r["tag"] or "")
+            for table, k in ((folded, key), (options, by_options), (tags, by_tag)):
                 row = table.get(k)
                 if row is None:
                     row = table[k] = {**{name: 0 for name in _COUNTS}, "latency_max_ms": 0.0,
@@ -299,7 +309,8 @@ class Stats:
             if self._mark_in(conn, _REQUESTS_MARK) != after:
                 return 0  # another caller folded these first
             for table, columns_of_key, found in (("stats_requests_hourly", _REQUEST_KEY, folded),
-                                                 ("stats_options_hourly", _OPTIONS_KEY, options)):
+                                                 ("stats_options_hourly", _OPTIONS_KEY, options),
+                                                 ("stats_tags_hourly", _TAGS_KEY, tags)):
                 for key, row in found.items():
                     where = " AND ".join(f"{name} = ?" for name in columns_of_key)
                     existing = conn.execute(
@@ -426,7 +437,8 @@ class Stats:
                     (spend_folded, cutoff), kept, batch, batches)
             if settings.keep_rollups_days is not None:
                 before = _hour(now - settings.keep_rollups_days * DAY_S)
-                for table in ("stats_requests_hourly", "stats_options_hourly", "stats_rented_hourly"):
+                for table in ("stats_requests_hourly", "stats_options_hourly", "stats_tags_hourly",
+                              "stats_rented_hourly"):
                     removed["stats"] += self._delete_behind_cursor(
                         table, f"SELECT rowid AS id FROM {table} WHERE rowid > ? AND hour < ? ORDER BY rowid LIMIT ?",
                         (before,), set(), batch, batches, column="rowid")
@@ -500,9 +512,9 @@ class Stats:
     def query(self, start: float, end: float, bucket: str = "hour", by: Optional[str] = None,
               filters: Optional[dict[str, Optional[str]]] = None) -> dict[str, Any]:
         """Series and totals over `[start, end)`, per `bucket` (`hour` or `day`, UTC), per `by`
-        (`app`, `model`, `host`, `provider`, `kind`, `priority`, `keep_on`, `route`, or None for the
-        pool as a whole). The last three read their own table (S19), which has no host or provider:
-        a host or provider filter on them is refused (ValueError)."""
+        (`app`, `model`, `host`, `provider`, `kind`, `priority`, `keep_on`, `route`, `tag`, or None
+        for the pool as a whole). The last four read a table of their own (S19, D370), which
+        has no host or provider: a host or provider filter on them is refused (ValueError)."""
         step = HOUR_S if bucket == "hour" else DAY_S
         first = int(start // step) * step
         buckets = list(range(first, int(end), step)) or [first]
@@ -517,7 +529,7 @@ class Stats:
         if "host" in filters:
             where.append("host_id = ?")
             params.append(filters["host"])
-        by_options = by in ("priority", "keep_on", "route")
+        by_options = by in _PER_REQUEST
         if by_options and any(name in filters for name in ("host", "provider")):
             raise ValueError(f"by={by} is counted per request, not per host: a host or provider filter does not "
                              "apply to it")
@@ -525,7 +537,7 @@ class Stats:
             where = [w for w in where if not w.startswith(("provider", "host_id"))]
             params = [first, int(end), *(stored[name] for name in ("workload", "app", "model", "kind") if name in stored)]
         request_rows = self.db.query(
-            f"SELECT * FROM {'stats_options_hourly' if by_options else 'stats_requests_hourly'} WHERE {' AND '.join(where)}",
+            f"SELECT * FROM {_PER_REQUEST.get(by or '', 'stats_requests_hourly')} WHERE {' AND '.join(where)}",
             tuple(params))
 
         # Rented cost is per host: it follows a filter on the workload, host or provider, and no
@@ -572,6 +584,15 @@ class Stats:
             if by == "route":
                 return ("route", r["route"]), {"key": {"route": r["route"] or None},
                                                "label": r["route"] or "(no host: refused before one was chosen)"}
+            if by == "tag":
+                # A tag is its app's own (D370): two apps that both say `tenant=42` mean two
+                # customers, so a series is a tag of one workload and named app, never merged.
+                workload, app, tag = r["workload"], r["app"], r["tag"]
+                owner = workload or app or "shared pool (configured app key)"
+                return ("tag", workload, app, tag), {
+                    "key": {"workload": workload or None, "app": app or None, "tag": tag or None},
+                    "label": f"{tag or '(no tag)'} · {owner}",
+                    "type": "workload" if workload else ("app" if app else "shared")}
             return ("all",), {"key": {}, "label": "the whole pool"}
 
         def series_of_rented(r: Any) -> Optional[tuple[tuple, dict[str, Any]]]:
@@ -588,8 +609,8 @@ class Stats:
                                                 "label": r["host_id"], "type": "rented"}
             if by == "provider":
                 return ("provider", "rented", r["connection"]), _provider_series("rented", r["connection"])
-            if by in ("model", "kind", "priority", "keep_on", "route"):
-                return None  # not split by model, kind, option or route: in the totals only
+            if by in ("model", "kind", "priority", "keep_on", "route", "tag"):
+                return None  # not split by model, kind, option, route or tag: in the totals only
             return ("all",), {"key": {}, "label": "the whole pool"}
 
         # What one answer of each model and kind took and cost on a machine over the whole range
@@ -655,8 +676,11 @@ class Stats:
             notes.append("rented machines' cost is per host, not per model or kind: it is in the totals only")
         elif by_options:
             notes.append(f"rented machines' cost is per host, not per {by}: it is in the totals only")
-        if by_options:
+        if by_options and by != "tag":
             notes.append(f"requests are split by {by} from gpm-server 0.47.0 on")
+        if by == "tag":
+            notes.append("requests are split by tag from the first version that keeps X-GPM-Tag on: those counted "
+                         "before it are not in this view; a tag is its app's own, so each is shown with its app")
         if by == "app":
             notes.append("a named app shares the shared pool's rented hosts with every other shared-pool app: their "
                          "cost is its own line")

@@ -1123,8 +1123,8 @@ def main(argv: list[str] | None = None) -> int:
 
     stats_cmd = subparsers.add_parser("stats", help="requests, errors, latency, tokens and cost over a range (D196)")
     stats_cmd.add_argument("--range", default="24h", help="24h, 7d, 30d …")
-    stats_cmd.add_argument("--by", choices=["app", "model", "host", "provider", "kind", "priority", "keep_on", "route"],
-                           default=None)
+    stats_cmd.add_argument("--by", choices=["app", "model", "host", "provider", "kind", "priority", "keep_on", "route",
+                                            "tag"], default=None)
     stats_cmd.add_argument("--bucket", choices=["hour", "day"], default=None)
     _pool_address(stats_cmd)
     stats_cmd.set_defaults(func=_stats)
@@ -1192,8 +1192,10 @@ def main(argv: list[str] | None = None) -> int:
     market.set_defaults(func=lambda a: _control(a, "GET", f"/pool/market/preview?hours={a.hours}&search=true"))
 
     spending = subparsers.add_parser("spending", help="what hosted APIs and rented bursts cost, today and this month")
+    spending.add_argument("--by", choices=["provider", "tag"], default=None,
+                          help="hosted spend per workload and provider (the default), or per app and its X-GPM-Tag")
     _pool_address(spending)
-    spending.set_defaults(func=lambda a: _control(a, "GET", "/pool/spending"))
+    spending.set_defaults(func=lambda a: _control(a, "GET", "/pool/spending" + (f"?by={a.by}" if a.by else "")))
 
     balance = subparsers.add_parser(
         "balance", help="what is left in each provider account: read from the provider, typed, or unknown (D188)")

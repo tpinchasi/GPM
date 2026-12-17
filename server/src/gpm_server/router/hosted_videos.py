@@ -788,6 +788,7 @@ class HostedRun:
                 request_id=self.job_id, outcome=ended.outcome, reason=ended.reason, status_code=ended.status_code,
                 host_id=self.host.host_id if self.host is not None else None,
                 model_requested=self.row["model"], model_served=self.tag, kind=VIDEO, app=self.row["app"],
+                tag=self.row.get("tag"),
                 latency_ms=(time.monotonic() - self.started) * 1000, request_bytes=self.sent,
                 cost_usd=0.0 if self.hold is not None else None))
 

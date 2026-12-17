@@ -17,6 +17,7 @@ import io
 import logging
 import mimetypes
 import os
+import re
 import threading
 import time
 import unicodedata
@@ -590,6 +591,23 @@ def _cache_header(cache: Optional[str]) -> dict[str, str]:
     return {"X-GPM-Cache": cache}
 
 
+#: What `X-GPM-Tag` may carry (D370): checked here as the pool checks it, so a bad tag
+#: fails before anything is sent.
+_TAG = re.compile(r"[A-Za-z0-9._:=@-]{1,64}")
+
+
+def _tag_header(tag: Optional[str]) -> dict[str, str]:
+    """`tag="tenant=42"`: what the app attributes this call to — one of its own customers, say
+    (D370). The pool keeps it on the call's log row, a video job's charges included, and
+    groups stats and spending by it; it never changes where the call is served, what is kept
+    for it or what it may spend. 1 to 64 characters of letters, digits and `. _ : = @ -`."""
+    if tag is None:
+        return {}
+    if not isinstance(tag, str) or not _TAG.fullmatch(tag):
+        raise ValueError(f"tag is 1 to 64 characters of letters, digits and . _ : = @ -, not {tag!r}")
+    return {"X-GPM-Tag": tag}
+
+
 def _one_or_many(images: Any) -> list:
     """`images` as a list of pictures: one picture given alone — bytes of any kind, a path, an
     open file — is a list of one, never read as a list of its own bytes or characters."""
@@ -1082,7 +1100,7 @@ class PoolClient:
         messages: list[dict],
         *,
         format: Any = None,
-        session_id: Optional[str] = None,
+        session_id: Optional[str] = None, tag: Optional[str] = None,
         tools: Optional[list[dict]] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
@@ -1095,14 +1113,14 @@ class PoolClient:
         if tools is not None:
             body["tools"] = tools
         body.update(kwargs)
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = self._client.post(self._paths["chat"], json=body, headers=headers, timeout=self._whole(model))
         return _reply_from_response(response)
 
-    def embed(self, model: str, texts: list[str], *, session_id: Optional[str] = None,
+    def embed(self, model: str, texts: list[str], *, session_id: Optional[str] = None, tag: Optional[str] = None,
                     priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> list[list[float]]:
         body = {"model": model, "input": texts}
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = self._client.post(self._paths["embed"], json=body, headers=headers, timeout=self._whole(model))
         return _embeddings_of(response.json())
 
@@ -1115,7 +1133,7 @@ class PoolClient:
         prompt: Optional[str] = None,
         response_format: Optional[str] = None,
         temperature: Optional[float] = None,
-        session_id: Optional[str] = None,
+        session_id: Optional[str] = None, tag: Optional[str] = None,
         read_timeout_s: Optional[float] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
@@ -1132,7 +1150,7 @@ class PoolClient:
             model, file, language=language, prompt=prompt,
             response_format=response_format, temperature=temperature,
         )
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         timeout = _transcribe_timeout(self._client.timeout, read_timeout_s)
         if read_timeout_s is None:
             timeout = self._whole(model, timeout)
@@ -1143,7 +1161,7 @@ class PoolClient:
     def ask_about_video(
         self, model: str, video: Source, question: str, *, transcribe_model: Optional[str] = None,
         language: Optional[str] = None, every_s: float = 1.0, most: int = 16, side: Optional[int] = None,
-        session_id: Optional[str] = None, cache: Optional[str] = "use", as_video: bool = False, **chat: Any,
+        session_id: Optional[str] = None, tag: Optional[str] = None, cache: Optional[str] = "use", as_video: bool = False, **chat: Any,
     ) -> "VideoAnswer":
         """A question about a clip — a path, bytes or a binary file object — answered by `model`
         from its frames, and, where `transcribe_model` is named and the clip has sound, from what is
@@ -1181,13 +1199,13 @@ class PoolClient:
         transcript = None
         if sound is not None:
             transcript = self.transcribe(transcribe_model, _sound_file(sound.wav), language=language,
-                                         response_format="verbose_json", session_id=session_id,
+                                         response_format="verbose_json", session_id=session_id, tag=tag,
                                          cache="off" if cache == "off" else None)
         heard = sound.seconds if sound is not None and sound.cut else None
         if frames is None:
             try:
                 reply = self.chat(model, clip_question(data, question, transcript=transcript, heard_s=heard),
-                                  session_id=session_id, cache=cache, **chat)
+                                  session_id=session_id, tag=tag, cache=cache, **chat)
                 return VideoAnswer(text=reply.content, reply=reply, frames_at=[], duration_s=None,
                                    transcript=transcript, heard_s=sound.seconds if sound else None,
                                    sound_cut=bool(sound and sound.cut), as_video=True)
@@ -1197,7 +1215,7 @@ class PoolClient:
             frames, length, _ = prepare_video(data, every_s=every_s, most=most, side=side)
         reply = self.chat(model, video_question(frames, question, transcript=transcript, duration_s=length,
                                                 heard_s=heard),
-                          session_id=session_id, cache=cache, **chat)
+                          session_id=session_id, tag=tag, cache=cache, **chat)
         return VideoAnswer(text=reply.content, reply=reply, frames_at=[f.at_s for f in frames],
                            duration_s=length, transcript=transcript,
                            heard_s=sound.seconds if sound else None, sound_cut=bool(sound and sound.cut))
@@ -1209,28 +1227,28 @@ class PoolClient:
         documents: list[str],
         *,
         top_n: Optional[int] = None,
-        session_id: Optional[str] = None,
+        session_id: Optional[str] = None, tag: Optional[str] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
         substitute: Optional[bool] = None, cache: Optional[str] = None,
     ) -> Ranking:
         """`documents` ranked against `query`, best first, with the facts of the call."""
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         body = _rerank_body(model, query, documents, top_n)
         response = self._client.post(_RERANK_PATH, json=body, headers=headers, timeout=self._whole(model))
         return _ranking_from_response(response)
 
-    def predict(self, model: str, inputs: dict, *, session_id: Optional[str] = None,
+    def predict(self, model: str, inputs: dict, *, session_id: Optional[str] = None, tag: Optional[str] = None,
                       priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> Prediction:
         """A trained model's answer to `inputs` — named as its build declares them; a picture as
         bytes (D178). `prediction["label"]` reads one output."""
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers,
                                      timeout=self._whole(model))
         return _prediction_from_response(response)
 
     def images(self, model: str, prompt: str, *, n: int = 1, size: Optional[str] = None,
-               session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
+               session_id: Optional[str] = None, tag: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
                substitute: Optional[bool] = None, cache: Optional[str] = None, repeatable: bool = False, variation: int = 0,
                **extra: Any) -> Pictures:
         """Pictures made from `prompt` (S21), as bytes: by a hosted picture model, or the pool's own
@@ -1242,33 +1260,33 @@ class PoolClient:
         For the pool's own picture builds, which draw from a `seed`: a hosted picture API may
         refuse one or pass it over."""
         extra, _ = _repeatable(extra, prompt, (), repeatable, variation)
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra), headers=headers,
                                      timeout=self._whole(model))
         return _pictures_from_response(response)
 
     def edit_image(self, model: str, prompt: str, images: Iterable[Any], *, mask: Any = None, n: int = 1,
-                   size: Optional[str] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
+                   size: Optional[str] = None, session_id: Optional[str] = None, tag: Optional[str] = None, priority: Optional[str] = None,
                    keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None, repeatable: bool = False,
                    variation: int = 0, **extra: Any) -> Pictures:
         """Pictures made from `images` — each bytes or a path, sent inside the request — and
         `prompt` (S21)."""
         extra, images = _repeatable(extra, prompt, images, repeatable, variation)
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         body = _edit_body(model, prompt, images, mask, n, size, extra)
         response = self._client.post(_EDIT_PATH, json=body, headers=headers, timeout=self._whole(model))
         return _pictures_from_response(response)
 
     def speech(self, model: str, text: str, *, voice: str = "alloy", format: str = "mp3", speed: Optional[float] = None,
-               session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
+               session_id: Optional[str] = None, tag: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
                substitute: Optional[bool] = None, cache: Optional[str] = None, **extra: Any) -> Speech:
         """`text` spoken (S21): the audio bytes in `format`."""
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
                                      headers=headers, timeout=self._whole(model))
         return _speech_from_response(response)
 
-    def read_as(self, model: str, text: str, *, voice: Optional[str] = None, session_id: Optional[str] = None,
+    def read_as(self, model: str, text: str, *, voice: Optional[str] = None, session_id: Optional[str] = None, tag: Optional[str] = None,
                 priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None,
                 **extra: Any) -> ReadAs:
         """How `speech()` would read `text` aloud, without speaking it (D280): the text the speech
@@ -1276,26 +1294,26 @@ class PoolClient:
         its Hebrew step (D291) — and whether that step read it. Free; never kept by the pool or this client's
         cache. `voice` and `extra` are held to the rules speech is; a model only a hosted API
         speaks is answered with `text` unchanged."""
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        headers = self._headers(session_id, priority, keep_on, substitute, tag=tag)
         response = self._client.post(_SPEECH_PATH, json=_read_as_body(model, text, voice, extra), headers=headers,
                                      timeout=self._whole(model))
         return _read_as_from_response(response)
 
     def sound(self, model: str, prompt: str, *, seconds: Optional[float] = None, format: Optional[str] = None,
               seed: Optional[int] = None, negative_prompt: Optional[str] = None, steps: Optional[int] = None,
-              guidance: Optional[float] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
+              guidance: Optional[float] = None, session_id: Optional[str] = None, tag: Optional[str] = None, priority: Optional[str] = None,
               keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None,
               **extra: Any) -> Sound:
         """A sound that is not speech, made from words (S29, D346): `seconds` long — the
         pool's default where None — in `format` (`wav`, `flac`, `mp3` or `opus`; `wav` where None),
         from `seed` where given. Answered whole, in the model's own channels; its length, rate,
         channels and seed are on the `Sound` returned."""
-        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         body = _sound_body(model, prompt, seconds, format, seed, negative_prompt, steps, guidance, extra)
         response = self._client.post(_SOUND_PATH, json=body, headers=headers, timeout=self._whole(model))
         return _sound_from_response(response, seed)
 
-    def enhance(self, model: str, file: Source, *, format: Optional[str] = None, session_id: Optional[str] = None,
+    def enhance(self, model: str, file: Source, *, format: Optional[str] = None, session_id: Optional[str] = None, tag: Optional[str] = None,
                 priority: Optional[str] = None, keep_on: Optional[str] = None,
                 substitute: Optional[bool] = None) -> Enhanced:
         """A recording made cleaner (S29): `file` — a path, bytes or a binary file object holding
@@ -1304,13 +1322,13 @@ class PoolClient:
         `flac`, `mp3` or `opus`; `wav` where None). Nothing is kept: no cache option is taken, and
         the pool keeps neither the recording nor the answer."""
         upload = _transcription_upload(model, file, response_format=format)
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        headers = self._headers(session_id, priority, keep_on, substitute, tag=tag)
         response = self._client.post(_ENHANCE_PATH, headers=headers, timeout=self._whole(model), **upload)
         return _enhanced_from_response(response)
 
     def transcribe_cleaned(self, model: str, file: Source, *, enhance_model: str, language: Optional[str] = None,
                            prompt: Optional[str] = None, response_format: Optional[str] = None,
-                           temperature: Optional[float] = None, session_id: Optional[str] = None,
+                           temperature: Optional[float] = None, session_id: Optional[str] = None, tag: Optional[str] = None,
                            read_timeout_s: Optional[float] = None, priority: Optional[str] = None,
                            keep_on: Optional[str] = None, substitute: Optional[bool] = None,
                            cache: Optional[str] = None) -> Transcript:
@@ -1318,10 +1336,10 @@ class PoolClient:
         the two requests an app chains (S29: no option on transcription cleans first). `cache`
         is the transcription's alone; the cleaning is never kept."""
         name, data = _read_source(file)
-        cleaned = self.enhance(enhance_model, _named(data, name), format="wav", session_id=session_id, priority=priority,
+        cleaned = self.enhance(enhance_model, _named(data, name), format="wav", session_id=session_id, tag=tag, priority=priority,
                                keep_on=keep_on, substitute=substitute)
         return self.transcribe(model, _named(cleaned.audio, _cleaned_name(name)), language=language, prompt=prompt,
-                               response_format=response_format, temperature=temperature, session_id=session_id,
+                               response_format=response_format, temperature=temperature, session_id=session_id, tag=tag,
                                read_timeout_s=read_timeout_s, priority=priority, keep_on=keep_on,
                                substitute=substitute, cache=cache)
 
@@ -1330,7 +1348,8 @@ class PoolClient:
     def create_video(self, model: str, prompt: Optional[str] = None, *, seconds: Optional[int] = None,
                      size: Optional[str] = None, input_reference: Any = None, reference_images: Any = None,
                      seed: Optional[int] = None, negative_prompt: Optional[str] = None, steps: Optional[int] = None,
-                     guidance: Optional[float] = None, source_video: Optional[VideoRef] = None) -> VideoJob:
+                     guidance: Optional[float] = None, source_video: Optional[VideoRef] = None,
+                     tag: Optional[str] = None) -> VideoJob:
         """Start a clip of `prompt` (S25) and return the job at once, `queued`: it runs on the
         pool's machines for minutes or hours, so follow it with `wait_for_video()` (or
         `video_status()`) and fetch it with `video_content()`.
@@ -1357,12 +1376,17 @@ class PoolClient:
         A pool that cannot be reached, or answers `503`, is waited for under the transport's rules,
         as on every call. A start is never sent twice: a connection that fails after the request may
         have reached the pool is `PoolRequestError` 502 `connection_lost` — `list_videos()` shows
-        whether the job started."""
+        whether the job started.
+
+        `tag` is what the app attributes the job to (`X-GPM-Tag`): the job keeps it, and every
+        charge of it carries it."""
         _job_options_honoured(self._options)
+        headers = _tag_header(tag)
         body = _video_body(model, prompt, seconds=seconds, size=size, input_reference=input_reference,
                            reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
                            guidance=guidance, source_video=source_video)
-        return job_from_response(self._client.post(VIDEOS_PATH, json=body, extensions={UNSENT_ONLY: True}))
+        return job_from_response(self._client.post(VIDEOS_PATH, json=body, headers=headers,
+                                                   extensions={UNSENT_ONLY: True}))
 
     def video_status(self, video: VideoRef) -> VideoJob:
         """How a job is going: its state, and its progress from 0 to 100 as the machine's steps go.
@@ -1426,9 +1450,11 @@ class PoolClient:
         return _realtime(self.base_url, self.api_key, model)
 
     def _headers(self, session_id: Optional[str], priority: Optional[str], keep_on: Optional[str],
-                 substitute: Optional[bool] = None, cache: Optional[str] = None) -> dict[str, str]:
+                 substitute: Optional[bool] = None, cache: Optional[str] = None, *,
+                 tag: Optional[str] = None) -> dict[str, str]:
         headers = {"X-GPM-Session": session_id} if session_id else {}
         headers.update(_cache_header(cache))
+        headers.update(_tag_header(tag))
         options = {**self._options, **_options(priority, keep_on, substitute)}
         if substitute is True:
             options.pop("substitute", None)  # this call allows what the client refuses
@@ -1562,7 +1588,7 @@ class AsyncPoolClient:
         messages: list[dict],
         *,
         format: Any = None,
-        session_id: Optional[str] = None,
+        session_id: Optional[str] = None, tag: Optional[str] = None,
         tools: Optional[list[dict]] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
@@ -1575,15 +1601,15 @@ class AsyncPoolClient:
         if tools is not None:
             body["tools"] = tools
         body.update(kwargs)
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = await self._client.post(self._paths["chat"], json=body, headers=headers,
                                            timeout=await self._whole(model))
         return _reply_from_response(response)
 
-    async def embed(self, model: str, texts: list[str], *, session_id: Optional[str] = None,
+    async def embed(self, model: str, texts: list[str], *, session_id: Optional[str] = None, tag: Optional[str] = None,
                     priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> list[list[float]]:
         body = {"model": model, "input": texts}
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = await self._client.post(self._paths["embed"], json=body, headers=headers,
                                            timeout=await self._whole(model))
         return _embeddings_of(response.json())
@@ -1597,7 +1623,7 @@ class AsyncPoolClient:
         prompt: Optional[str] = None,
         response_format: Optional[str] = None,
         temperature: Optional[float] = None,
-        session_id: Optional[str] = None,
+        session_id: Optional[str] = None, tag: Optional[str] = None,
         read_timeout_s: Optional[float] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
@@ -1608,7 +1634,7 @@ class AsyncPoolClient:
             model, file, language=language, prompt=prompt,
             response_format=response_format, temperature=temperature,
         )
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         timeout = _transcribe_timeout(self._client.timeout, read_timeout_s)
         if read_timeout_s is None:
             timeout = await self._whole(model, timeout)
@@ -1619,7 +1645,7 @@ class AsyncPoolClient:
     async def ask_about_video(
         self, model: str, video: Source, question: str, *, transcribe_model: Optional[str] = None,
         language: Optional[str] = None, every_s: float = 1.0, most: int = 16, side: Optional[int] = None,
-        session_id: Optional[str] = None, cache: Optional[str] = "use", as_video: bool = False, **chat: Any,
+        session_id: Optional[str] = None, tag: Optional[str] = None, cache: Optional[str] = "use", as_video: bool = False, **chat: Any,
     ) -> "VideoAnswer":
         """See `PoolClient.ask_about_video`. The clip is read and decoded on a worker thread."""
         from .video import (
@@ -1639,13 +1665,13 @@ class AsyncPoolClient:
         transcript = None
         if sound is not None:
             transcript = await self.transcribe(transcribe_model, _sound_file(sound.wav), language=language,
-                                               response_format="verbose_json", session_id=session_id,
+                                               response_format="verbose_json", session_id=session_id, tag=tag,
                                                cache="off" if cache == "off" else None)
         heard = sound.seconds if sound is not None and sound.cut else None
         if frames is None:
             asked = await asyncio.to_thread(clip_question, data, question, transcript=transcript, heard_s=heard)
             try:
-                reply = await self.chat(model, asked, session_id=session_id, cache=cache, **chat)
+                reply = await self.chat(model, asked, session_id=session_id, tag=tag, cache=cache, **chat)
                 return VideoAnswer(text=reply.content, reply=reply, frames_at=[], duration_s=None,
                                    transcript=transcript, heard_s=sound.seconds if sound else None,
                                    sound_cut=bool(sound and sound.cut), as_video=True)
@@ -1655,7 +1681,7 @@ class AsyncPoolClient:
             frames, length, _ = await asyncio.to_thread(prepare_video, data, every_s=every_s, most=most, side=side)
         reply = await self.chat(model, video_question(frames, question, transcript=transcript, duration_s=length,
                                                       heard_s=heard),
-                                session_id=session_id, cache=cache, **chat)
+                                session_id=session_id, tag=tag, cache=cache, **chat)
         return VideoAnswer(text=reply.content, reply=reply, frames_at=[f.at_s for f in frames],
                            duration_s=length, transcript=transcript,
                            heard_s=sound.seconds if sound else None, sound_cut=bool(sound and sound.cut))
@@ -1667,98 +1693,98 @@ class AsyncPoolClient:
         documents: list[str],
         *,
         top_n: Optional[int] = None,
-        session_id: Optional[str] = None,
+        session_id: Optional[str] = None, tag: Optional[str] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
         substitute: Optional[bool] = None, cache: Optional[str] = None,
     ) -> Ranking:
         """See `PoolClient.rerank`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         body = _rerank_body(model, query, documents, top_n)
         response = await self._client.post(_RERANK_PATH, json=body, headers=headers, timeout=await self._whole(model))
         return _ranking_from_response(response)
 
-    async def predict(self, model: str, inputs: dict, *, session_id: Optional[str] = None,
+    async def predict(self, model: str, inputs: dict, *, session_id: Optional[str] = None, tag: Optional[str] = None,
                       priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> Prediction:
         """See `PoolClient.predict`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = await self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers,
                                            timeout=await self._whole(model))
         return _prediction_from_response(response)
 
     async def images(self, model: str, prompt: str, *, n: int = 1, size: Optional[str] = None,
-                     session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
+                     session_id: Optional[str] = None, tag: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
                      substitute: Optional[bool] = None, cache: Optional[str] = None, repeatable: bool = False, variation: int = 0,
                **extra: Any) -> Pictures:
         """See `PoolClient.images`."""
         extra, _ = _repeatable(extra, prompt, (), repeatable, variation)
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = await self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra),
                                            headers=headers, timeout=await self._whole(model))
         return _pictures_from_response(response)
 
     async def edit_image(self, model: str, prompt: str, images: Iterable[Any], *, mask: Any = None, n: int = 1,
-                         size: Optional[str] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
+                         size: Optional[str] = None, session_id: Optional[str] = None, tag: Optional[str] = None, priority: Optional[str] = None,
                          keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None, repeatable: bool = False,
                    variation: int = 0, **extra: Any) -> Pictures:
         """See `PoolClient.edit_image`."""
         extra, images = _repeatable(extra, prompt, images, repeatable, variation)
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         body = _edit_body(model, prompt, images, mask, n, size, extra)
         response = await self._client.post(_EDIT_PATH, json=body, headers=headers, timeout=await self._whole(model))
         return _pictures_from_response(response)
 
     async def speech(self, model: str, text: str, *, voice: str = "alloy", format: str = "mp3",
-                     speed: Optional[float] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
+                     speed: Optional[float] = None, session_id: Optional[str] = None, tag: Optional[str] = None, priority: Optional[str] = None,
                      keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None, **extra: Any) -> Speech:
         """See `PoolClient.speech`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         response = await self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
                                            headers=headers, timeout=await self._whole(model))
         return _speech_from_response(response)
 
-    async def read_as(self, model: str, text: str, *, voice: Optional[str] = None, session_id: Optional[str] = None,
+    async def read_as(self, model: str, text: str, *, voice: Optional[str] = None, session_id: Optional[str] = None, tag: Optional[str] = None,
                       priority: Optional[str] = None, keep_on: Optional[str] = None,
                       substitute: Optional[bool] = None, **extra: Any) -> ReadAs:
         """See `PoolClient.read_as`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        headers = await self._headers(session_id, priority, keep_on, substitute, tag=tag)
         response = await self._client.post(_SPEECH_PATH, json=_read_as_body(model, text, voice, extra),
                                            headers=headers, timeout=await self._whole(model))
         return _read_as_from_response(response)
 
     async def sound(self, model: str, prompt: str, *, seconds: Optional[float] = None, format: Optional[str] = None,
                     seed: Optional[int] = None, negative_prompt: Optional[str] = None, steps: Optional[int] = None,
-                    guidance: Optional[float] = None, session_id: Optional[str] = None,
+                    guidance: Optional[float] = None, session_id: Optional[str] = None, tag: Optional[str] = None,
                     priority: Optional[str] = None, keep_on: Optional[str] = None,
                     substitute: Optional[bool] = None, cache: Optional[str] = None, **extra: Any) -> Sound:
         """See `PoolClient.sound`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache, tag=tag)
         body = _sound_body(model, prompt, seconds, format, seed, negative_prompt, steps, guidance, extra)
         response = await self._client.post(_SOUND_PATH, json=body, headers=headers, timeout=await self._whole(model))
         return _sound_from_response(response, seed)
 
     async def enhance(self, model: str, file: Source, *, format: Optional[str] = None,
-                      session_id: Optional[str] = None, priority: Optional[str] = None,
+                      session_id: Optional[str] = None, tag: Optional[str] = None, priority: Optional[str] = None,
                       keep_on: Optional[str] = None, substitute: Optional[bool] = None) -> Enhanced:
         """See `PoolClient.enhance`."""
         upload = _transcription_upload(model, file, response_format=format)
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        headers = await self._headers(session_id, priority, keep_on, substitute, tag=tag)
         response = await self._client.post(_ENHANCE_PATH, headers=headers, timeout=await self._whole(model), **upload)
         return _enhanced_from_response(response)
 
     async def transcribe_cleaned(self, model: str, file: Source, *, enhance_model: str,
                                  language: Optional[str] = None, prompt: Optional[str] = None,
                                  response_format: Optional[str] = None, temperature: Optional[float] = None,
-                                 session_id: Optional[str] = None, read_timeout_s: Optional[float] = None,
+                                 session_id: Optional[str] = None, tag: Optional[str] = None, read_timeout_s: Optional[float] = None,
                                  priority: Optional[str] = None, keep_on: Optional[str] = None,
                                  substitute: Optional[bool] = None, cache: Optional[str] = None) -> Transcript:
         """See `PoolClient.transcribe_cleaned`."""
         name, data = _read_source(file)
-        cleaned = await self.enhance(enhance_model, _named(data, name), format="wav", session_id=session_id, priority=priority,
+        cleaned = await self.enhance(enhance_model, _named(data, name), format="wav", session_id=session_id, tag=tag, priority=priority,
                                      keep_on=keep_on, substitute=substitute)
         return await self.transcribe(model, _named(cleaned.audio, _cleaned_name(name)), language=language,
                                      prompt=prompt, response_format=response_format, temperature=temperature,
-                                     session_id=session_id, read_timeout_s=read_timeout_s, priority=priority,
+                                     session_id=session_id, tag=tag, read_timeout_s=read_timeout_s, priority=priority,
                                      keep_on=keep_on, substitute=substitute, cache=cache)
 
     # --- video, as a job (S25, D256 to D259) ---
@@ -1767,14 +1793,16 @@ class AsyncPoolClient:
                            size: Optional[str] = None, input_reference: Any = None, reference_images: Any = None,
                            seed: Optional[int] = None, negative_prompt: Optional[str] = None,
                            steps: Optional[int] = None, guidance: Optional[float] = None,
-                           source_video: Optional[VideoRef] = None) -> VideoJob:
+                           source_video: Optional[VideoRef] = None, tag: Optional[str] = None) -> VideoJob:
         """See `PoolClient.create_video`. Its pictures are read on a worker thread."""
         _job_options_honoured(self._options)
+        headers = _tag_header(tag)
         body = await asyncio.to_thread(
             _video_body, model, prompt, seconds=seconds, size=size, input_reference=input_reference,
             reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
             guidance=guidance, source_video=source_video)
-        return job_from_response(await self._client.post(VIDEOS_PATH, json=body, extensions={UNSENT_ONLY: True}))
+        return job_from_response(await self._client.post(VIDEOS_PATH, json=body, headers=headers,
+                                                         extensions={UNSENT_ONLY: True}))
 
     async def video_status(self, video: VideoRef) -> VideoJob:
         """See `PoolClient.video_status`."""
@@ -1823,9 +1851,11 @@ class AsyncPoolClient:
         return _realtime(self.base_url, self.api_key, model)
 
     async def _headers(self, session_id: Optional[str], priority: Optional[str], keep_on: Optional[str],
-                 substitute: Optional[bool] = None, cache: Optional[str] = None) -> dict[str, str]:
+                 substitute: Optional[bool] = None, cache: Optional[str] = None, *,
+                 tag: Optional[str] = None) -> dict[str, str]:
         headers = {"X-GPM-Session": session_id} if session_id else {}
         headers.update(_cache_header(cache))
+        headers.update(_tag_header(tag))
         options = {**self._options, **_options(priority, keep_on, substitute)}
         if substitute is True:
             options.pop("substitute", None)  # this call allows what the client refuses

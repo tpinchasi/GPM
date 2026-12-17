@@ -365,7 +365,7 @@ Ordered by value — idle time, not the hourly rate, dominates cost.
 
 ### 4.1 Stats kept, and what is pruned (D194, D195)
 
-The supervisor — never the router — folds the request log and the spend ledger into two hourly
+The supervisor — never the router — folds the request log and the spend ledger into hourly
 tables, every `stats.rollup_interval_s` (60 s) in a thread beside the passes, on a database
 connection of its own, and again before every `GET /pool/stats`:
 
@@ -375,6 +375,11 @@ connection of its own, and again before every `GET /pool/stats`:
   count, sum, largest and a fixed-bucket histogram (24 edges from 25 ms to 10 min, and one above),
   worker time, queue wait, hosted cost, and the answer cache's hits and misses (D248). A hit is a
   request answered, but no machine's time: it is in neither latency nor worker time nor queue.
+- `stats_options_hourly` and `stats_tags_hourly` — the same counts again from the same rows, in
+  the same transaction, per UTC hour, workload, named app, model and kind and, the first, the
+  request's options and route (S19, D201), the second, the `X-GPM-Tag` its app sent (`''` none, as
+  for every answer of a live voice session, which takes none; D370): what `by=priority`, `by=keep_on`, `by=route` and `by=tag` read, with no host or
+  provider. Each is pruned with the other hourly tables.
 - `stats_rented_hourly` — per UTC hour, host, lease and connection, with the lease's workload: what
   the ledger's running totals rose by in that hour, estimate and reported apart. A total that went
   down was re-based and takes nothing back. Readers count the higher of the two, as caps do. A
