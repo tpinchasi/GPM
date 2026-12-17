@@ -69,7 +69,7 @@ def test_the_example_loads_with_no_host_of_its_own_and_no_way_to_rent():
     assert {h.kind for h in config.hosts} == {"hosted"}
     assert {h.engine for h in config.hosts} == {"openai-api", "anthropic-api", "gemini-api"}
     budget = config.pool.bursts.hosted.budget
-    assert (budget.per_request, budget.per_day, budget.per_month) == (0.50, 5.00, 50.00)
+    assert (budget.per_request, budget.per_day, budget.per_month) == (2.00, 5.00, 50.00)
     kinds = {kind for name in config.pool.model_set for v in config.catalog[name].variants for kind in v.kinds()}
     assert {"chat", "image", "speech", "transcribe", "video"} <= kinds
     assert all("image" in config.catalog[name].variants[0].inputs for name in ("chat", "chat-small", "chat-google"))
@@ -110,6 +110,9 @@ def test_a_chat_and_a_picture_are_answered_from_the_hosted_budget_and_nothing_is
     assert all(r["cost_usd"] and r["cost_usd"] > 0 for r in rows), "each paid from the hosted budget"
     spent = supervisor.db.query("SELECT COUNT(*) AS n FROM spend")[0]["n"]
     assert spent == 0, "no rented spending is recorded"
+    kinds = [r["kind"] for r in supervisor.db.query("SELECT kind FROM events")]
+    assert [k for k in kinds if "rent" in k or "lease" in k] == [], "no rent asked for, refused or set up"
+    assert kinds == [], "three passes with nothing to rent, start or report"
 
 
 def test_status_the_console_and_the_best_models_hold_with_no_machine(pool):
