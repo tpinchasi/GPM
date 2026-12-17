@@ -430,11 +430,23 @@ def test_json_object_asks_for_json_with_no_schema_and_text_says_nothing():
     assert "responseMimeType" not in plain and "responseJsonSchema" not in plain
 
 
+@pytest.mark.parametrize("response_format", [
+    {"type": "json_schema", "json_schema": {"name": "trip"}},
+    {"type": "json_schema", "json_schema": {"name": "trip", "schema": None}},
+    {"type": "json_schema"},
+])
+def test_a_json_schema_naming_no_schema_asks_for_json_with_no_schema(response_format):
+    config = _generation(response_format=response_format)
+    assert config["responseMimeType"] == "application/json" and "responseJsonSchema" not in config
+
+
 @pytest.mark.parametrize("response_format, word", [
-    ({"type": "json_schema", "json_schema": {"name": "trip"}}, "response_format json_schema without a schema object"),
-    ({"type": "json_schema"}, "response_format json_schema without a schema object"),
-    ({"type": "grammar", "grammar": "root ::= x"}, "response_format 'grammar'"),
-    ("json", "response_format None"),
+    ({"type": "json_schema", "json_schema": {"name": "trip", "schema": "{}"}},
+     "response_format json_schema schema (not an object)"),
+    ({"type": "json_schema", "json_schema": "trip"}, "response_format json_schema (not an object)"),
+    ({"type": "grammar", "grammar": "root ::= x"}, "response_format type 'grammar'"),
+    ({"schema": {}}, "response_format type None"),
+    ("json", "response_format (not an object)"),
 ])
 def test_a_response_format_gemini_cannot_say_is_refused_by_name_never_sent_as_any_json(response_format, word):
     body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "x"}],
