@@ -39,6 +39,7 @@ from .transport import (
     PoolTransport,
     async_pool_transport,
     pool_transport,
+    stream_cost,
 )
 from .video import (
     Frame,
@@ -99,6 +100,7 @@ __all__ = [
     "async_pool_transport",
     "image_part",
     "pool_transport",
+    "stream_cost",
     "serving_plan_schema",
 ]
 

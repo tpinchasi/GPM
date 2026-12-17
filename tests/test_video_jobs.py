@@ -656,3 +656,21 @@ def test_a_job_removed_while_its_clip_is_kept_is_not_cut_off_midway(monkeypatch)
         assert (row["outcome"], row["reason"]) == ("cancelled", "job_removed"), "it settled, not cut off"
         until(lambda: all(h.busy == 0 for h in pool.state.hosts))
         assert videos.store_for(pool.state).read(job["id"]) is None, "nothing kept for a job removed"
+
+
+def test_a_job_on_the_pools_own_machines_says_it_costs_its_app_nothing(monkeypatch):
+    """DVIDEO-COST: the pool's own machines charge an app nothing — its bound and its charge are 0."""
+    with clip_pool(monkeypatch) as pool:
+        ready(pool)
+        job = start(pool).json()
+        assert (job["cost_usd"], job["cost_max_usd"]) == (None, 0.0)
+        done = wait_for(pool, job["id"])
+        assert done["status"] == "completed" and (done["cost_usd"], done["cost_max_usd"]) == (0.0, None)
+
+
+def test_a_failed_job_on_the_pools_own_machines_says_it_cost_nothing(monkeypatch):
+    with clip_pool(monkeypatch, max_attempts=1) as pool:
+        ready(pool)
+        fake(pool).video_mode = "drop"
+        failed = wait_for(pool, start(pool).json()["id"])
+        assert failed["status"] == "failed" and (failed["cost_usd"], failed["cost_max_usd"]) == (0.0, None)

@@ -243,6 +243,10 @@ class FakeHostedApi:
                 chunk = {"id": "c", "object": "chat.completion.chunk", "model": model,
                          "choices": [{"index": 0, "delta": {"content": word}, "finish_reason": None}]}
                 yield f"data: {json.dumps(chunk)}\n\n".encode()
+            # The chunk that ends the choice, as OpenAI sends it: an empty delta and its reason.
+            done = {"id": "c", "object": "chat.completion.chunk", "model": model,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+            yield f"data: {json.dumps(done)}\n\n".encode()
             if with_usage:
                 yield f"data: {json.dumps({'id': 'c', 'object': 'chat.completion.chunk', 'choices': [], 'usage': self._usage()})}\n\n".encode()
             yield b"data: [DONE]\n\n"

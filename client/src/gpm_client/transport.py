@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
+import math
 import ssl
 import time
 from typing import Any, Optional
@@ -181,19 +183,84 @@ def _next_wait(policy: RetryPolicy, start: float, attempt: int, retry_after: Opt
     return min(wait_s, remaining)
 
 
+#: The response extension a streamed answer's cost is put in once the stream has been read to its
+#: end (DSTREAM-COST): what the pool says in its last chunk, `gpm.cost_usd`. Read with `stream_cost`.
+STREAM_COST = "gpm_cost_usd"
+#: How much of a stream's end is kept to find its cost in: its last chunks are small.
+_COST_TAIL_BYTES = 64 * 1024
+
+
+def _cost_in(tail: bytes) -> Optional[float]:
+    """The `gpm.cost_usd` of the last chunk of an event stream that says one, or None."""
+    for line in reversed(tail.replace(b"\r", b"\n").split(b"\n")):
+        if not line.startswith(b"data:") or b'"gpm"' not in line:
+            continue
+        try:
+            said = json.loads(line[len(b"data:"):].strip())
+        except ValueError:
+            continue
+        cost = said.get("gpm", {}).get("cost_usd") if isinstance(said, dict) and isinstance(said.get("gpm"), dict) \
+            else None
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
+            return float(cost)
+    return None
+
+
+class _CostTail:
+    """The end of an event stream as it passes, read for its cost as the chunk that says it passes:
+    a client may stop reading at `[DONE]` and close the stream (OpenAI's SDK does), so it is never
+    left to the stream's own end."""
+
+    def __init__(self, response: Optional[httpx.Response]):
+        kind = response.headers.get("content-type", "").split(";")[0].strip().lower() if response is not None else ""
+        self._response = response if kind == "text/event-stream" else None
+        self._tail = bytearray()
+        self._said = False
+
+    def saw(self, chunk: bytes) -> None:
+        if self._response is None:
+            return
+        self._tail.extend(chunk)
+        del self._tail[:-_COST_TAIL_BYTES]
+        # The key may be split across two reads, and its line not yet whole: looked for once seen.
+        self._said = self._said or b'"gpm"' in self._tail[-(len(chunk) + 8):]
+        if self._said and (b"\n" in chunk or b"\r" in chunk):
+            self.ended()
+
+    def ended(self) -> None:
+        if self._response is not None and self._said:
+            cost = _cost_in(bytes(self._tail))
+            if cost is not None:
+                self._response.extensions[STREAM_COST] = cost
+
+
+def stream_cost(answer: Any) -> Optional[float]:
+    """What a streamed answer cost, in dollars, once it has been read to its end (DSTREAM-COST):
+    `answer` is the `httpx.Response`, or anything holding it as `.response` — the OpenAI SDK's
+    `Stream` and `AsyncStream` do. None before its end, and for a stream the pool said no cost in (a
+    machine's, or one cut short)."""
+    response = getattr(answer, "response", answer)
+    extensions = getattr(response, "extensions", None)
+    cost = extensions.get(STREAM_COST) if isinstance(extensions, dict) else None
+    return cost if isinstance(cost, float) else None
+
+
 class _StreamInterruptWrapper(httpx.SyncByteStream):
     """Wraps the response body iterator: a failure after bytes were delivered becomes
     `PoolStreamInterrupted` rather than being silently retried — only the caller, who has
-    already consumed partial output, can decide whether to redo the call."""
+    already consumed partial output, can decide whether to redo the call. A stream read to its end
+    leaves what the pool said it cost on its response (`stream_cost`)."""
 
-    def __init__(self, inner):
+    def __init__(self, inner, response: Optional[httpx.Response] = None):
         self._inner = inner
         self._started = False
+        self._cost = _CostTail(response)
 
     def __iter__(self):
         try:
             for chunk in self._inner:
                 self._started = True
+                self._cost.saw(chunk)
                 yield chunk
         except PoolStreamInterrupted:
             raise
@@ -201,6 +268,7 @@ class _StreamInterruptWrapper(httpx.SyncByteStream):
             if self._started:
                 raise PoolStreamInterrupted(str(exc)) from exc
             raise
+        self._cost.ended()
 
     def close(self):
         close = getattr(self._inner, "close", None)
@@ -209,14 +277,16 @@ class _StreamInterruptWrapper(httpx.SyncByteStream):
 
 
 class _AsyncStreamInterruptWrapper(httpx.AsyncByteStream):
-    def __init__(self, inner):
+    def __init__(self, inner, response: Optional[httpx.Response] = None):
         self._inner = inner
         self._started = False
+        self._cost = _CostTail(response)
 
     async def __aiter__(self):
         try:
             async for chunk in self._inner:
                 self._started = True
+                self._cost.saw(chunk)
                 yield chunk
         except PoolStreamInterrupted:
             raise
@@ -224,6 +294,7 @@ class _AsyncStreamInterruptWrapper(httpx.AsyncByteStream):
             if self._started:
                 raise PoolStreamInterrupted(str(exc)) from exc
             raise
+        self._cost.ended()
 
     async def aclose(self):
         aclose = getattr(self._inner, "aclose", None)
@@ -280,7 +351,7 @@ class PoolTransport(httpx.BaseTransport):
                 reason, detail = _parse_error(response)
                 raise PoolRequestError(response.status_code, reason=reason, detail=detail, body=_json_object(response))
 
-            response.stream = _StreamInterruptWrapper(response.stream)
+            response.stream = _StreamInterruptWrapper(response.stream, response)
             return response
 
     def _wait(self, policy: RetryPolicy, wait_s: float, reason: str, start: float) -> None:
@@ -341,7 +412,7 @@ class AsyncPoolTransport(httpx.AsyncBaseTransport):
                 reason, detail = _parse_error(response)
                 raise PoolRequestError(response.status_code, reason=reason, detail=detail, body=_json_object(response))
 
-            response.stream = _AsyncStreamInterruptWrapper(response.stream)
+            response.stream = _AsyncStreamInterruptWrapper(response.stream, response)
             return response
 
     async def _wait(self, policy: RetryPolicy, wait_s: float, reason: str, start: float) -> None:

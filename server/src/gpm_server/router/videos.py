@@ -178,10 +178,15 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     if refusal is not None:
         return _error(400, "bad_request", refusal[0], refusal[1])
     hosted_engine, hosted_builds = state.hosted_clips(asked.model)
+    # The most a run of it can be charged (DVIDEO-COST): a hosted API's clip, the worst case the
+    # dearest of its builds would hold; the pool's own machines charge an app nothing.
+    cost_max = 0.0
     if hosted_engine is not None:
-        refused_here = _hosted_refusal(state, asked, hosted_builds)
+        worst = _hosted_worst(state, asked, hosted_builds)
+        refused_here = _hosted_refusal(state, asked, worst)
         if refused_here is not None:
             return refused_here
+        cost_max = max(held.total for held in worst)
     elif asked.carries and (refused := refused_now(
             state, Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)))):
         # Every ready machine that holds a build of it says the build takes no picture to start a clip
@@ -194,7 +199,8 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
 
     def write(asked: video_jobs.VideoRequest) -> dict[str, Any]:
         public = sealing.public_key(token, job_id)
-        return video_jobs.VideoJobs(state.db).create(job_id, owner, app, asked, public, settings, tag=tag)
+        return video_jobs.VideoJobs(state.db).create(job_id, owner, app, asked, public, settings, tag=tag,
+                                                     cost_max_usd=cost_max)
 
     try:
         if asked.source_video is None:
@@ -293,20 +299,27 @@ _CARRIED = {"image": "a picture to start a clip from", "reference_images": "refe
             SOURCE_VIDEO: "a finished clip to give sound to"}
 
 
-def _hosted_refusal(state: Any, asked: video_jobs.VideoRequest, builds: list[Any]) -> Optional[JSONResponse]:
+def _hosted_worst(state: Any, asked: video_jobs.VideoRequest, builds: list[Any]) -> list[hosted_video.Held]:
+    """The worst case of the clip asked at each build whose price names a rate for its size: what a
+    run that starts it there holds (D166)."""
+    pictures = (1 if asked.inputs.get("image") is not None else 0) + len(asked.inputs.get("images") or [])
+    return [held for held in (hosted_video.worst_case(state.price_of(v.tag), asked.seconds, asked.size,
+                                                      str(asked.inputs.get("prompt") or ""), pictures)
+                              for v in builds if state.price_of(v.tag) is not None) if held is not None]
+
+
+def _hosted_refusal(state: Any, asked: video_jobs.VideoRequest,
+                    worst: list[hosted_video.Held]) -> Optional[JSONResponse]:
     """A hosted API's clip the pool could never pay for, refused before it is written (D340):
-    the shared workload has no hosted budget; no build's price names a rate for its size; or its worst
-    case is past the budget's `per_request`, `per_day` or `per_month` — a hold no day or month could
-    take. A budget only full for today is not refused: the job waits, as one waits for a machine."""
+    the shared workload has no hosted budget; no build's price names a rate for its size (`worst`
+    empty, `_hosted_worst`); or its worst case is past the budget's `per_request`, `per_day` or
+    `per_month` — a hold no day or month could take. A budget only full for today is not refused:
+    the job waits, as one waits for a machine."""
     burst = state.hosted_burst_for(None)
     if burst is None:
         return _error(503, "no_capacity", "no_allowed_source",
                       f"{asked.model!r}'s clips are made by a hosted API, and the pool's shared workload has no hosted "
                       "budget to pay for one (pool.bursts.hosted)")
-    pictures = (1 if asked.inputs.get("image") is not None else 0) + len(asked.inputs.get("images") or [])
-    worst = [held for held in (hosted_video.worst_case(state.price_of(v.tag), asked.seconds, asked.size,
-                                                       str(asked.inputs.get("prompt") or ""), pictures)
-                               for v in builds if state.price_of(v.tag) is not None) if held is not None]
     if not worst:
         return _error(400, "bad_request", "invalid_field",
                       f"`size`: {asked.model!r}'s price names no rate a second for clips {asked.size} "

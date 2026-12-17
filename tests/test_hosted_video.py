@@ -1578,3 +1578,103 @@ def test_every_clip_started_is_charged_once_whatever_two_routers_removals_and_th
         total = sum(r["cost_usd"] for v in charged.values() for r in v)
         assert pool.state.budgets.left(None, {"per_day": 1000.0})["spent_today_usd"] == pytest.approx(total, abs=1e-9), \
             "the routers' budget counts exactly what was charged — no transaction rolled back among it"
+
+
+# --- what a job says it costs (DVIDEO-COST) ---
+
+
+def test_a_hosted_job_says_the_most_it_may_cost_while_it_runs_and_what_it_was_charged_once_done(monkeypatch, gemini):
+    fake, url = gemini
+    fake.reads_to_make = 40
+    with clip_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        worst = hosted_video.worst_case(Price.model_validate(PRICE), 4, "1280x720", "a red kite over the sea", 0)
+        job = start(pool).json()
+        assert job["status"] == "queued"
+        assert job["cost_max_usd"] == pytest.approx(worst.total, abs=1e-6) and job["cost_usd"] is None, \
+            "the create answer says the most a run of it may hold"
+        running = wait_for(pool, job["id"], statuses=("in_progress",))
+        until(lambda: row(pool, job["id"])["provider_job"] not in (None, video_jobs.STARTING))
+        with pool.client() as client:
+            running = client.get(f"/v1/videos/{job['id']}").json()
+        assert running["status"] == "in_progress"
+        assert running["cost_max_usd"] == pytest.approx(row(pool, job["id"])["held_usd"], abs=1e-6)
+        assert running["cost_usd"] is None
+        done = wait_for(pool, job["id"])
+        assert done["status"] == "completed"
+        assert done["cost_usd"] == pytest.approx(cost_of(4), abs=1e-6) and done["cost_max_usd"] is None
+        until(lambda: logged(pool, job["id"]))
+        assert done["cost_usd"] == pytest.approx(_charged(pool, job["id"]), abs=1e-6), "what the request log says"
+        with pool.client() as client:
+            listed = client.get("/v1/videos").json()["data"]
+        assert listed[0]["cost_usd"] == done["cost_usd"]
+
+
+def test_a_failed_hosted_job_says_what_it_was_charged(monkeypatch, gemini):
+    fake, url = gemini
+    fake.video_behaviour = ["later_unsafe"]
+    with clip_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        job = start(pool).json()
+        failed = wait_for(pool, job["id"])
+        assert failed["status"] == "failed" and failed["error"]["code"] == "engine_failed"
+        worst = hosted_video.worst_case(Price.model_validate(PRICE), 4, "1280x720", "a red kite over the sea", 0)
+        assert failed["cost_usd"] == pytest.approx(worst.total, abs=1e-6), "charged as held, said so"
+        assert failed["cost_max_usd"] is None
+
+
+def test_a_hosted_job_refused_at_its_start_says_it_cost_nothing(monkeypatch, gemini):
+    fake, url = gemini
+    fake.video_behaviour = ["bad"]
+    with clip_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        failed = wait_for(pool, start(pool).json()["id"])
+        assert failed["error"]["code"] == "engine_refused" and failed["cost_usd"] == 0.0
+
+
+def test_a_jobs_cost_adds_every_runs_charge_and_its_bound_what_is_held_now(tmp_path):
+    from gpm_server.db import Database
+    db = Database(tmp_path / "pool.db")
+    jobs = video_jobs.VideoJobs(db)
+    settings = types.SimpleNamespace(keep_s=86400.0, max_attempts=3, max_jobs_per_key=4, max_clips_per_key=20,
+                                     store_max_mb=100.0)
+    request = video_jobs.VideoRequest(model="gem-clip", seconds=4, size="1280x720", inputs={"prompt": "kite"})
+    made = jobs.create("video_a", "owner", None, request, b"k" * 32, settings, now=100.0, cost_max_usd=0.6)
+    assert video_jobs.costs_of(made) == (None, 0.6)
+    jobs.claim("router-a", now=100.0)
+    jobs.starting("video_a", "router-a", "gemini", "models/gemini-clip", 0.5, now=101.0)
+    jobs.named("video_a", "router-a", "v1_op1")
+    shown = jobs.get_for("owner", "video_a", now=102.0)
+    assert video_jobs.costs_of(shown) == (None, 0.5), "the run in progress holds its own worst case"
+    # Its provider failed it by its own fault: charged, and started again.
+    assert jobs.started_over("video_a", "router-a", "provider_failed", 0.0,
+                             charge=video_jobs.Charge(0.2, "redispatched", "provider_failed"))
+    assert video_jobs.costs_of(jobs.get_for("owner", "video_a", now=103.0)) == (None, pytest.approx(0.8))
+    jobs.claim("router-a", now=104.0)
+    jobs.starting("video_a", "router-a", "gemini", "models/gemini-clip", 0.5, now=104.0)
+    jobs.named("video_a", "router-a", "v1_op2")
+    assert video_jobs.costs_of(jobs.get_for("owner", "video_a", now=105.0)) == (None, pytest.approx(0.7))
+    assert jobs.fail("video_a", "router-a", "engine_failed", "no", settings,
+                     charge=video_jobs.Charge(0.3, "failed", "engine_failed"))
+    ended = jobs.get_for("owner", "video_a", now=106.0)
+    assert video_jobs.costs_of(ended) == (pytest.approx(0.5), None), "every run's charge, all told"
+    assert ended["cost_usd"] == pytest.approx(sum(r["cost_usd"] for r in db.query("SELECT cost_usd FROM request_log")))
+
+
+def test_a_job_written_before_the_pool_kept_its_cost_says_it_cannot_know(tmp_path):
+    from gpm_server.db import Database
+    db = Database(tmp_path / "pool.db")
+    jobs = video_jobs.VideoJobs(db)
+    settings = types.SimpleNamespace(keep_s=86400.0, max_attempts=3, max_jobs_per_key=4, max_clips_per_key=20,
+                                     store_max_mb=100.0)
+    request = video_jobs.VideoRequest(model="gem-clip", seconds=4, size="1280x720", inputs={"prompt": "kite"})
+    jobs.create("video_a", "owner", None, request, b"k" * 32, settings, now=100.0, cost_max_usd=0.6)
+    db.execute("UPDATE video_jobs SET cost_usd = NULL, cost_max_usd = NULL")
+    shown = video_jobs.video_object(jobs.get_for("owner", "video_a", now=101.0))
+    assert (shown["cost_usd"], shown["cost_max_usd"]) == (None, None)
+    jobs.claim("router-a", now=101.0)
+    jobs.starting("video_a", "router-a", "gemini", "models/gemini-clip", 0.5, now=101.0)
+    jobs.named("video_a", "router-a", "v1_op1")
+    assert jobs.fail("video_a", "router-a", "engine_failed", "no", settings)
+    assert video_jobs.costs_of(jobs.get_for("owner", "video_a", now=102.0)) == (None, None), \
+        "a charge added to an unknown total is still unknown"

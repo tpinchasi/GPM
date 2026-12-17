@@ -60,7 +60,8 @@ Two differences between the surfaces matter to an app:
 | Logical model names | Opt-in per model, by the operator | A name listed in the pool's catalog resolves to the build suited to the serving host. The same request can therefore return a different build through the pool than against a bare engine — by design, only for catalogued names. Unlisted names pass through literally |
 | Model actually served | Always reported | The response body's own model field (left untouched), and `X-GPM-Served-Model`, with `X-GPM-Host` and `X-GPM-Runtime-Class` |
 | `X-GPM-Cost-USD` | On a whole (not streamed) answer from a hosted API | What the answer cost the app's budget, in dollars (D165) — the app spends its own budget, so it is told |
-| `X-GPM-Cost-Max-USD` | On a streamed answer from a hosted API | The most it can cost: headers are sent before the usage that prices it arrives. The exact cost is charged to the budget and written to the request log when the stream ends |
+| `X-GPM-Cost-Max-USD` | On a streamed answer from a hosted API | The most it can cost: headers are sent before the usage that prices it arrives. The exact cost is charged to the budget and written to the request log when the stream ends — and, on a chat completions stream, said in its last chunk (next row) |
+| `"gpm": {"cost_usd": …}` (in a stream) | On a chat completions stream from a hosted API that ended well | What the answer cost the app's budget, in dollars — the request log's figure (DSTREAM-COST; an addition — the contract version is unchanged). A key added to the **last chunk before `[DONE]`**: the usage chunk where the app asked for one (`stream_options.include_usage`), else the chunk that ends its choices (`finish_reason` set). No chunk is ever added: a stream with neither, one cut short, one from the pool's own machines (passed byte for byte) or of Anthropic's format carries none. The frames that close the stream are held until it ends, and passed on at once should another choice go on; the SDK's `stream_cost()` reads the figure once the stream has been read to its end |
 | `X-GPM-Unsupported: drop` | Optional | Where the request must be translated (D169): what the other format cannot carry is dropped rather than refused |
 | `X-GPM-Translated`, `X-GPM-Dropped` | On a translated answer | Which formats it was translated between, and what was dropped at the app's asking — as the request named it, any character but printable ASCII written `?` — and `audio` for a clip read as video, whose sound no such build reads (D334) |
 | `X-GPM-Wait-S` | Always reported | Seconds this request spent waiting for a worker, so queue wait is never mistaken for generation time |
@@ -367,7 +368,7 @@ build's own, say — else at its pipeline's own default; the job's own `steps` a
 pool reads, named in another letter case, is `400 ambiguous_field` in a form as in JSON. Each reference is placed whole on a white
 canvas of the clip's `size`, so nothing of it is cropped. Accepted, the job is answered at once,
 `202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,
-completed_at, expires_at, seconds, size, error}`. `GET /v1/videos/{id}` says how it is going —
+completed_at, expires_at, seconds, size, error, cost_usd, cost_max_usd}`. `GET /v1/videos/{id}` says how it is going —
 `queued` (waiting for a machine, or claimed and waiting for its worker — for a model only a
 machine the pool rents could serve, the queued job is what asks the shared lease for one, D315), `in_progress` with
 `progress` from 0 to 100 as the engine's steps go, `completed`, or `failed` with `error: {code,
@@ -376,7 +377,17 @@ running them, `engine_refused`, `input_not_accepted` — see above,
 `engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
 `completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
-24 hours from when the job finished; then the job and its clip are gone. **A job runs for as long as
+24 hours from when the job finished; then the job and its clip are gone. **A job says what it costs** (DVIDEO-COST; an addition — the contract version is
+unchanged): two fields OpenAI's object does not have, in the create answer, each `GET` and the list.
+While `queued` or `in_progress`, **`cost_max_usd`** is the most it can be charged as things stand —
+what earlier runs of it were charged, plus what the run in progress holds against the pool's hosted
+budget, or, where none holds anything, the most a run was worked out to hold when the job was written:
+a hosted API's clip, its worst case at the dearest of its model's priced builds (below); the pool's own
+machines, `0`. Once `completed` or `failed`, **`cost_usd`** is what it was charged, all told — the
+same figures as the request log's rows of it: a hosted API's clip, its charges below (a run the
+provider failed and started again is charged too); the pool's own machines, `0` — they charge an app
+nothing — as is a hosted job never started. The other field is `null`, and so is either where the pool
+cannot know it (a job written before it kept them). **A job runs for as long as
 its model may** (D314; an addition — the contract version is unchanged): the limit the machine it
 runs on sets for the model on its entry (D321), else the pool's limit for the model,
 `pool.max_run_s`, where either sets one — longer or shorter than the defaults, or none — and

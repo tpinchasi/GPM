@@ -136,6 +136,95 @@ def test_a_stream_that_asked_for_its_own_usage_keeps_it(monkeypatch, provider):
         assert len(usage) == 1
 
 
+def _gpm_frames(text):
+    frames = [json.loads(f[6:]) for f in text.split("\n\n") if f.startswith("data: {")]
+    return frames, [f for f in frames if "gpm" in f]
+
+
+def test_a_stream_ends_saying_what_it_cost_in_its_last_chunk_and_sends_nothing_new(monkeypatch, provider):
+    """DSTREAM-COST: the chunk that ends the choice carries `gpm.cost_usd`, what the request log
+    and the budget were charged; no chunk is added — every one still has its choices."""
+    fake, url = provider
+    with hosted_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        answered = ask(pool, "claude", stream=True)
+        assert answered.status_code == 200
+        frames, said = _gpm_frames(answered.text)
+        assert len(frames) == 5 and all(f["choices"] for f in frames), "the four words and the end, nothing new"
+        assert said == [frames[-1]] and frames[-1]["choices"][0]["finish_reason"] == "stop"
+        assert said[0]["gpm"]["cost_usd"] == pytest.approx(CLAUDE_COST, abs=1e-6)
+        assert float(answered.headers["x-gpm-cost-max-usd"]) >= said[0]["gpm"]["cost_usd"]
+        assert answered.text.rstrip().endswith("data: [DONE]")
+        assert "".join(f["choices"][0]["delta"].get("content") or "" for f in frames) == "hello from the provider"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (logged(pool, "claude") and logged(pool, "claude")[0]["cost_usd"]):
+            time.sleep(0.05)
+        assert logged(pool, "claude")[0]["cost_usd"] == pytest.approx(said[0]["gpm"]["cost_usd"], abs=1e-6)
+
+
+def test_a_stream_that_asked_for_its_usage_has_its_cost_in_the_usage_chunk(monkeypatch, provider):
+    fake, url = provider
+    with hosted_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        answered = ask(pool, "claude", stream=True, stream_options={"include_usage": True})
+        frames, said = _gpm_frames(answered.text)
+        assert said == [frames[-1]] and frames[-1]["choices"] == [] and frames[-1]["usage"]["completion_tokens"] == 500
+        assert said[0]["gpm"]["cost_usd"] == pytest.approx(CLAUDE_COST, abs=1e-6)
+        usage = [f for f in answered.text.split("\n\n") if '"choices": []' in f]
+        assert len(usage) == 1 and usage[0].endswith(',"gpm":{"cost_usd":%s}}' % said[0]["gpm"]["cost_usd"]), \
+            "the provider's own bytes, the one key added"
+
+
+def test_a_whole_answer_and_a_machines_stream_carry_no_cost_in_their_body(monkeypatch, provider):
+    fake, url = provider
+    with hosted_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        whole = ask(pool, "claude")
+        assert "gpm" not in whole.json() and float(whole.headers["x-gpm-cost-usd"]) == pytest.approx(CLAUDE_COST)
+        local = ask(pool, "llama", stream=True)
+        assert local.headers["x-gpm-host"] != "provider" and '"gpm"' not in local.text, \
+            "the pool's own machines' frames pass untouched"
+
+
+def test_the_sdks_transport_keeps_a_streams_cost_on_its_response_once_read(monkeypatch, provider):
+    """DSTREAM-COST in the SDK: whatever client reads the stream over its transport — the OpenAI SDK's
+    `Stream` holds the response as `.response` — `stream_cost` says what it cost once it has ended."""
+    import asyncio
+    import types
+
+    from gpm_client import async_pool_transport, pool_transport, stream_cost
+
+    fake, url = provider
+    body = {"model": "claude", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+    auth = {"Authorization": f"Bearer {APP_KEY}"}
+    with hosted_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        with httpx.Client(transport=pool_transport(), base_url=pool.url, headers=auth, timeout=30) as client:
+            with client.stream("POST", "/v1/chat/completions", json=body) as answer:
+                assert stream_cost(answer) is None, "nothing said before the end"
+                for line in answer.iter_lines():
+                    if line == "data: [DONE]":
+                        break  # as OpenAI's SDK does: it stops at `[DONE]` and closes the stream
+                assert stream_cost(answer) == pytest.approx(CLAUDE_COST, abs=1e-6)
+            with client.stream("POST", "/v1/chat/completions", json=body) as answer:
+                read = b"".join(answer.iter_bytes())
+            assert b'"gpm"' in read
+            assert stream_cost(answer) == pytest.approx(CLAUDE_COST, abs=1e-6)
+            assert stream_cost(types.SimpleNamespace(response=answer)) == stream_cost(answer)
+            local = client.post("/v1/chat/completions", json={**body, "model": "llama"})
+            assert stream_cost(local) is None, "a machine's stream says no cost"
+
+        async def read_async():
+            async with httpx.AsyncClient(transport=async_pool_transport(), base_url=pool.url, headers=auth,
+                                         timeout=30) as client:
+                async with client.stream("POST", "/v1/chat/completions", json=body) as answer:
+                    async for _ in answer.aiter_bytes():
+                        pass
+                return stream_cost(answer)
+
+        assert asyncio.run(read_async()) == pytest.approx(CLAUDE_COST, abs=1e-6)
+
+
 # --- budgets ---
 
 

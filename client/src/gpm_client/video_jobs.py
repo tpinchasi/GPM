@@ -56,6 +56,12 @@ class VideoJob:
     completed_at: Optional[int] = None
     expires_at: Optional[int] = None
     error: Optional[dict] = None
+    #: What the job was charged, in dollars, once it has ended — 0 on the pool's own machines; None
+    #: while it waits or runs, or where the pool cannot say (DVIDEO-COST).
+    cost_usd: Optional[float] = None
+    #: The most it can be charged as things stand, in dollars, while it waits or runs; None once it
+    #: has ended, or where the pool cannot say.
+    cost_max_usd: Optional[float] = None
     raw: dict = dataclasses.field(default_factory=dict, repr=False)
 
     @property
@@ -124,6 +130,12 @@ def _whole_or_none(value: Any) -> Optional[int]:
     return None
 
 
+def _dollars_or_none(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
 def job_from(data: Any) -> VideoJob:
     """A `VideoJob` from the pool's video object."""
     if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not isinstance(data.get("status"), str):
@@ -139,7 +151,9 @@ def job_from(data: Any) -> VideoJob:
         created_at=_whole_or_none(data.get("created_at")),
         completed_at=_whole_or_none(data.get("completed_at")),
         expires_at=_whole_or_none(data.get("expires_at")),
-        error=error if isinstance(error, dict) else None, raw=data)
+        error=error if isinstance(error, dict) else None,
+        cost_usd=_dollars_or_none(data.get("cost_usd")), cost_max_usd=_dollars_or_none(data.get("cost_max_usd")),
+        raw=data)
 
 
 def job_from_response(response: httpx.Response) -> VideoJob:
