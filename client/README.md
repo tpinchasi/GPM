@@ -203,7 +203,12 @@ w = provisioner.workload(
   is refused with `WorkloadRefused`.
 - **A budget spent** stops that kind of burst until its day or month ends. A request that then
   finds no free machine is answered `503 hosted_budget_spent`, and the SDK waits for a machine
-  as for any other `503`.
+  as for any other `503` — unless no machine of the pool could ever serve the model (a
+  `parallel=0` model, or a hosted-only pool). Then the pool says the refusal is final, and the
+  SDK raises `PoolUnavailable` at once instead of waiting `GPM_MAX_WAIT_S` for nothing. Its
+  `.final` is `True`, and its `.retry_after` says in how many seconds the request could fit
+  again, when a UTC day or month starts (30 where it never can: it is too large for a limit by
+  itself).
 
 **A model served only by hosted APIs** — a closed model such as Claude, or one you never want
 on a machine — takes `parallel=0`. Nothing is rented or borrowed for it, so it needs a hosted
@@ -611,7 +616,10 @@ for the model, the refusal comes back as the provider said it and costs nothing.
 Each is a `PoolRequestError` with `.reason` and `.detail`, raised at once. A `503` that only
 means "busy" — including `uploads_full`, when the pool is holding as many uploads as it allows,
 and `hosted_budget_spent`, when only a hosted API could answer and its budget has no room left —
-is waited out as usual.
+is waited out as usual. A `503` whose body says `"final": true` is not: the pool says no wait
+can change it, so the SDK raises `PoolUnavailable` at once, with the pool's `.reason` and
+`.detail`, and `.final` set, whatever the reason; `.retry_after` is what the pool last asked to
+wait. Older pools never say it, and are waited out as before.
 
 ## Configuration
 

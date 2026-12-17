@@ -55,14 +55,26 @@ class PoolOptionNotHonoured(PoolRequestError):
 class PoolUnavailable(PoolError):
     """No capacity within the time this call was willing to wait.
 
-    Raised when a 503 `no_lease` arrives and `wait_without_lease` is not set, or when
-    `max_wait` is exceeded while waiting on any other 503 / transport error. A read timeout is
-    not one of those: see `PoolRequestError`.
+    Raised at once, without waiting, for a 503 whose body says `"final": true` (whatever its
+    reason — `hosted_budget_spent` where no machine of the pool could serve the model, say), for
+    `workload_ended` and `no_allowed_source`, and for `no_lease` where `wait_without_lease` is not
+    set; and when `max_wait` is exceeded while waiting on any other 503 or transport error
+    (`transport_error`); for a pool whose certificate is not trusted (`certificate_untrusted`); and
+    by `wait_until_ready` when no host became ready in time (`no_ready_host`).
+    A read timeout is not one of those: see `PoolRequestError`.
+
+    `reason` and `detail` are the pool's words. `final`: the pool said, or the reason means, that
+    no wait can change the answer. `retry_after`: the seconds the pool's last 503 said to wait
+    (`retry_after_s`, else `Retry-After`) — for a final `hosted_budget_spent`, when the budget's
+    UTC day or month starts again — or None.
     """
 
-    def __init__(self, reason: str | None = None, detail: str | None = None):
+    def __init__(self, reason: str | None = None, detail: str | None = None, *,
+                 retry_after: float | None = None, final: bool = False):
         self.reason = reason
         self.detail = detail
+        self.retry_after = retry_after
+        self.final = final
         super().__init__(detail or reason or "pool unavailable")
 
 

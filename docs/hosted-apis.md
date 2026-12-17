@@ -93,6 +93,8 @@ grant: `gpm provisioner create … --hosted-per-day 2 --hosted-per-month 20`.
 
 When a budget is spent, requests that find no free machine wait for one, and are answered
 `503 hosted_budget_spent` if none frees in time. The budget's next day or month starts it again.
+Where no machine of the pool could serve the model at all, the refusal says `"final": true` and the SDK raises it at once rather than wait;
+for a spent day or month, `Retry-After` says when it starts again.
 
 ## 3. Or write it in `pool.yaml`
 

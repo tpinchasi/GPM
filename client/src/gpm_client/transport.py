@@ -107,6 +107,13 @@ def _lost_after_sent(request: httpx.Request, exc: Exception) -> PoolRequestError
     )
 
 
+def _said_final(response: httpx.Response) -> bool:
+    """Whether a 503 says it is `final` (D378): that no wait within the request can change
+    it, whatever its reason. A pool that says nothing of it is waited out, as before."""
+    body = _json_object(response)
+    return body is not None and body.get("final") is True
+
+
 def _parse_503(response: httpx.Response) -> tuple[Optional[str], Optional[float], Optional[str]]:
     try:
         body = response.json()
@@ -356,11 +363,13 @@ class PoolTransport(httpx.BaseTransport):
             if response.status_code == 503:
                 response.read()
                 reason, retry_after, detail = _parse_503(response)
-                if reason in FINAL_503 or (reason == "no_lease" and not policy.wait_without_lease):
-                    raise PoolUnavailable(reason=reason, detail=detail)
+                final = _said_final(response) or reason in FINAL_503
+                if final or (reason == "no_lease" and not policy.wait_without_lease):
+                    raise PoolUnavailable(reason=reason or "unavailable", detail=detail,
+                                          retry_after=retry_after, final=final)
                 wait_s = _next_wait(policy, start, attempt, retry_after)
                 if wait_s is None:
-                    raise PoolUnavailable(reason=reason or "queue_timeout", detail=detail)
+                    raise PoolUnavailable(reason=reason or "queue_timeout", detail=detail, retry_after=retry_after)
                 self._wait(policy, wait_s, reason or "unavailable", start)
                 attempt += 1
                 continue
@@ -417,11 +426,13 @@ class AsyncPoolTransport(httpx.AsyncBaseTransport):
             if response.status_code == 503:
                 await response.aread()
                 reason, retry_after, detail = _parse_503(response)
-                if reason in FINAL_503 or (reason == "no_lease" and not policy.wait_without_lease):
-                    raise PoolUnavailable(reason=reason, detail=detail)
+                final = _said_final(response) or reason in FINAL_503
+                if final or (reason == "no_lease" and not policy.wait_without_lease):
+                    raise PoolUnavailable(reason=reason or "unavailable", detail=detail,
+                                          retry_after=retry_after, final=final)
                 wait_s = _next_wait(policy, start, attempt, retry_after)
                 if wait_s is None:
-                    raise PoolUnavailable(reason=reason or "queue_timeout", detail=detail)
+                    raise PoolUnavailable(reason=reason or "queue_timeout", detail=detail, retry_after=retry_after)
                 await self._wait(policy, wait_s, reason or "unavailable", start)
                 attempt += 1
                 continue

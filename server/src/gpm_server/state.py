@@ -550,6 +550,72 @@ class RouterState:
         return (f"no machine serves {model!r} now, and only one the pool rents could: it is starting one for "
                 "it under its open lease, as the lease's caps allow — a machine takes minutes to be ready")
 
+    def machine_could_serve(self, need: Need) -> bool:
+        """Whether any machine of the pool — never a hosted API — could ever serve this request's
+        model, or a substitute it may be answered by: what `hosted_budget_spent` is said final by
+        where not (D378). Counted: the request's workload's own machine hosts, configured,
+        declared or rented, in any state but out of service; the shared workload's it may use —
+        all of them for a shared request, those it may borrow or reserves (`steady_kinds`) for a
+        workload's; the operator's configured machines that could hold the model, for a shared
+        request; and machines the pool could rent for it — the shared workload's rented models
+        (whether or not a lease is open now: an operator may open one), a workload's own models
+        served on machines; and, for a workload with a serving plan, the shared workload's machines
+        of the kinds its plan reserves or its stop-gap borrows (where it may borrow), ready or not.
+        A request kept off rented machines counts none of them. Errs towards a machine that could:
+        a wrong "could" only keeps today's answer, which is waited out. Only the router's own
+        snapshot is read."""
+        no_rented = "rented" in need.kept_off
+        # A workload with a serving plan may be served on the operator's machines it reserves or
+        # its stop-gap borrows (S19) — counted whether or not they are ready: `need.reserved` is
+        # scaled to what is ready now, so a reserved machine down says nothing there.
+        from .serving_plan import HOST_KINDS
+
+        plan = self.plan_for(need.workload) if need.workload is not None else None
+        plan_kinds: set[str] = set()
+        plan_any = False
+        if plan is not None:
+            for source in plan.reserve:
+                plan_kinds |= set(HOST_KINDS.get(source, ()))
+            spec = self.registry.workloads.get(need.workload)
+            if (getattr(spec, "plan", None) or {}).get("may_borrow", True):
+                for source in plan.borrows():
+                    plan_any = plan_any or source == "shared"
+                    plan_kinds |= set(HOST_KINDS.get(source, ()))
+        names = {need.model, *(m for m, _ in need.substitutes)}
+        models = set(names)
+        for name in names:
+            models |= set(self._models_of_tag.get(name, ()))
+        for host in self.hosts:
+            if host.hosted or host.state is HostState.DISABLED:
+                continue
+            if no_rented and host.kind.startswith("rented"):
+                continue
+            if not any(m in host.variants or m in host.literal_variants for m in names):
+                continue
+            if host.workload == need.workload:
+                return True
+            if need.workload is not None and host.workload is None and (
+                    plan_any or host.kind in plan_kinds or host.kind in dict(need.reserved)
+                    or host.kind in need.steady_kinds
+                    or (need.may_borrow and (need.borrow_kinds is None or host.kind in need.borrow_kinds))):
+                return True
+        if need.workload is None:
+            for name in names:
+                holders = self._holders.get(name)
+                if holders is None:
+                    holders = self._holders_of(name)
+                if any(h.host_id is not None and h.host_id not in self._hosted_ids for h in holders):
+                    return True
+            return not no_rented and self._rented_for_shared is not None and bool(models & self._rented_for_shared)
+        spec = self.registry.workloads.get(need.workload)
+        if spec is None:
+            return False
+        for model in models:
+            target = spec.target(model)
+            if target is not None and target.on_machines and (not spec.rents_base or not no_rented):
+                return True  # its own machines, rented for it or the operator's reserved for it
+        return False
+
     def reachable_through(self, model: str, kind: str, engines: frozenset[str]) -> bool:
         """Whether a build of the model that these engines could serve does this kind: whether a
         request can be served without translation, by hosts that speak its format (S12)."""

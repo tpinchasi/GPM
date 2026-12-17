@@ -299,9 +299,17 @@ def _video_caller_refused(who: Identity, named: Optional[str]) -> Optional[JSONR
     return None
 
 
-def _no_capacity(reason: str, detail: Optional[str] = None, provider: Optional[dict[str, Any]] = None) -> JSONResponse:
-    retry_after = _RETRY_AFTER_S.get(reason, 30)
+def _no_capacity(reason: str, detail: Optional[str] = None, provider: Optional[dict[str, Any]] = None, *,
+                 final: bool = False, retry_after: Optional[int] = None) -> JSONResponse:
+    """`503 no_capacity`. `final`: no wait within this request can change the answer, whatever
+    its reason (D378) — the SDK says so at once rather than retry; `retry_after`, where
+    the pool knows when it may change (a budget's period starting again), in place of the reason's
+    own."""
+    if retry_after is None:
+        retry_after = _RETRY_AFTER_S.get(reason, 30)
     content: dict[str, Any] = {"error": "no_capacity", "reason": reason, "retry_after_s": retry_after, "detail": detail}
+    if final:
+        content["final"] = True
     if provider is not None:
         # What the hosted API last said when it would not take the request (D223's follow-up).
         content["provider"] = provider
@@ -1399,6 +1407,36 @@ def create_app(
             return None
         return state.no_lease_for(need.model, may_use_hosted=may_use_hosted)
 
+    def _budget_spent(need: Need, requested: str, limit: Optional[str],
+                      fits_by: Mapping[str, Optional[float]]) -> JSONResponse:
+        """`503 hosted_budget_spent` (D378). Said `final` where no wait within the request
+        can serve it: no machine of the pool could ever serve its model, only a hosted API, whose
+        budget has no room. Then `retry_after_s` and `Retry-After` say when it could first fit:
+        the latest start of a UTC day or month among the limits that refused it — each budget's
+        own latest, a month spent too outlasting its day — and the reason's own 30 s where it can
+        never fit (a worst case over a limit by itself: `per_request`, or a day's or month's
+        whole). Where a machine could serve it — not ready now, or it would have been given the
+        request — the answer is as before, whatever the limit: waited out, for a machine to free or
+        come back, which no hosted budget stands in the way of."""
+        detail = f"only a hosted API serves {requested!r} now, and this budget has no room left for the request"
+        if state.machine_could_serve(need):
+            return _no_capacity("hosted_budget_spent", detail)
+        detail += "; no machine of this pool could serve it, so waiting within the request cannot help"
+        words = [f"refused by {limit}"] if limit is not None else []
+        finite = [at for at in fits_by.values() if at is not None]
+        reset = max(finite) - time.time() if finite else None
+        if reset is not None and reset > 0:
+            words.append(f"it could fit again in {math.ceil(reset)} s, when a UTC day or month starts")
+        else:
+            reset = None
+            if fits_by and not finite:
+                words.append("this one request's worst case — its prompt and the most it may generate — is over a "
+                             "limit by itself, so it never fits; send a shorter one, or ask for fewer tokens")
+        if words:
+            detail += f" ({'; '.join(words)})"
+        return _no_capacity("hosted_budget_spent", detail, final=True,
+                            retry_after=math.ceil(reset) if reset is not None else None)
+
     def _machine_starting(need: Need) -> Optional[str]:
         """Why this request waits for a machine the pool rents for its model — `503
         machine_starting`, which the supervisor counts as asking for one (D315) — or None. Only the
@@ -2209,6 +2247,9 @@ def create_app(
         reserve: Any = None
         #: The limit this request's latest refused hold was refused by (D375).
         refused_by: list[str] = []
+        #: When this request could first fit each budget that refused it, by budget id; None where
+        #: it never can (D378): the latest of every limit it is over, per budget.
+        fits_by: dict[str, Optional[float]] = {}
         if burst is not None:
             hosted_after = started + burst.after_s
             if len(body) > _READ_OFF_LOOP_BYTES:
@@ -2223,7 +2264,8 @@ def create_app(
                 if price is None:
                     return None
                 return state.budgets.hold(spender, budget, _worst_case(price, body_size, most_out, facts,
-                                                                       state.engine_of(host)), refused=refused_by)
+                                                                       state.engine_of(host)), refused=refused_by,
+                                          fits_at=fits_by)
 
         # Untouched wherever a host speaks the request's format; translated to one that does not
         # only where everything the request carries can be carried (S12) — or the app asked for
@@ -2527,7 +2569,7 @@ def create_app(
                                 _worst_case(price, body_size, asked_out or burst.reserve_max_tokens, facts,
                                             state.engine_of(host)),
                                 budget_id=source.budget_id, total=total, route=f"{role}/{source.name}",
-                                refused=refused_by)
+                                refused=refused_by, fits_at=fits_by)
                             if held is not None:
                                 return held
                     return None
@@ -2733,13 +2775,10 @@ def create_app(
                     ),
                 )
             except BudgetSpent:
+                limit = refused_by[-1] if refused_by else None
                 await record("rejected", status_code=503, reason="hosted_budget_spent",
-                             queue_wait_ms=(time.monotonic() - started) * 1000,
-                             budget_limit=refused_by[-1] if refused_by else None)
-                return _no_capacity(
-                    "hosted_budget_spent",
-                    f"only a hosted API serves {requested!r} now, and this budget has no room left for the request",
-                )
+                             queue_wait_ms=(time.monotonic() - started) * 1000, budget_limit=limit)
+                return _budget_spent(need, requested, limit, fits_by)
             except QueueTimeout:
                 if request_deadline is not None and time.monotonic() >= request_deadline:
                     await record("rejected", status_code=504, reason="deadline_exceeded")
