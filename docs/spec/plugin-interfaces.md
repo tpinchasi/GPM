@@ -201,7 +201,12 @@ class Engine(Protocol):
 OpenAI-shaped module does, and the router changes three things only: the model field (to the
 provider's name for the build), the key (the app's stripped, the provider's added, D167), and — for
 a streamed request — `stream_options: {include_usage: true}`, whose extra usage chunk is removed
-from the stream where the app did not ask for it. Its supervisor side asks `/v1/models`; it has no
+from the stream where the app did not ask for it. One more, to OpenAI's own API alone (a host whose
+`base_url` is the `openai` preset's, `https://api.openai.com/v1`): a `/v1/chat/completions`
+request's `max_tokens` is sent as `max_completion_tokens`, which OpenAI takes on every chat model
+and its newer and reasoning models require — dropped instead where the request names
+`max_completion_tokens` too, the newer name winning (D381). Every other provider, the `openai-compatible`
+preset's included, is sent `max_tokens` as the app wrote it. Its supervisor side asks `/v1/models`; it has no
 pull, load or launch settings. It reads a provider's refusals into *busy*, *out of money* and *the
 request's own* — an error given alone or wrapped in a list; a `402` or a code that means out of
 money first, then words that mean it, except that in a `429` whose `status` is `RESOURCE_EXHAUSTED`

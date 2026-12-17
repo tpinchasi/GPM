@@ -187,3 +187,33 @@ def test_a_program_makes_a_workload_of_a_closed_model_with_no_max_spend(pool):
             assert reply.cost_usd and reply.cost_usd > 0
         with pytest.raises(WorkloadRefused, match="max_spend is required"):
             pool_side.workload(SMALL, latency_s=30, parallel=2, hours=1)
+
+
+def test_a_hosted_alone_model_of_a_workload_is_not_ready_while_its_provider_is_out_of_money(pool):
+    """The workload's view reads ready as the shared one does (D382): its model served by hosted
+    APIs alone is not ready while the provider carries the out-of-money mark, and is again once
+    it clears."""
+    pool.stop_supervisor()
+    store = WorkloadStore(pool.database)
+    now = time.time()
+    store.create(Workload(
+        name="mixed", model=SMALL, builds={SMALL: SMALL}, latency_s=30, parallel=2, kind="roi", lease_id="lease-mixed",
+        state="preparing", workers_per_host=2, hosts_at_start=1, plan={"may_borrow": True}, created_at=now,
+        updated_at=now, targets=(ModelTarget(SMALL, 30, 2), ModelTarget(BIG, 0.0, 0)),
+        groups=(Group(models=(SMALL,), builds={SMALL: SMALL}, hosts_at_start=1, workers_per_host=2),),
+        policy=HOSTED,
+    ))
+    _, key = store.mint_key("mixed")
+    pool.loop.run(pool.state.registry.refresh())
+
+    def big_ready():
+        status = httpx.get(f"{pool.url}/pool/status", headers={"Authorization": f"Bearer {key}"}, timeout=10)
+        assert status.status_code == 200, status.text
+        return status.json()["models"][BIG]["ready"]
+
+    assert big_ready() is True
+    (host,) = [h for h in pool.state.hosts if h.host_id == "provider"]
+    host.out_of_funds, host.out_of_funds_at = "out of money", time.time()
+    assert big_ready() is False, "the router would not send to it"
+    host.out_of_funds = host.out_of_funds_at = None
+    assert big_ready() is True

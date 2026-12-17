@@ -682,8 +682,9 @@ says of the key's own models — the pool's set, or the workload's — and never
 - `kinds`: what the model's builds that this pool could hold serve (`serves`); `inputs`: what they
   take besides text (a build that transcribes takes `audio`); `languages`: the languages their input
   is in, only where every build says (`languages` in the catalog); `ready`: whether a ready machine
-  or hosted API the key may use holds it now — a request for one not ready is waited for, or rents,
-  as ever.
+  or hosted API the key may use holds it now — a hosted API its
+  provider said is out of money does not count until that mark is cleared (**Money is back**, or — a
+  mark a balance read made — a balance read above $0; D382) — a request for one not ready is waited for, or rents, as ever.
 - `best_for`: what the operator chose the model for **now** — per operation, `default` (every
   language without its own) and the ISO 639-1 codes it is chosen for (`pool.best`, or the
   workload's, hosts-routing-capacity.md §3.2); for video chosen by what a clip starts from,

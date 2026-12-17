@@ -523,6 +523,15 @@ def _translating(state: RouterState, path: str) -> frozenset[str]:
                      and path not in candidate.inference_paths())
 
 
+def _takes_now(host: Any, model: str) -> bool:
+    """Whether a host counts toward a model's `ready` (D362, D382): it is ready, holds the model,
+    and — a hosted API — is not marked out of money, which the router would never send to until the
+    mark is cleared (D164, D188). Other reasons dispatch may pass a hosted API by (no hosted burst,
+    a request kept off hosted APIs, a serving plan's choice) are not read here."""
+    return (host.state is HostState.READY and host.serves(model)
+            and not (host.hosted and host.out_of_funds is not None))
+
+
 def _provider_paths(state: RouterState, host: Any) -> Optional[dict[str, str]]:
     """Where a hosted host's provider serves a path elsewhere, from the preset its URL matches
     (S21): OpenRouter's pictures."""
@@ -1237,8 +1246,8 @@ def create_app(
 
     def _shared_serves_now(model: str) -> bool:
         """Whether a ready machine or hosted API of the shared workload's may take a request for
-        the model now."""
-        return any(h.workload is None and h.state is HostState.READY and h.serves(model) for h in state.hosts)
+        the model now — a hosted API out of money does not (D382)."""
+        return any(h.workload is None and _takes_now(h, model) for h in state.hosts)
 
     def _what_models_do(workload: Optional[str], models: list[str], ready: Callable[[str], bool]) -> dict[str, Any]:
         """`models` and `best` for a key's view of the pool (D345, D350, D351, D362).
@@ -1662,14 +1671,19 @@ def create_app(
                 and bool(plan.get("may_borrow", True))
             )
         # A host is ready while any of its models is (D277): each model asks its own.
-        own = {m for m in models if any(h.workload == name and h.state is HostState.READY and h.serves(m)
-                                         for h in state.hosts)}
-        lent = set(waiting_for if borrowing else []) | {m for m in models if _hosted_alone(name, m)}
+        own = {m for m in models if any(h.workload == name and _takes_now(h, m) for h in state.hosts)}
+        alone = {m for m in models if _hosted_alone(name, m)}
+        lent = set(waiting_for if borrowing else [])
 
         def serves_now(model: str) -> bool:
-            # Its own ready machine holds it; or, while it borrows or a hosted API alone serves it,
-            # a ready one of the shared workload's may take it.
-            return model in own or (model in lent and _shared_serves_now(model))
+            # Its own ready machine holds it; while it borrows, a ready one of the shared
+            # workload's may take it; a model hosted APIs alone serve counts only a shared hosted
+            # API, never a shared machine, which dispatch would not send it to (D165, D382).
+            if model in own:
+                return True
+            if model in alone:
+                return any(h.workload is None and h.hosted and _takes_now(h, model) for h in state.hosts)
+            return model in lent and _shared_serves_now(model)
 
         return JSONResponse(
             {
@@ -2932,8 +2946,13 @@ def create_app(
                     app_asked_usage = True  # the translation reads the usage, and says it in the app's format
                 prepare = getattr(host_engine, "prepare", None)
                 if prepare is not None:
-                    # The prompt cache asked for, where the provider caches only when asked (S12).
-                    forwarded = prepare(send_path, forwarded, state.registry.host_config(assignment.host.host_id))
+                    # The prompt cache asked for, where the provider caches only when asked (S12);
+                    # the output limit named as OpenAI's own API requires (D381). A body with
+                    # pictures in it is read off the loop (D144).
+                    host_config = state.registry.host_config(assignment.host.host_id)
+                    forwarded = (await asyncio.to_thread(prepare, send_path, forwarded, host_config)
+                                 if len(forwarded) > _READ_OFF_LOOP_BYTES
+                                 else prepare(send_path, forwarded, host_config))
             headers = _upstream_headers(request)
             if translation is not None:
                 # Headers of the app's format mean nothing to a host of the other.
