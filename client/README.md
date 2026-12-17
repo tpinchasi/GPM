@@ -388,6 +388,12 @@ with PoolClient() as pool:
   places to draw into the scene. A picture is a path, bytes, an open binary file or a `data:`
   address, PNG, JPEG or WebP, and goes inside the request; a model none of whose builds takes it
   is refused `400 input_not_accepted`.
+- **A clip without sound:** some models make a clip's sound with its frames (Kandinsky 6's, for
+  one). `sound=False` asks for a clip with no sound track; left out, a clip has whatever sound its
+  model makes (`sound=True` asks the same, and never adds sound to a model that makes none). Asking
+  in the prompt for silence is not reliable; this is. A pool whose machines run an agent too old to
+  leave the sound out refuses it `400 input_not_accepted`, and a hosted model's clip `400
+  unsupported_feature`.
 - **A start is never sent twice:** a pool that cannot be reached, or answers `503`, is waited for as
   on every call, but a connection that fails after the request may have reached the pool is
   `PoolRequestError` 502 `connection_lost`, not sent again — `list_videos()` shows whether the job

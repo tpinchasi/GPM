@@ -401,7 +401,23 @@ job is `failed` with `deadline` and not run again. **A clip has sound where its
 model makes it** (D297; an addition — the contract version is unchanged): a second stream in the same
 file — AAC in an MP4, Opus in a WebM — cut to its frames' length, never longer; a clip from a model
 that makes none has no sound stream, as before. Nothing in the job says which — OpenAI's video object
-has no such field — so an app that cares reads the clip's own streams. `DELETE /v1/videos/{id}`
+has no such field — so an app that cares reads the clip's own streams. **A clip asked for without
+sound** (DVIDEO-SOUND; an addition — the contract version is unchanged): **`sound`** — JSON's
+`true` or `false`, or a form field `true` or `false`, named once as every field is — set to `false`
+asks for a clip with **no sound stream**, whatever its model makes; left out (or `null`), a clip has
+the sound its model makes, and `true` asks the same — it never adds sound to a model that makes
+none. Any other value is `400 invalid_field`. Asking for silence in the prompt is not reliable on a
+model that makes sound; this is. A machine's engine leaves the sound out where its model's call has
+a switch for it (Kandinsky 6's, so no sound is drawn at all — which also changes the frames a seed
+draws), and otherwise makes it and leaves it out. Such a job goes only to a build whose engine says it
+takes `sound: false` (`no_sound` in what its agent reports — every text-to-video build of an agent
+from the release that adds it, but a speech-driven one): where no ready machine's build says so, and
+no machine the pool could rent would — a machine the pool rents runs the pool's own agent, so one
+rented for it does — it is **`400 input_not_accepted`**, nothing written. `sound: false` is **`400
+invalid_field`** with `input_audio` (the track is the clip's sound) and with `source_video` (the
+job gives a clip sound); a model whose clips a hosted API makes is refused it **`400
+unsupported_feature`**, as any field it does not take — or, with `X-GPM-Unsupported: drop`, it is
+dropped (said in `X-GPM-Dropped`) and the clip has the sound the API makes. `DELETE /v1/videos/{id}`
 removes a job whatever its state — a running one is stopped, its machine's engine between steps —
 and `GET /v1/videos` lists the key's own. **A job is the key's that started it**: another key's is
 `404`, exactly as one that never was, and its clip is sealed to that key (D258): only a request
@@ -420,7 +436,7 @@ size its price names no rate for is `400 invalid_field`. It is paid from the poo
 (`pool.bursts.hosted`, D165): where there is none, or the clip's worst case is past its
 `per_request`, `per_day` or `per_month`, the job is `503 no_allowed_source` — waiting cannot help; a budget full for today
 leaves it `queued` until there is room, or `no_capacity`. The clip comes with the sound the model
-makes. Its `progress` stays 0 while the provider makes it — the provider says none. Besides the codes
+makes: the API is asked nothing about it, so `sound: false` is `400 unsupported_feature` (above). Its `progress` stays 0 while the provider makes it — the provider says none. Besides the codes
 above, such a job may fail `no_access` (the provider said the pool's key may not use the model — its
 tier or its billing: the message names the provider's status and error code), `provider_lost` (the
 provider no longer has the clip it was making, answered starting it with a server error, or the pool
@@ -727,12 +743,13 @@ SDK waits out like any other.
 
 **Video, as a job** (S25, D325; an addition — the contract version is unchanged).
 `create_video(model, prompt, seconds=, size=, input_reference=, reference_images=, seed=,
-negative_prompt=, steps=, guidance=, source_video=)` starts one on `POST /v1/videos` as JSON — each picture a path,
+negative_prompt=, steps=, guidance=, source_video=, sound=)` starts one on `POST /v1/videos` as JSON — each picture a path,
 bytes, an open binary file or a base64 `data:` address, sent inside it as a `data:` address named by
 its own first bytes (PNG, JPEG or WebP; any other refused before anything is sent), what is not
 given left out; `source_video` a job or its id, a finished clip to give sound (D354), with
 which `prompt` may be left out (without it, a missing `prompt` is a `TypeError` before anything is
-sent) — and returns
+sent); `sound` sent only where it is `True` or `False` (`sound=False`: a clip with no sound
+track, DVIDEO-SOUND; anything else a `TypeError`) — and returns
 the job, `queued`, as a `VideoJob` (OpenAI's video object; `seconds` a number). `video_status()`,
 `list_videos()`, `video_content()` — a `VideoClip`, its bytes, type, build and machine, with
 `save(path)` — and `delete_video()` (the job removed whatever its state, a finished one's clip too)

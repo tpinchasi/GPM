@@ -40,7 +40,7 @@ from .. import clip_store, hosted_video, pytorch_builds, run_limits, sealing, vi
 from ..config import PYTORCH_ENGINE
 from ..contract import CONTRACT_VERSION
 from ..db import RequestRecord
-from ..engines import GUIDANCE, SOURCE_VIDEO, SPEECH_TRACK, VIDEO, kinds_of
+from ..engines import GUIDANCE, NO_SOUND, SOURCE_VIDEO, SPEECH_TRACK, VIDEO, kinds_of
 from . import hosted_videos
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
 
@@ -296,7 +296,9 @@ _CARRIED = {"image": "a picture to start a clip from", "reference_images": "refe
             GUIDANCE: "guidance (a `guidance` over 1, or a `negative_prompt`: a build distilled to draw without "
                       "guidance takes neither)",
             SPEECH_TRACK: "a speech track for its clip to follow",
-            SOURCE_VIDEO: "a finished clip to give sound to"}
+            SOURCE_VIDEO: "a finished clip to give sound to",
+            NO_SOUND: "a clip with no sound track (`sound: false`: its engine must say it takes it — an older agent "
+                      "does not)"}
 
 
 def _hosted_worst(state: Any, asked: video_jobs.VideoRequest, builds: list[Any]) -> list[hosted_video.Held]:

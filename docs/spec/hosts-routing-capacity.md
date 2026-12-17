@@ -875,7 +875,7 @@ PyAV. A clip no build of the model could take is refused `400 input_not_accepted
 holding hosts are ready and none of whose engines says it, too. No machine is rented for a clip, nor
 counted as one that would read it (none reads one off a Mac in this release).
 
-**A speech track a video job's clip follows** (`speech_track`, D337) is the one input only
+**A speech track a video job's clip follows** (`speech_track`, D337) is an input only
 an **engine** may say a build takes: a catalog entry never states it — `inputs` does not list it — so
 no operator's word can send a track to a build that would ignore it. The `pytorch` engine's agent says
 it of a speech-driven build (host-agent §2.1, D338). A job carrying one goes only to a build
@@ -885,6 +885,17 @@ could rent never counts as one that would follow a track, and a queued job carry
 records an attestation — asks the shared lease for no machine (D315), since the supervisor reads the
 catalog, which never says it. A build whose agent reports nothing of what it takes (an older agent)
 is never judged to take a track.
+
+**A clip asked for without sound** (`no_sound`, a job's `sound: false`, DVIDEO-SOUND) is the
+other input only an engine may say a build takes: the `pytorch` engine's server says it of every
+text-to-video build but a speech-driven one, from the release that adds it (host-agent §2.1). A job
+asking it goes only to a build whose ready host's engine says it; where none does, and no machine the
+pool could rent would, it is refused `400 input_not_accepted` when it is asked for, nothing written,
+and an older agent — which would refuse an input it does not know — is never sent it. **Unlike a
+track, a machine is rented for one**: it is the engine's version that takes it, not the build's
+files, and a machine the pool rents runs the agent the pool itself runs (D72) — so a machine the
+pool could rent counts as one that would take it, and a queued job carrying it asks the shared lease
+for a machine (D315) as any other does.
 
 **A finished clip a video job gives sound** (`source_video`, D354) is the one input only a
 build's **catalog entry** says it takes, whatever its engine says: a container build of `task:

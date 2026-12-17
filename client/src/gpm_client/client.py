@@ -829,17 +829,23 @@ def _job_picture(picture: Any, field: str) -> str:
 
 def _video_body(model: str, prompt: Optional[str], *, seconds: Optional[int], size: Optional[str],
                 input_reference: Any, reference_images: Any, seed: Optional[int], negative_prompt: Optional[str],
-                steps: Optional[int], guidance: Optional[float], source_video: Any = None) -> dict[str, Any]:
+                steps: Optional[int], guidance: Optional[float], source_video: Any = None,
+                sound: Optional[bool] = None) -> dict[str, Any]:
     """A job's request as JSON (D256): what is not given is left out — the pool's own default, or
     the build's — and every picture goes inside it, never as a link. A finished clip to give sound
-    is named by its job (`source_video`, D354), never sent: the pool holds it."""
+    is named by its job (`source_video`, D354), never sent: the pool holds it. `sound`
+    (DVIDEO-SOUND) is sent only where it is given, as JSON's true or false."""
     if prompt is None and source_video is None:
         raise TypeError("create_video needs a prompt, unless it names a finished clip to give sound (source_video)")
+    if sound is not None and not isinstance(sound, bool):
+        raise TypeError("sound is True, False or None")
     body: dict[str, Any] = {"model": model}
     if prompt is not None:
         body["prompt"] = prompt
     if source_video is not None:
         body["source_video"] = video_id_of(source_video)
+    if sound is not None:
+        body["sound"] = sound
     for name, value in (("seconds", seconds), ("size", size), ("seed", seed), ("negative_prompt", negative_prompt),
                         ("steps", steps), ("guidance", guidance)):
         if value is not None:
@@ -1349,7 +1355,8 @@ class PoolClient:
                      size: Optional[str] = None, input_reference: Any = None, reference_images: Any = None,
                      seed: Optional[int] = None, negative_prompt: Optional[str] = None, steps: Optional[int] = None,
                      guidance: Optional[float] = None, source_video: Optional[VideoRef] = None,
-                     tag: Optional[str] = None) -> VideoJob:
+                     tag: Optional[str] = None,
+                     sound: Optional[bool] = None) -> VideoJob:
         """Start a clip of `prompt` (S25) and return the job at once, `queued`: it runs on the
         pool's machines for minutes or hours, so follow it with `wait_for_video()` (or
         `video_status()`) and fetch it with `video_content()`.
@@ -1373,6 +1380,13 @@ class PoolClient:
         `source_video_gone`), one too long or large (`invalid_field`), or a model that gives no
         clip sound (`input_not_accepted`).
 
+        **No sound** (DVIDEO-SOUND): `sound=False` asks for a clip with no sound track, from a
+        model that makes its clips' sound (Kandinsky 6's builds) or any other; left out (None), a clip
+        has the sound its model makes, and `True` asks the same. Refused: no ready machine whose
+        engine takes it (`400 input_not_accepted` — an agent older than this feature), a hosted
+        API's clip (`400 unsupported_feature`, unless the client drops what is not supported), and
+        with `source_video` (`invalid_field`).
+
         A pool that cannot be reached, or answers `503`, is waited for under the transport's rules,
         as on every call. A start is never sent twice: a connection that fails after the request may
         have reached the pool is `PoolRequestError` 502 `connection_lost` — `list_videos()` shows
@@ -1384,7 +1398,7 @@ class PoolClient:
         headers = _tag_header(tag)
         body = _video_body(model, prompt, seconds=seconds, size=size, input_reference=input_reference,
                            reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
-                           guidance=guidance, source_video=source_video)
+                           guidance=guidance, source_video=source_video, sound=sound)
         return job_from_response(self._client.post(VIDEOS_PATH, json=body, headers=headers,
                                                    extensions={UNSENT_ONLY: True}))
 
@@ -1793,14 +1807,15 @@ class AsyncPoolClient:
                            size: Optional[str] = None, input_reference: Any = None, reference_images: Any = None,
                            seed: Optional[int] = None, negative_prompt: Optional[str] = None,
                            steps: Optional[int] = None, guidance: Optional[float] = None,
-                           source_video: Optional[VideoRef] = None, tag: Optional[str] = None) -> VideoJob:
+                           source_video: Optional[VideoRef] = None, tag: Optional[str] = None,
+                                                                    sound: Optional[bool] = None) -> VideoJob:
         """See `PoolClient.create_video`. Its pictures are read on a worker thread."""
         _job_options_honoured(self._options)
         headers = _tag_header(tag)
         body = await asyncio.to_thread(
             _video_body, model, prompt, seconds=seconds, size=size, input_reference=input_reference,
             reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
-            guidance=guidance, source_video=source_video)
+            guidance=guidance, source_video=source_video, sound=sound)
         return job_from_response(await self._client.post(VIDEOS_PATH, json=body, headers=headers,
                                                          extensions={UNSENT_ONLY: True}))
 

@@ -285,15 +285,22 @@ KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REAL
 #: What a request may carry besides text (D143): a picture (in a chat, or a clip's to start from),
 #: a sound, the reference pictures a clip draws what they show from (D284), and a clip a chat asks
 #: about, read as video (D334), and a speech track a clip's frames follow (`SPEECH_TRACK`,
-#: D337), and a finished clip a job gives sound to (`SOURCE_VIDEO`, D354).
-INPUTS = frozenset({"image", "audio", "reference_images", "video", "speech_track", "source_video"})
+#: D337), and a finished clip a job gives sound to (`SOURCE_VIDEO`, D354), and a job's ask for a
+#: clip with no sound track (`NO_SOUND`, DVIDEO-SOUND).
+INPUTS = frozenset({"image", "audio", "reference_images", "video", "speech_track", "source_video", "no_sound"})
 #: What a video job carries where it sends a speech track for its clip to follow (`input_audio`,
 #: D337) — never a chat's `audio`, which is a sound a model is asked about.
 SPEECH_TRACK = "speech_track"
-#: What a build is sent only where its engine itself says it takes it — a speech track (D337):
-#: read from the build's own pipeline, never stated in a catalog entry, so it cannot be claimed of a
-#: build that would ignore it.
-ENGINE_SAID_INPUTS = frozenset({SPEECH_TRACK})
+#: What a video job carries where it asks for a clip with no sound track (`sound: false`,
+#: DVIDEO-SOUND): the engine's `sound` input, which only an engine that says it takes it is sent —
+#: an older one refuses an input it does not know, and one that took it unread would hand back
+#: the sound the app asked to be without.
+NO_SOUND = "no_sound"
+#: What a build is sent only where its engine itself says it takes it — a speech track (D337),
+#: read from the build's own pipeline, and a clip without sound (DVIDEO-SOUND), said by the engine's
+#: own version: never stated in a catalog entry, so neither can be claimed of a build that would
+#: ignore it.
+ENGINE_SAID_INPUTS = frozenset({SPEECH_TRACK, NO_SOUND})
 #: What a video job carries where it names a finished clip of its own key's to give sound to
 #: (`source_video`, D354): the clip, sent only to a video-to-audio build.
 SOURCE_VIDEO = "source_video"

@@ -72,7 +72,7 @@
         }
       },
       "sound": {
-        "about": "Pipelines that make a clip's sound with its frames (D297): read in the library's own source, each a decision, with the components it makes the sound with, which its library holds optional and a build of it must name. Each is given the clip's frame rate, which sets its sound's length, and its sound is put in the clip beside the frames — AAC in an MP4, Opus in a WebM — cut to the frames' length. A clip from any other build has no sound.",
+        "about": "Pipelines that make a clip's sound with its frames (D297): read in the library's own source, each a decision, with the components it makes the sound with, which its library holds optional and a build of it must name. Each is given the clip's frame rate, which sets its sound's length, and its sound is put in the clip beside the frames — AAC in an MP4, Opus in a WebM — cut to the frames' length. A clip from any other build has no sound. Sent `sound: false`, a clip has no sound stream (DVIDEO-SOUND): a pipeline whose call takes `sample_audio` is told false, and makes none — no sound latents drawn, its audio VAE and vocoder never run; any other's sound is made and left out. A speech-driven build refuses it: its track is its clip's sound. `sound: true`, or none, is the build's own way.",
         "pipelines": {"Kandinsky6TI2VAPipeline": {"components": ["audio_vae", "vocoder"]}}
       },
       "unguided": {
@@ -115,7 +115,8 @@
           "fps": {"type": "integer", "min": 1, "max": 120},
           "steps": {"type": "integer", "min": 1, "max": 100},
           "guidance": {"type": "number", "min": 0, "max": 50},
-          "seed": {"type": "integer", "min": 0, "max": 9223372036854775807}
+          "seed": {"type": "integer", "min": 0, "max": 9223372036854775807},
+          "sound": {"type": "boolean"}
         },
         "outputs": {
           "video": "base64 mp4 or webm",
