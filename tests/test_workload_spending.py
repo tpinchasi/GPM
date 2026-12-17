@@ -153,7 +153,8 @@ def test_a_workload_spent_out_is_told_so_and_the_shared_budget_is_untouched(pool
 
 def test_a_workload_served_by_hosted_apis_alone_is_told_its_spent_budget_is_final(pool):
     """No machine of its own, none it may borrow: waiting within the request cannot help
-    (DBUDGET-FINAL), and the day's end is when it may."""
+    (DBUDGET-FINAL). Its worst case is over the whole day's limit by itself: no day starting
+    again fits it, so no reset is said."""
     store = WorkloadStore(pool.database)
     now = time.time()
     store.create(Workload(
@@ -167,7 +168,7 @@ def test_a_workload_served_by_hosted_apis_alone_is_told_its_spent_budget_is_fina
     answer = ask(pool, key)
     body = answer.json()
     assert answer.status_code == 503 and body["reason"] == "hosted_budget_spent"
-    assert body["final"] is True and 0 < body["retry_after_s"] <= 86400
+    assert body["final"] is True and body["retry_after_s"] == 30 and "never fits" in body["detail"]
     assert answer.headers["retry-after"] == str(body["retry_after_s"])
 
 

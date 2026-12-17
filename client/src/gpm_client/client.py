@@ -884,7 +884,7 @@ def _ran_out(error: PoolError, pace: Pace) -> bool:
     if not pace.passed():
         return False
     if isinstance(error, PoolUnavailable):
-        return error.reason not in FINAL_503
+        return not error.final and error.reason not in FINAL_503
     return isinstance(error, PoolRequestError) and error.reason == "read_timeout"
 
 

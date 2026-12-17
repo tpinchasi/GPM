@@ -177,6 +177,7 @@ def test_a_503_said_final_is_raised_at_once_whatever_its_reason(monkeypatch, rea
     with pytest.raises(PoolUnavailable) as caught:
         http.post("/api/chat", json={"model": "m"})
     assert caught.value.reason == reason and caught.value.detail == "why"
+    assert caught.value.final is True and caught.value.retry_after == 40_000
     assert inner.calls == 1 and slept == []
 
 
@@ -195,6 +196,7 @@ def test_an_async_503_said_final_is_raised_at_once():
     with pytest.raises(PoolUnavailable) as caught:
         asyncio.run(go())
     assert caught.value.reason == "hosted_budget_spent" and len(calls) == 1
+    assert caught.value.final is True and caught.value.retry_after == 30
 
 
 @pytest.mark.parametrize("final", [None, False, "true", 1])
@@ -206,3 +208,33 @@ def test_a_budget_spent_without_final_true_is_waited_out_as_before(final):
     http, inner = client([httpx.Response(503, json=body), ok()], RetryPolicy(max_wait_s=5, **FAST))
     assert http.post("/api/chat", json={"model": "m"}).status_code == 200
     assert inner.calls == 2
+
+
+def test_a_wait_run_out_is_not_final_and_says_the_pools_last_retry_after():
+    http, _ = client([no_capacity("queue_timeout", retry_after=0.001)] * 50, RetryPolicy(max_wait_s=0.05, **FAST))
+    with pytest.raises(PoolUnavailable) as caught:
+        http.post("/api/chat", json={"model": "m"})
+    assert caught.value.final is False and caught.value.retry_after == 0.001
+
+
+def test_an_ended_workload_is_final_and_no_lease_is_not():
+    ended = httpx.Response(503, json={"error": "workload_ended", "reason": "workload_ended", "detail": "d"})
+    http, _ = client([ended])
+    with pytest.raises(PoolUnavailable) as caught:
+        http.post("/api/chat", json={"model": "m"})
+    assert caught.value.final is True and caught.value.retry_after is None
+    http, _ = client([no_capacity("no_lease", retry_after=60)])
+    with pytest.raises(PoolUnavailable) as caught:
+        http.post("/api/chat", json={"model": "m"})
+    assert caught.value.final is False and caught.value.retry_after == 60
+
+
+def test_a_video_look_refused_final_is_its_own_error_not_the_deadlines():
+    from gpm_client.client import _ran_out
+    from gpm_client.video_jobs import Pace
+
+    past = Pace(1, 1, 0.0)
+    assert past.passed()
+    assert _ran_out(PoolUnavailable("queue_timeout"), past)
+    assert not _ran_out(PoolUnavailable("hosted_budget_spent", final=True), past)
+    assert not _ran_out(PoolUnavailable("workload_ended"), past)

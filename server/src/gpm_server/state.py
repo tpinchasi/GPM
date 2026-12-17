@@ -559,10 +559,28 @@ class RouterState:
         workload's; the operator's configured machines that could hold the model, for a shared
         request; and machines the pool could rent for it — the shared workload's rented models
         (whether or not a lease is open now: an operator may open one), a workload's own models
-        served on machines. A request kept off rented machines counts none of them. Errs towards a
-        machine that could: a wrong "could" only keeps today's answer, which is waited out. Only
-        the router's own snapshot is read."""
+        served on machines; and, for a workload with a serving plan, the shared workload's machines
+        of the kinds its plan reserves or its stop-gap borrows (where it may borrow), ready or not.
+        A request kept off rented machines counts none of them. Errs towards a machine that could:
+        a wrong "could" only keeps today's answer, which is waited out. Only the router's own
+        snapshot is read."""
         no_rented = "rented" in need.kept_off
+        # A workload with a serving plan may be served on the operator's machines it reserves or
+        # its stop-gap borrows (S19) — counted whether or not they are ready: `need.reserved` is
+        # scaled to what is ready now, so a reserved machine down says nothing there.
+        from .serving_plan import HOST_KINDS
+
+        plan = self.plan_for(need.workload) if need.workload is not None else None
+        plan_kinds: set[str] = set()
+        plan_any = False
+        if plan is not None:
+            for source in plan.reserve:
+                plan_kinds |= set(HOST_KINDS.get(source, ()))
+            spec = self.registry.workloads.get(need.workload)
+            if (getattr(spec, "plan", None) or {}).get("may_borrow", True):
+                for source in plan.borrows():
+                    plan_any = plan_any or source == "shared"
+                    plan_kinds |= set(HOST_KINDS.get(source, ()))
         names = {need.model, *(m for m, _ in need.substitutes)}
         models = set(names)
         for name in names:
@@ -577,8 +595,9 @@ class RouterState:
             if host.workload == need.workload:
                 return True
             if need.workload is not None and host.workload is None and (
-                    (need.may_borrow and (need.borrow_kinds is None or host.kind in need.borrow_kinds))
-                    or host.kind in need.steady_kinds):
+                    plan_any or host.kind in plan_kinds or host.kind in dict(need.reserved)
+                    or host.kind in need.steady_kinds
+                    or (need.may_borrow and (need.borrow_kinds is None or host.kind in need.borrow_kinds))):
                 return True
         if need.workload is None:
             for name in names:

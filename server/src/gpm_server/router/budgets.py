@@ -16,6 +16,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import threading
+import time
 from typing import Any, Optional
 
 from ..config import Budget
@@ -121,21 +122,48 @@ class HostedBudgets:
     def hold(self, workload: Optional[str], budget: Optional[Budget], amount: float,
              now: Optional[float] = None, *, budget_id: str = "",
              total: Optional[dict[str, float]] = None, route: Optional[str] = None,
-             capped: bool = False, refused: Optional[list[str]] = None) -> Optional[Hold]:
+             capped: bool = False, refused: Optional[list[str]] = None,
+             fits_at: Optional[dict[str, Optional[float]]] = None) -> Optional[Hold]:
         """Hold `amount` against every limit of `budget` (kept as `budget_id`) and of the
         workload's hosted `total`, where it has one; or None where any would be passed — and then
         the limit that refused it left as the one item of `refused`, where given (D375; a
         request held again and again while it waits keeps only its latest):
-        `per_request`, `per_day`, `per_month`, a serving plan's source's as `<source>/<limit>`."""
+        `per_request`, `per_day`, `per_month`, a serving plan's source's as `<source>/<limit>`.
+        And, where `fits_at` is given, when this request could first fit this budget, kept under
+        `budget_id` (DBUDGET-FINAL): the latest start of a UTC day or month among every limit it
+        is over now — its own and the workload's total — or None where it can never fit, being
+        larger than one of them by itself. What a request in flight may settle for less is not
+        counted: this is the most it may have to wait, not a promise."""
         if budget is None:
             return None
         day, month = day_and_month(now)
         # A workload's one budget (no plan) bounds everything it spends, as it always did.
         counted = budget_id or self._TOTAL
 
+        def when_it_fits() -> Optional[float]:
+            moment = now if now is not None else time.time()
+            limits = [(name, getattr(budget, name), counted, period) for name, period in
+                      (("per_request", None), ("per_day", day), ("per_month", month))]
+            if total is not None:
+                limits += [(name, total.get(name), self._TOTAL, period)
+                           for name, period in (("per_day", day), ("per_month", month))]
+            latest = moment
+            for name, limit, kept, period in limits:
+                if limit is None:
+                    continue
+                used = 0.0 if period is None else self._used(workload, kept, period)
+                if used + amount <= limit:
+                    continue
+                if amount > limit:
+                    return None  # over this limit by itself: no period starting again helps
+                latest = max(latest, moment + (seconds_until_reset(name, moment) or 0.0))
+            return latest
+
         def no(limit: str) -> None:
             if refused is not None:
                 refused[:] = [f"{budget_id}/{limit}" if budget_id else limit]
+            if fits_at is not None:
+                fits_at[budget_id] = when_it_fits()
             return None
 
         with self._lock:
@@ -152,6 +180,8 @@ class HostedBudgets:
                         # The workload's total over all its sources: its own limit, by its plain name.
                         if refused is not None:
                             refused[:] = [name]
+                        if fits_at is not None:
+                            fits_at[budget_id] = when_it_fits()
                         return None
             ids = {budget_id, self._TOTAL}
             for period in (day, month):
