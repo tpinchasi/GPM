@@ -299,6 +299,7 @@ def test_a_request_whose_worst_case_the_budget_cannot_hold_is_never_sent(monkeyp
         refused = ask(pool, "claude")  # up to 4 096 tokens out at $15 a million: more than a cent
         assert refused.status_code == 503 and refused.json()["reason"] == "hosted_budget_spent"
         assert fake.seen == []
+        assert [r["budget_limit"] for r in logged(pool, "claude")] == ["per_request"], "the log says which limit"
         assert ask(pool, "claude", max_tokens=100).status_code == 200, "a smaller worst case fits"
 
 
@@ -310,6 +311,7 @@ def test_a_daily_budget_spent_stops_the_spill_and_status_says_what_is_left(monke
         assert ask(pool, "claude", max_tokens=600).status_code == 200
         third = ask(pool, "claude", max_tokens=600)
         assert third.status_code == 503 and third.json()["reason"] == "hosted_budget_spent"
+        assert [r["budget_limit"] for r in logged(pool, "claude")] == ["per_day", None, None], "newest first"
         status = httpx.get(f"{pool.url}/pool/status", headers={"Authorization": f"Bearer {APP_KEY}"}).json()
         hosted = status["budgets"]["hosted"]
         assert hosted["per_day_usd"] == 0.03 and hosted["spent_today_usd"] == pytest.approx(2 * CLAUDE_COST)

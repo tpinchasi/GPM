@@ -133,7 +133,10 @@ class PoolHarness:
         pool_settings: Optional[dict[str, Any]] = None,
         delivery: Optional[dict[str, Any]] = None,
         extra_config: Optional[dict[str, Any]] = None,
+        raw_config: Optional[dict[str, Any]] = None,
     ):
+        """`raw_config`: a whole pool file as read, run as it is — but for its database, which is
+        this test's own; the other arguments then say nothing of the configuration."""
         self.loop = BackgroundLoop()
         self._tmp = tempfile.TemporaryDirectory()
         self.engines: dict[str, RunningEngine] = {}
@@ -233,6 +236,8 @@ class PoolHarness:
             rented_section["provider_settings"] = settings
 
         self.config = PoolConfig.model_validate(
+            {**raw_config, "request_log": str(Path(self._tmp.name) / "gpm.sqlite3")}
+        ) if raw_config is not None else PoolConfig.model_validate(
             {
                 "pool": {
                     "name": "test",

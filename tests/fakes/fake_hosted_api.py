@@ -73,6 +73,8 @@ class FakeHostedApi:
         self.answers_by_itself = False
         self.sessions: list[dict[str, Any]] = []
         #: Anthropic's counts: input after the last cache mark, read from and written to the cache.
+        #: A structured output's text, in the pieces a stream sends it in.
+        self.structured_parts = ('{"city": ', '"Paris", "warm": true}')
         self.anthropic_usage = {"input_tokens": 100, "cache_read_input_tokens": 700,
                                 "cache_creation_input_tokens": 200, "output_tokens": 500}
 
@@ -295,8 +297,11 @@ class FakeHostedApi:
         model = asked.get("model")
         usage = dict(self.anthropic_usage)
         tool = what == "tool"
+        # A structured output asked for (`output_config.format`): the text is JSON, as the schema says.
+        structured = isinstance((asked.get("output_config") or {}).get("format"), dict)
+        words = (self.structured_parts if structured else ("hello", " from", " the", " provider"))
         content = ([{"type": "tool_use", "id": "toolu_1", "name": "weather", "input": {"city": "Paris"}}] if tool
-                   else [{"type": "text", "text": "hello from the provider"}])
+                   else [{"type": "text", "text": "".join(words)}])
         stop = "tool_use" if tool else "end_turn"
         if not asked.get("stream"):
             return JSONResponse({"id": "msg_1", "type": "message", "role": "assistant", "model": model,
@@ -317,7 +322,7 @@ class FakeHostedApi:
                                                                                     "partial_json": part}})
             else:
                 yield self._event("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}})
-                for word in ("hello", " from", " the", " provider"):
+                for word in words:
                     yield self._event("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": word}})
             yield self._event("content_block_stop", {"index": 0})
             yield self._event("message_delta", {"delta": {"stop_reason": stop, "stop_sequence": None},

@@ -2207,6 +2207,8 @@ def create_app(
         burst = state.hosted_burst_for(who.workload)
         hosted_after: Optional[float] = None
         reserve: Any = None
+        #: The limit this request's latest refused hold was refused by (D375).
+        refused_by: list[str] = []
         if burst is not None:
             hosted_after = started + burst.after_s
             if len(body) > _READ_OFF_LOOP_BYTES:
@@ -2221,7 +2223,7 @@ def create_app(
                 if price is None:
                     return None
                 return state.budgets.hold(spender, budget, _worst_case(price, body_size, most_out, facts,
-                                                                       state.engine_of(host)))
+                                                                       state.engine_of(host)), refused=refused_by)
 
         # Untouched wherever a host speaks the request's format; translated to one that does not
         # only where everything the request carries can be carried (S12) — or the app asked for
@@ -2524,7 +2526,8 @@ def create_app(
                                 # writes for it: the largest of the sources' (`burst`'s, compiled).
                                 _worst_case(price, body_size, asked_out or burst.reserve_max_tokens, facts,
                                             state.engine_of(host)),
-                                budget_id=source.budget_id, total=total, route=f"{role}/{source.name}")
+                                budget_id=source.budget_id, total=total, route=f"{role}/{source.name}",
+                                refused=refused_by)
                             if held is not None:
                                 return held
                     return None
@@ -2731,7 +2734,8 @@ def create_app(
                 )
             except BudgetSpent:
                 await record("rejected", status_code=503, reason="hosted_budget_spent",
-                             queue_wait_ms=(time.monotonic() - started) * 1000)
+                             queue_wait_ms=(time.monotonic() - started) * 1000,
+                             budget_limit=refused_by[-1] if refused_by else None)
                 return _no_capacity(
                     "hosted_budget_spent",
                     f"only a hosted API serves {requested!r} now, and this budget has no room left for the request",

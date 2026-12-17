@@ -1702,6 +1702,17 @@ class Budget(BaseModel):
     per_request: Optional[float] = Field(default=None, gt=0)
     per_day: Optional[float] = Field(default=None, gt=0)
     per_month: Optional[float] = Field(default=None, gt=0)
+    #: A hosted budget's (D375): the share of its day's or month's limit at which the
+    #: supervisor records one event, once a period — `ALERT_AT` where it names none; 1 records only
+    #: the limit reached, which is recorded whatever this says.
+    alert_at: Optional[float] = Field(default=None, gt=0, le=1)
+
+    #: The share of a limit at which an event is recorded where a budget names none.
+    ALERT_AT: ClassVar[float] = 0.8
+
+    @property
+    def alert_share(self) -> float:
+        return self.alert_at if self.alert_at is not None else self.ALERT_AT
 
     @model_validator(mode="after")
     def _bounds_time(self) -> "Budget":
@@ -1761,6 +1772,8 @@ class RentedBurst(BaseModel):
         if self.budget.per_request is not None:
             raise ValueError("budget.per_request limits one hosted answer; a rented machine is paid by the "
                              "hour — name per_day or per_month")
+        if self.budget.alert_at is not None:
+            raise ValueError("budget.alert_at is a hosted budget's; a rented burst's spending is its lease's")
         return self
 
 

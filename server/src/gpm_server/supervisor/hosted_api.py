@@ -216,7 +216,9 @@ def register(
         burst = supervisor.config.pool.bursts.hosted
         if burst is None:
             return None
-        return {"after_s": burst.after_s, **burst.budget.model_dump()}
+        # The share it alerts at as it is in force: the default where the file names none (D375).
+        return {"after_s": burst.after_s, **burst.budget.model_dump(exclude={"alert_at"}),
+                "alert_at": burst.budget.alert_share}
 
     @app.get("/pool/hosted")
     async def list_hosted(request: Request) -> JSONResponse:
@@ -625,6 +627,19 @@ def register(
                     budget[key] = float(value)
                 except (TypeError, ValueError):
                     return error(400, "bad_budget", f"{key} is a number of dollars")
+        if "alert_at" in body:
+            # The share of a limit at which an event is recorded (D375); none: the default.
+            value = body["alert_at"]
+            if value in (None, ""):
+                budget.pop("alert_at", None)
+            else:
+                try:
+                    share = float(value)
+                except (TypeError, ValueError):
+                    return error(400, "bad_budget", "alert_at is a share of a limit, above 0 and at most 1")
+                if not 0 < share <= 1:
+                    return error(400, "bad_budget", "alert_at is a share of a limit, above 0 and at most 1")
+                budget["alert_at"] = share
         if "after_s" in body:
             try:
                 burst["after_s"] = float(body["after_s"])

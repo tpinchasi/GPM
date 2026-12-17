@@ -69,7 +69,17 @@ pool:
         per_request: 0.10      # optional: the most any one answer may cost
         per_day: 2.00          # per UTC day — per_day and/or per_month is required
         per_month: 20.00
+        alert_at: 0.8          # optional: the share of a limit at which an event is recorded (0.8 if left out)
 ```
+
+When a day's or a month's spending first reaches `alert_at` of its limit, the pool records one
+`hosted_budget_alert` event, and when it reaches the limit one `hosted_budget_reached` — each once
+a day or month, with the figures. Since a request is refused before it could take spending past a
+limit, a day's or month's limit also counts as reached once it has refused a request (the event
+then says how many it refused); a request refused by `per_request` alone, for its own size, never
+counts. They appear in the console's events and in
+`GET /pool/events?kind=hosted_budget_alert` (or `gpm events`). A workload's own hosted budget
+takes `alert_at` too. The pool sends them nowhere: read them from the control API.
 
 A **workload** has its own budget, set when it is created and changed while it runs:
 
@@ -158,7 +168,9 @@ account's to say: the first job tells you, in its error and in the console's eve
   every request that does not mark its own. Turn that off with *Settings → prompt caching*, or
   `cache_prompts: false` on the host. Cache reads and writes are metered at their own prices.
 - **Apps can use either API format with any model** (OpenAI's, or Anthropic's `/v1/messages`).
-  The pool translates where the model is served in the other format.
+  The pool translates where the model is served in the other format. A JSON schema asked of
+  Claude in OpenAI's format (`response_format: {type: json_schema}`) is sent as Anthropic's
+  structured output, `output_config.format`, and comes back as the message's text.
 - **Ollama's cloud is reached only as a hosted API**, priced and budgeted like any other. An
   Ollama on your machines never serves a `:cloud` model, so nothing reaches Ollama's cloud
   without a budget counting it.

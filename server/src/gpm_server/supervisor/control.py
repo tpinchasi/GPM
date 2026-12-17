@@ -40,6 +40,7 @@ from ..config import (
     PYTORCH_ENGINE,
     TEXT_TO_SPEECH,
     TRAINED_ENGINES,
+    Budget,
     ConfigError,
     EngineSetup,
     PoolConfig,
@@ -3941,7 +3942,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         def budget(name: Optional[str], raw: Any) -> dict[str, Any]:
             today, this_month = spent.get(name, [0.0, 0.0])
             return {"workload": name, "per_request": raw.get("per_request"), "per_day": raw.get("per_day"),
-                    "per_month": raw.get("per_month"), "today": round(today, 6), "this_month": round(this_month, 6)}
+                    "per_month": raw.get("per_month"), "today": round(today, 6), "this_month": round(this_month, 6),
+                    "alert_at": raw.get("alert_at") or Budget.ALERT_AT}
 
         budgets = []
         shared = supervisor.config.pool.bursts.hosted

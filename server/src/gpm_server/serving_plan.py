@@ -252,6 +252,8 @@ def _budget(raw: Any, where: str, *, by_the_hour: bool) -> dict[str, Any]:
     if by_the_hour and budget.per_request is not None:
         raise PlanRefused(f"{where}.budget.per_request limits one hosted answer; a rented machine is paid by the hour — "
                           "name per_day or per_month")
+    if by_the_hour and budget.alert_at is not None:
+        raise PlanRefused(f"{where}.budget.alert_at is a hosted budget's; a rented burst's spending is its lease's")
     return budget.model_dump(exclude_none=True)
 
 

@@ -72,8 +72,10 @@ OpenAI's format or an open model asked for in Anthropic's.
 
 What a translation cannot carry is refused by name, `400 unsupported_feature`, rather than
 quietly lost. Into OpenAI's format that is thinking, PDF documents, citations and server tools;
-into Anthropic's it is `logprobs`, `n` and `response_format`. Send `X-GPM-Unsupported: drop` to
-have them dropped instead. The answer then names what was dropped in `X-GPM-Dropped`.
+into Anthropic's it is `logprobs`, `n` and a `response_format` of `json_object`. Send
+`X-GPM-Unsupported: drop` to have them dropped instead. A `response_format` with a JSON schema
+does reach Claude: it is asked as Anthropic's structured output, and the answer's `content` is the
+JSON. The answer then names what was dropped in `X-GPM-Dropped`.
 
 A pool of Ollama hosts also answers Ollama's own `/api/chat`, `/api/generate` and `/api/embed`,
 for apps already written against them.

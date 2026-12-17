@@ -1,0 +1,106 @@
+# A pool with no machines at all: every answer comes from a hosted model API, paid per token from
+# one budget. Nothing is rented — there is no `rented:` section, so the pool has no way to rent —
+# and no host of your own is needed. Start it with:  gpm serve -c pool-hosted-only.yaml
+#
+# Apps still know one URL and one key; they ask for a model by its name below and never learn
+# which provider answered. See docs/quickstart.md ("A pool with no machines").
+#
+# Each provider's key is read from an environment variable named on its host (`bearer_env`), or
+# typed into the console's Providers screen — never written in this file. The model ids and the
+# prices below are placeholders: put your provider's own model ids, and its prices from its price
+# page (the console's Providers screen proposes them for you). Every figure is USD.
+
+pool:
+  name: hosted-only
+  # Every model apps may ask for. No machine is asked to hold a model only a hosted API serves.
+  model_set: [chat, chat-small, chat-google, picture, voice, listener, clips]
+  # The budget every request made with an app key is paid from. Without it nothing reaches a
+  # hosted API. A model no machine serves is sent at once; `after_s` is how long a request would
+  # first wait for a machine of the pool's own, and there are none.
+  bursts:
+    hosted:
+      after_s: 0
+      budget:
+        per_request: 2.00        # the most any one answer may cost: an 8 s 1080 clip below ($1.20) fits;
+                                 # a request whose worst case is more is refused before it is sent
+        per_day: 5.00            # per UTC day
+        per_month: 50.00         # per UTC month
+        alert_at: 0.8            # an event in the event list at 80% of a day's or month's limit, and at 100%
+  # The model an app should use for each operation, per language where it matters (advice: an
+  # app still names its model). Read by apps from GET /pool/status.
+  best:
+    chat: { default: [chat, chat-small], he: [chat, chat-small] }   # the first ready one
+    image: picture
+    speech: { default: voice, he: voice }
+    transcribe: { default: listener, he: listener }
+    video: clips
+
+listen:
+  host: 127.0.0.1                # off loopback, TLS is required
+  port: 8080
+
+control:
+  host: 127.0.0.1
+  port: 8081
+
+auth:
+  # Create keys with `gpm key create --role app|admin`; they are stored hashed in these files.
+  app_keys_file: ~/.config/gpm/hosted-only.app-keys
+  admin_keys_file: ~/.config/gpm/hosted-only.admin-keys
+
+hosts:
+  - id: openai
+    kind: hosted
+    engine: openai-api
+    workers: 8                   # the provider's rate limit, as requests in flight
+    transport: { type: https, base_url: "https://api.openai.com/v1", bearer_env: OPENAI_API_KEY }
+
+  - id: anthropic
+    kind: hosted
+    engine: anthropic-api
+    workers: 8
+    transport: { type: https, base_url: "https://api.anthropic.com/v1", bearer_env: ANTHROPIC_API_KEY }
+
+  - id: gemini
+    kind: hosted
+    engine: gemini-api
+    workers: 8
+    transport: { type: https, base_url: "https://generativelanguage.googleapis.com/v1beta", bearer_env: GEMINI_API_KEY }
+
+catalog:
+  # Chat, and pictures in a chat (`inputs: [image]`). A request carrying a JSON schema
+  # (`response_format: {type: json_schema}`) goes only to a build that does not say
+  # `enforces_schema: false`, and first to one that says `true`.
+  chat:
+    variants:
+      - { tag: your-anthropic-chat-model, engine: anthropic-api, inputs: [image],
+          price: { input: 3.00, cached_input: 0.30, cache_write: 3.75, output: 15.00 } }
+  chat-small:
+    variants:
+      - { tag: your-openai-chat-model, engine: openai-api, inputs: [image], enforces_schema: true,
+          price: { input: 0.25, cached_input: 0.025, output: 2.00 } }
+  chat-google:
+    variants:
+      - { tag: models/your-gemini-chat-model, engine: gemini-api, inputs: [image],
+          price: { input: 0.30, output: 2.50 } }
+  # Pictures made from a prompt (POST /v1/images/generations): `per_image` at the dearest size
+  # and quality the model offers, which is what a request is held at before it goes.
+  picture:
+    variants:
+      - { tag: your-openai-picture-model, engine: openai-api, serves: [image],
+          price: { per_image: 0.25, input: 5.00, image_input: 10.00, image_output: 40.00 } }
+  # Speech made from text (POST /v1/audio/speech).
+  voice:
+    variants:
+      - { tag: your-openai-speech-model, engine: openai-api, serves: [speech],
+          price: { per_million_characters: 15.00 } }
+  # Speech to text (POST /v1/audio/transcriptions), by the minute of audio.
+  listener:
+    variants:
+      - { tag: your-openai-transcription-model, engine: openai-api, serves: [transcribe],
+          price: { per_minute: 0.006 } }
+  # Clips (POST /v1/videos), by the second at each size, keyed by the clip's shorter side.
+  clips:
+    variants:
+      - { tag: models/your-gemini-video-model, engine: gemini-api, serves: [video],
+          price: { input: 1.50, output: 9.00, video_per_second: { 720: 0.10, 1080: 0.15 } } }

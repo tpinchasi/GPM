@@ -82,7 +82,11 @@ def facts(path: str, content_type: str, body: bytes) -> RequestFacts:
 
 
 def _wants_schema(fields: dict[str, Any]) -> bool:
-    shaped = fields.get("output_format")
+    """A structured output asked for: `output_config.format`, or `output_format`, its older name."""
+    config = fields.get("output_config")
+    shaped = config.get("format") if isinstance(config, dict) else None
+    if not isinstance(shaped, dict):
+        shaped = fields.get("output_format")
     return isinstance(shaped, dict) and shaped.get("type") == "json_schema"
 
 

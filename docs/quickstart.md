@@ -195,6 +195,43 @@ API, what it cost. [client/README.md](../client/README.md) has the rest.
   or completion text.
 - Nothing that can spend money.
 
+## A pool with no machines
+
+A pool need not hold a machine at all. With only hosted model APIs it is one URL and one key in
+front of several providers, paid per token from one budget, and apps written against it keep
+working unchanged once machines are added. [`server/examples/pool-hosted-only.yaml`](../server/examples/pool-hosted-only.yaml)
+is such a pool, complete: OpenAI, Anthropic and Google Gemini as hosts of kind `hosted`, and
+models for chat, structured output, pictures in a chat, pictures made from a prompt, speech,
+transcription and clips.
+
+```sh
+export OPENAI_API_KEY=… ANTHROPIC_API_KEY=… GEMINI_API_KEY=…   # each provider's own key, never written in the file
+gpm key create --role app -c pool-hosted-only.yaml
+gpm key create --role admin -c pool-hosted-only.yaml
+gpm serve -c pool-hosted-only.yaml
+```
+
+Put your providers' own model ids and prices in its catalog first: the file's are placeholders.
+The console's *Providers → Add provider* writes the same entries for you, testing each key and
+proposing each model's price.
+
+What holds in such a pool:
+
+- **Nothing is rented.** There is no `rented:` section, so there is no provider account and
+  nothing that could rent; no lease is ever opened.
+- **Every answer is paid from `pool.bursts.hosted.budget`** — at most `per_request` for one
+  answer, `per_day` and `per_month` over time. Each request is held at its worst case before it
+  goes, so the budget is never overrun; once it is spent, requests are answered
+  `503 hosted_budget_spent` until the next day or month. At `alert_at` of a day's or month's
+  limit, and at the limit, the pool records an event (`gpm events`, the console's event list).
+- **`after_s: 0`.** A model no machine serves is sent to its provider at once anyway; with
+  machines added later, `after_s` is how long a request first waits for one of them.
+- **`pool.best`** names the model an app should use for chat, pictures, speech, transcription
+  and clips — and, with `he:`, for Hebrew — which apps read from `GET /pool/status`
+  ([spec/hosts-routing-capacity.md](spec/hosts-routing-capacity.md) §3.2).
+- **What an app sends reaches the provider that answers it.** Keep data that must stay on your
+  own machines away from such a pool.
+
 ## Next
 
 - [hosted-apis.md](hosted-apis.md) — adding hosted model APIs (Anthropic, OpenAI, Ollama's cloud

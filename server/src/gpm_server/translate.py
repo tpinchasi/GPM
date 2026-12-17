@@ -89,7 +89,8 @@ class _Missing:
 #: OpenAI request fields carried, and those with no Anthropic meaning that are harmless when
 #: they say the default.
 _OA_CARRIED = {"model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stop",
-               "stream", "stream_options", "tools", "tool_choice", "parallel_tool_calls", "user", "metadata"}
+               "stream", "stream_options", "tools", "tool_choice", "parallel_tool_calls", "user", "metadata",
+               "response_format"}
 _OA_DEFAULTS = {"n": 1, "presence_penalty": 0, "frequency_penalty": 0, "logprobs": False}
 
 
@@ -208,7 +209,31 @@ def openai_to_anthropic_request(body: bytes, *, lenient: bool = False,
         out.setdefault("tool_choice", {"type": "auto"})["disable_parallel_tool_use"] = True
     if isinstance(request.get("user"), str):
         out["metadata"] = {"user_id": request["user"]}
+    shaped = _output_format(request.get("response_format"), missing)
+    if shaped is not None:
+        out["output_config"] = {"format": shaped}
     return _dumps(out), missing.done()
+
+
+def _output_format(response_format: Any, missing: _Missing) -> Optional[dict[str, Any]]:
+    """OpenAI's `response_format` as Anthropic's structured output (D374): a JSON schema
+    becomes `output_config.format`, which the provider holds the answer's text to — whatever
+    `strict` said, which only ever asks for more. Plain text is the default and says nothing.
+    `json_object` (any JSON at all) has no counterpart there, and is refused by name."""
+    if response_format is None:
+        return None
+    kind = response_format.get("type") if isinstance(response_format, dict) else None
+    if kind == "text":
+        return None
+    if kind == "json_schema":
+        spec = response_format.get("json_schema")
+        schema = spec.get("schema") if isinstance(spec, dict) else None
+        if isinstance(schema, dict):
+            return {"type": "json_schema", "schema": schema}
+        missing.add("response_format json_schema without a schema object")
+        return None
+    missing.add(f"response_format {kind!r}")
+    return None
 
 
 _FINISH = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "tool_use": "tool_calls",
