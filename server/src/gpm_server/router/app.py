@@ -2273,6 +2273,7 @@ def create_app(
         lenient = (request.headers.get("x-gpm-unsupported") or "").strip().lower() == "drop"
         native = frozenset(name for name, candidate in state.engines.items() if path in candidate.inference_paths())
         translated: frozenset[str] = frozenset()
+        held_back: dict[str, list[str]] = {}  # each engine left out, with what it cannot take
         other = translate.peer(path)
         if other is not None:
             reachable = frozenset(name for name, candidate in state.engines.items()
@@ -2284,33 +2285,32 @@ def create_app(
                                if len(body) > _READ_OFF_LOOP_BYTES else translate.unsupported(path, body))
                 if not missing:
                     translated = reachable
-                elif not state.reachable_through(requested, facts.kind, native):
-                    await record("rejected", status_code=400, reason="unsupported_feature")
-                    return _error(
-                        400, "bad_request", "unsupported_feature",
-                        f"{requested!r} is served here only by hosts that take this request in another format, "
-                        f"and it carries what that format cannot say: {'; '.join(missing)}. Remove it, or send "
-                        "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
-                    )
+                else:
+                    held_back.update((name, missing) for name in reachable)
         # An engine whose provider speaks its own format and serves OpenAI's paths by translating
         # them (Gemini's native API, D231): taken only where what the request carries can be carried.
-        held_back: dict[str, list[str]] = {}  # each translating engine left out, with what it cannot take
         for name in _translating(state, path) - native - translated:
             candidate = state.engines[name]
             missing = [] if lenient else (await asyncio.to_thread(candidate.unsupported, path, body)
                                           if len(body) > _READ_OFF_LOOP_BYTES else candidate.unsupported(path, body))
             if not missing:
                 translated = translated | {name}
-                continue
-            held_back[name] = missing
-            if not state.reachable_through(requested, facts.kind, native | translated):
-                await record("rejected", status_code=400, reason="unsupported_feature")
-                return _error(
-                    400, "bad_request", "unsupported_feature",
-                    f"{requested!r} is served here only by hosts that take this request in another format, "
-                    f"and it carries what that format cannot say: {'; '.join(missing)}. Remove it, or send "
-                    "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
-                )
+            else:
+                held_back[name] = missing
+        # Refused only once every engine has been asked (DGEMINI-JSON): one engine that cannot say
+        # what the request carries never refuses it for another that can, whichever is asked first.
+        # What is named is what the engines serving the model cannot say.
+        if held_back and not state.reachable_through(requested, facts.kind, native | translated):
+            serving = [name for name in sorted(held_back)
+                       if state.reachable_through(requested, facts.kind, frozenset({name}))]
+            fields = list(dict.fromkeys(field for name in (serving or sorted(held_back)) for field in held_back[name]))
+            await record("rejected", status_code=400, reason="unsupported_feature")
+            return _error(
+                400, "bad_request", "unsupported_feature",
+                f"{requested!r} is served here only by hosts that take this request in another format, "
+                f"and it carries what that format cannot say: {'; '.join(fields)}. Remove it, or send "
+                "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
+            )
         default_max = burst.reserve_max_tokens if burst is not None else translate.DEFAULT_MAX_TOKENS
         if facts.read_as and voice is None:
             # How the text is read, asked of a build on the pool's own machines alone (D280): one is

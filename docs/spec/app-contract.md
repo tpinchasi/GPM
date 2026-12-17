@@ -48,7 +48,13 @@ Anthropic-format host as its structured output (D374): the schema becomes
 `output_config.format`, the provider holds the answer's text to it whatever `strict` says, and the
 answer comes back as an ordinary message whose `content` is the JSON, `finish_reason` `stop` —
 streamed too, as text chunks. A schema the provider will not take is its refusal, returned as it
-said it. On Anthropic's paths the pool's own refusals take that format's
+said it. To a `gemini-api` host (D231) a `response_format` is Gemini's JSON output:
+`json_object` as `responseMimeType: application/json`, `json_schema` as that and its schema, as
+JSON Schema, in `responseJsonSchema`; `temperature`, `top_p`, `seed`, `stop` and the limit go in
+its `generationConfig`. A `json_schema` without a schema object, or any other format, is refused by
+name. Every engine that would take the request by translation is asked before it is refused
+(DGEMINI-JSON): one that cannot carry it never refuses it for another that can, and the refusal
+names what the engines serving the model cannot carry. On Anthropic's paths the pool's own refusals take that format's
 error shape — `{"type": "error", "error": {"type", "message"}}` — with `reason`, `detail` and
 `retry_after_s` beside it.
 
