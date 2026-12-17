@@ -470,6 +470,32 @@ def _out_of_money_for(state: RouterState, need: Need) -> Optional[dict[str, Any]
                        "(Money is back, on its card)")}
 
 
+#: What a final out-of-money refusal adds to its detail (DOOF-FINAL).
+_NO_WAIT_FOR_MONEY = "nothing else in this pool could serve it, so waiting within the request cannot help"
+
+
+def _only_broke_could_serve(state: RouterState, need: Need) -> bool:
+    """Whether nothing but hosted APIs out of money could ever serve this request, its model or a
+    substitute it may be answered by (DOOF-FINAL): then a refusal for their money is `final`,
+    since an empty provider account does not fill while a request waits. Not where a machine of
+    the pool could (`machine_could_serve`, D378's count), nor where a hosted API not out of money
+    could — in any state but out of service, whatever a serving plan's sources in force name now.
+    Errs, as D378 does, towards something that could: a wrong "could" keeps today's answer."""
+    if state.machine_could_serve(need):
+        return False
+    if "hosted" in need.kept_off:
+        return True  # no hosted API serves it at all; no machine could either
+    needs = [need, *(dataclasses.replace(need, model=model, substitutes=()) for model, _ in need.substitutes)]
+    for host in state.hosts:
+        if not host.hosted or host.out_of_funds is not None or host.state is HostState.DISABLED:
+            continue
+        if need.engines and host.engine not in need.engines:
+            continue
+        if any(state.dispatcher.variant_for(host, each) is not None for each in needs):
+            return False
+    return True
+
+
 def _translating(state: RouterState, path: str) -> frozenset[str]:
     """The engines that serve this OpenAI path by translating it to their provider's own format
     (D231) — never one that serves it natively."""
@@ -1436,6 +1462,16 @@ def create_app(
             detail += f" ({'; '.join(words)})"
         return _no_capacity("hosted_budget_spent", detail, final=True,
                             retry_after=math.ceil(reset) if reset is not None else None)
+
+    def _out_of_money(need: Need, broke: dict[str, Any]) -> JSONResponse:
+        """`503 no_eligible_host` where every hosted API that could serve the request is out of
+        money (D230), with the provider's words. Said `final` where nothing else could ever serve
+        it (DOOF-FINAL): an empty account does not fill while a request waits, so the SDK raises
+        at once. `Retry-After` stays the reason's own: no one knows when an operator adds credit."""
+        detail = broke.pop("detail")
+        if _only_broke_could_serve(state, need):
+            return _no_capacity("no_eligible_host", f"{detail}; {_NO_WAIT_FOR_MONEY}", broke, final=True)
+        return _no_capacity("no_eligible_host", detail, broke)
 
     def _machine_starting(need: Need) -> Optional[str]:
         """Why this request waits for a machine the pool rents for its model — `503
@@ -2697,7 +2733,7 @@ def create_app(
                 if broke is not None:
                     # A workload served by hosted APIs alone, every one of them out of money (D230).
                     await record("rejected", status_code=503, reason="provider_out_of_funds", host_id=broke["host"])
-                    return _no_capacity("no_eligible_host", broke.pop("detail"), broke)
+                    return _out_of_money(need, broke)
                 if who.workload is not None:
                     await record("rejected", status_code=503, reason="workload_preparing")
                     return _no_capacity(
@@ -2740,14 +2776,16 @@ def create_app(
                     # Every hosted API that could serve it is out of money: said, with its words,
                     # rather than "no host holds it" (D229's follow-up).
                     await record("rejected", status_code=503, reason="provider_out_of_funds", host_id=broke["host"])
-                    return _no_capacity("no_eligible_host", broke.pop("detail"), broke)
+                    return _out_of_money(need, broke)
                 if provider_said is not None:
                     await record("rejected", status_code=503, reason=f"provider_{said_meaning}",
                                  host_id=provider_said["host"])
-                    return _no_capacity(
-                        "no_eligible_host",
-                        f"no other host could take it after the hosted API {provider_said['host']!r} answered "
-                        f"{provider_said['status']}: {provider_said['message']}", provider_said)
+                    detail = (f"no other host could take it after the hosted API {provider_said['host']!r} answered "
+                              f"{provider_said['status']}: {provider_said['message']}")
+                    if said_meaning == "out_of_funds" and _only_broke_could_serve(state, need):
+                        return _no_capacity("no_eligible_host", f"{detail}, which says its account is out of money; {_NO_WAIT_FOR_MONEY}",
+                                            provider_said, final=True)
+                    return _no_capacity("no_eligible_host", detail, provider_said)
                 starting = _machine_starting(need)
                 if starting is not None:
                     # Only a machine the pool rents could serve it, and none is ready: the shared
