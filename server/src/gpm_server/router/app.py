@@ -523,6 +523,14 @@ def _translating(state: RouterState, path: str) -> frozenset[str]:
                      and path not in candidate.inference_paths())
 
 
+def _takes_now(host: Any, model: str) -> bool:
+    """Whether a host counts toward a model's `ready` (D362, D382): it is ready, holds the model,
+    and — a hosted API — is not marked out of money, which the router would never send to until the
+    mark is cleared (D164, D188). Ready means the router would use it."""
+    return (host.state is HostState.READY and host.serves(model)
+            and not (host.hosted and host.out_of_funds is not None))
+
+
 def _provider_paths(state: RouterState, host: Any) -> Optional[dict[str, str]]:
     """Where a hosted host's provider serves a path elsewhere, from the preset its URL matches
     (S21): OpenRouter's pictures."""
@@ -1237,8 +1245,8 @@ def create_app(
 
     def _shared_serves_now(model: str) -> bool:
         """Whether a ready machine or hosted API of the shared workload's may take a request for
-        the model now."""
-        return any(h.workload is None and h.state is HostState.READY and h.serves(model) for h in state.hosts)
+        the model now — a hosted API out of money does not (D382)."""
+        return any(h.workload is None and _takes_now(h, model) for h in state.hosts)
 
     def _what_models_do(workload: Optional[str], models: list[str], ready: Callable[[str], bool]) -> dict[str, Any]:
         """`models` and `best` for a key's view of the pool (D345, D350, D351, D362).
@@ -1662,8 +1670,7 @@ def create_app(
                 and bool(plan.get("may_borrow", True))
             )
         # A host is ready while any of its models is (D277): each model asks its own.
-        own = {m for m in models if any(h.workload == name and h.state is HostState.READY and h.serves(m)
-                                         for h in state.hosts)}
+        own = {m for m in models if any(h.workload == name and _takes_now(h, m) for h in state.hosts)}
         lent = set(waiting_for if borrowing else []) | {m for m in models if _hosted_alone(name, m)}
 
         def serves_now(model: str) -> bool:

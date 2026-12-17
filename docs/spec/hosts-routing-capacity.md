@@ -657,7 +657,8 @@ workloads:
   A table without `default` serves only the languages it names.
 - **An ordered list** may stand wherever a name does, in a table by language too
   (`{default: [a, b], he: [c, b]}`): **its first ready model is the answer** — ready as a model's
-  `ready` in the status says (a ready machine or hosted API the key may use holds it now). Where
+  `ready` in the status says (a ready machine or hosted API the key may use holds it now, and the
+  router would use it: never a hosted API marked out of money, D382). Where
   none of the list is ready, **the first is the answer**, so a request for it still wakes a machine
   or rents one by the pool's own rules (a lease, its caps). A list names each model once.
 - **Video may be chosen by what a clip starts from**: `video: {text, image, reference_images,
