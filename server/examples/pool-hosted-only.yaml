@@ -28,7 +28,7 @@ pool:
   # The model an app should use for each operation, per language where it matters (advice: an
   # app still names its model). Read by apps from GET /pool/status.
   best:
-    chat: [chat, chat-small]                  # the first ready one
+    chat: { default: [chat, chat-small], he: [chat, chat-small] }   # the first ready one
     image: picture
     speech: { default: voice, he: voice }
     transcribe: { default: listener, he: listener }

@@ -75,7 +75,7 @@ def test_the_example_loads_with_no_host_of_its_own_and_no_way_to_rent():
     assert all("image" in config.catalog[name].variants[0].inputs for name in ("chat", "chat-small", "chat-google"))
     assert set(config.pool.best) == {"chat", "image", "speech", "transcribe", "video"}
     for operation in ("chat", "speech", "transcribe"):
-        assert "he" in config.pool.best[operation]["any_input"] or operation == "chat"
+        assert config.pool.best[operation]["any_input"]["he"], operation
     for host in config.hosts:
         assert host.transport.bearer_env and host.transport.bearer_env.endswith("_API_KEY"), "keys from the environment"
 
@@ -123,7 +123,11 @@ def test_status_the_console_and_the_best_models_hold_with_no_machine(pool):
     assert sorted(models["voice"]["best_for"]["speech"]) == ["default", "he"]
     assert sorted(models["listener"]["best_for"]["transcribe"]) == ["default", "he"]
     assert status["best"]["chat"]["default"]["ready"] is True
-    assert set(status["best"]["speech"]["by_language"]) == {"he"}
+    for operation in ("chat", "speech", "transcribe"):
+        hebrew = status["best"][operation]["by_language"]["he"]
+        assert hebrew["ready"] is True and hebrew["choice"] == 1, (operation, hebrew)
+    assert status["best"]["chat"]["by_language"]["he"]["choices"] == 2, "the file's list of two"
+    assert sorted(models["chat"]["best_for"]["chat"]) == ["default", "he"]
 
     server = ServerHandle(create_control_app(harness.supervisor, harness.config), harness.loop)
     try:
