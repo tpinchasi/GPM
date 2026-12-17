@@ -1,4 +1,4 @@
-"""`503 hosted_budget_spent` says whether waiting can help (DBUDGET-FINAL): `final` where no machine
+"""`503 hosted_budget_spent` says whether waiting can help (D378): `final` where no machine
 of the pool could serve the request's model, with `Retry-After` at the start of the next UTC day or
 month where a `per_day` or `per_month` limit refused it. Where a machine could serve it, the answer
 is as before, whatever the limit, and the SDK waits for one.

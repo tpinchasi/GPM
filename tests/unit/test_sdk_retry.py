@@ -161,7 +161,7 @@ def test_an_ended_workload_is_not_waited_for():
     assert caught.value.reason == "workload_ended" and inner.calls == 1
 
 
-# --- a 503 the pool says is final (DBUDGET-FINAL) ---
+# --- a 503 the pool says is final (D378) ---
 
 
 def _final(reason: str, retry_after: float = 30) -> httpx.Response:

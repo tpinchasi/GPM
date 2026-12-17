@@ -553,7 +553,7 @@ class RouterState:
     def machine_could_serve(self, need: Need) -> bool:
         """Whether any machine of the pool — never a hosted API — could ever serve this request's
         model, or a substitute it may be answered by: what `hosted_budget_spent` is said final by
-        where not (DBUDGET-FINAL). Counted: the request's workload's own machine hosts, configured,
+        where not (D378). Counted: the request's workload's own machine hosts, configured,
         declared or rented, in any state but out of service; the shared workload's it may use —
         all of them for a shared request, those it may borrow or reserves (`steady_kinds`) for a
         workload's; the operator's configured machines that could hold the model, for a shared

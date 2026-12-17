@@ -38,7 +38,7 @@ def period_starts(when: Optional[float] = None) -> tuple[float, float]:
 
 
 def seconds_until_reset(limit: str, when: Optional[float] = None) -> Optional[float]:
-    """Seconds from `when` until the period of a refusing limit starts again (DBUDGET-FINAL): the
+    """Seconds from `when` until the period of a refusing limit starts again (D378): the
     next UTC day for `per_day`, the next UTC month for `per_month` — a serving plan's source's
     `<source>/per_day` alike. None for any other limit (`per_request` never resets)."""
     period = limit.rsplit("/", 1)[-1]
@@ -130,7 +130,7 @@ class HostedBudgets:
         request held again and again while it waits keeps only its latest):
         `per_request`, `per_day`, `per_month`, a serving plan's source's as `<source>/<limit>`.
         And, where `fits_at` is given, when this request could first fit this budget, kept under
-        `budget_id` (DBUDGET-FINAL): the latest start of a UTC day or month among every limit it
+        `budget_id` (D378): the latest start of a UTC day or month among every limit it
         is over now — its own and the workload's total — or None where it can never fit, being
         larger than one of them by itself. What a request in flight may settle for less is not
         counted: this is the most it may have to wait, not a promise."""

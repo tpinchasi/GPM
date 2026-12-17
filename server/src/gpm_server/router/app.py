@@ -302,7 +302,7 @@ def _video_caller_refused(who: Identity, named: Optional[str]) -> Optional[JSONR
 def _no_capacity(reason: str, detail: Optional[str] = None, provider: Optional[dict[str, Any]] = None, *,
                  final: bool = False, retry_after: Optional[int] = None) -> JSONResponse:
     """`503 no_capacity`. `final`: no wait within this request can change the answer, whatever
-    its reason (DBUDGET-FINAL) — the SDK says so at once rather than retry; `retry_after`, where
+    its reason (D378) — the SDK says so at once rather than retry; `retry_after`, where
     the pool knows when it may change (a budget's period starting again), in place of the reason's
     own."""
     if retry_after is None:
@@ -1409,7 +1409,7 @@ def create_app(
 
     def _budget_spent(need: Need, requested: str, limit: Optional[str],
                       fits_by: Mapping[str, Optional[float]]) -> JSONResponse:
-        """`503 hosted_budget_spent` (DBUDGET-FINAL). Said `final` where no wait within the request
+        """`503 hosted_budget_spent` (D378). Said `final` where no wait within the request
         can serve it: no machine of the pool could ever serve its model, only a hosted API, whose
         budget has no room. Then `retry_after_s` and `Retry-After` say when it could first fit:
         the latest start of a UTC day or month among the limits that refused it — each budget's
@@ -2248,7 +2248,7 @@ def create_app(
         #: The limit this request's latest refused hold was refused by (D375).
         refused_by: list[str] = []
         #: When this request could first fit each budget that refused it, by budget id; None where
-        #: it never can (DBUDGET-FINAL): the latest of every limit it is over, per budget.
+        #: it never can (D378): the latest of every limit it is over, per budget.
         fits_by: dict[str, Optional[float]] = {}
         if burst is not None:
             hosted_after = started + burst.after_s

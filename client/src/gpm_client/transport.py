@@ -108,7 +108,7 @@ def _lost_after_sent(request: httpx.Request, exc: Exception) -> PoolRequestError
 
 
 def _said_final(response: httpx.Response) -> bool:
-    """Whether a 503 says it is `final` (DBUDGET-FINAL): that no wait within the request can change
+    """Whether a 503 says it is `final` (D378): that no wait within the request can change
     it, whatever its reason. A pool that says nothing of it is waited out, as before."""
     body = _json_object(response)
     return body is not None and body.get("final") is True

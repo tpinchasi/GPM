@@ -146,14 +146,14 @@ def test_a_workload_spent_out_is_told_so_and_the_shared_budget_is_untouched(pool
     # Up to 4 096 tokens out at $15 a million: more than two cents could hold.
     answer = ask(pool, key)
     assert answer.status_code == 503 and answer.json()["reason"] == "hosted_budget_spent"
-    assert "final" not in answer.json(), "its own machine is coming: waited for, as before (DBUDGET-FINAL)"
+    assert "final" not in answer.json(), "its own machine is coming: waited for, as before (D378)"
     with pool.client() as client:
         assert client.post("/v1/chat/completions", json={"model": MODEL, "messages": []}).headers["x-gpm-host"] == "laptop"
 
 
 def test_a_workload_served_by_hosted_apis_alone_is_told_its_spent_budget_is_final(pool):
     """No machine of its own, none it may borrow: waiting within the request cannot help
-    (DBUDGET-FINAL). Its worst case is over the whole day's limit by itself: no day starting
+    (D378). Its worst case is over the whole day's limit by itself: no day starting
     again fits it, so no reset is said."""
     store = WorkloadStore(pool.database)
     now = time.time()
