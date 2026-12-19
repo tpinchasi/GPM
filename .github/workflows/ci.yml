@@ -1,17 +1,21 @@
 name: CI
 
-# What runs when. The repository is public, so standard Linux runners cost nothing; the suite is
-# split into shares run side by side for a quicker answer. Windows still runs only its own tests.
+# What runs when. The repository is private, so every job's minutes are billed, each rounded up to
+# a whole minute and a Windows minute counting twice: a run is kept to few jobs. (It ran the suite
+# in sixteen shares while the repository was public and minutes cost nothing: some 42 billed
+# minutes a pull request. Now about 12.)
 #
-# - every pull request: the default suite on one Python in sixteen shares, lint, the version
-#   check, the secret scan, the dependency audit, and the no-spending guard — about a minute and
-#   a half — and on Windows, the tests written to hold on every system;
+# - every pull request: the default suite on one Python in two shares, and one job of checks —
+#   the secret scan, the version check, lint, the no-spending guard and the dependency audit —
+#   about five minutes;
+# - a pull request labelled `windows`: the tests written to hold on every system, on Windows as
+#   well — for a change to processes, the pool's secrets or the agent's Windows paths;
 # - a pull request that changes only documentation: the secret scan and the version check alone,
 #   and the simulation if it is labelled (see `changes` below);
 # - a pull request labelled `simulation`: the whole-pool simulation as well — the gate for a
 #   change to the supervisor's renting, allocation or recovery, which is where a long run finds
 #   what a unit test cannot;
-# - every Monday, and on request: everything, on every supported Python.
+# - every Monday, and on request: everything, on every supported Python, and Windows.
 #
 # main is only ever changed by merging a pull request, and a pull request is tested on its
 # merge with main, so there is no separate run on push: it would be the same run again.
@@ -84,10 +88,10 @@ jobs:
       fail-fast: false
       matrix:
         python: ${{ github.event_name == 'pull_request' && fromJSON('["3.12"]') || fromJSON('["3.11", "3.12", "3.13"]') }}
-        # The suite in sixteen shares run side by side (tests/conftest.py): one job took six
-        # minutes on its runner's four cores. Past this, each job's own start (~30 s) is most of
-        # its time, and a free account runs at most 20 jobs at once.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        # The suite in two shares run side by side (tests/conftest.py), each about four minutes.
+        # More shares answer sooner but bill more: each job's own start (~30 s) and its rounding
+        # up to a whole minute are paid again per share.
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -100,15 +104,16 @@ jobs:
       # test having run before it in the same job.
       - run: uv run pytest -q -n auto
         env:
-          GPM_TEST_SHARD: ${{ matrix.shard }}/16
+          GPM_TEST_SHARD: ${{ matrix.shard }}/2
 
   windows:
     # The pool, the client and the agent run on Windows too: the router and supervisor under an
     # embeddable Python, with no console under pythonw, and the agent on the owner's own PC
     # (D154, D163). Windows minutes cost twice Linux's, so this runs the tests written to hold on
-    # every system — processes, the pool's secrets, the agent on Windows — not the whole suite.
+    # every system — processes, the pool's secrets, the agent on Windows — not the whole suite;
+    # on a pull request only when it is labelled `windows`.
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'windows'))
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -136,16 +141,25 @@ jobs:
       - run: uv sync
       - run: uv run pytest -m simulation -q
 
-  versions:
-    # A package whose source changed in a pull request must say so in its version: a consumer
-    # cannot tell what it has otherwise. Doc-only and test-only changes are not packages.
-    if: github.event_name == 'pull_request'
+  checks:
+    # The small checks in one job, as each would bill a whole minute of its own: whether every
+    # package whose source changed has a new version (pull requests), lint, that the default
+    # suite can spend nothing, the dependency audit (these four only where code changed), and
+    # the secret scan (always: a key pasted into a document is published too).
+    needs: changes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: every package whose source changed has a new version
+        if: github.event_name == 'pull_request'
         run: |
           git fetch -q origin "${{ github.base_ref }}"
           base="origin/${{ github.base_ref }}"
@@ -163,30 +177,16 @@ jobs:
             echo "Raise the version in:$missing (and say what changed in CHANGELOG.md)"
             exit 1
           fi
-
-  lint:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uvx ruff check client/src server/src agent/src mcp-server/src tests
+      - if: needs.changes.outputs.code == 'true'
+        run: uvx ruff check client/src server/src agent/src mcp-server/src tests
       # The console is never imported by Python, so only a JavaScript parser can tell us it
       # still parses. A syntax error there is total: the page draws nothing at all.
-      - run: node --check server/src/gpm_server/console/static/app.js
-
-  no-spending-in-ci:
-    # A test that could reach a real provider must not exist in the default suite. If this job
-    # ever fails, something that can spend money became reachable without an opt-in marker.
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync
+      - if: needs.changes.outputs.code == 'true'
+        run: node --check server/src/gpm_server/console/static/app.js
+      - if: needs.changes.outputs.code == 'true'
+        run: uv sync
       - name: the default suite names no real provider
+        if: needs.changes.outputs.code == 'true'
         run: |
           uv run python - <<'PY'
           import subprocess, sys
@@ -198,6 +198,7 @@ jobs:
           print("default suite:", collected.strip().splitlines()[-1])
           PY
       - name: no provider credential is read anywhere in the default suite
+        if: needs.changes.outputs.code == 'true'
         run: |
           uv run python - <<'PY'
           import pathlib, re, sys
@@ -218,26 +219,10 @@ jobs:
               sys.exit(1)
           print("no default test supplies a provider credential")
           PY
-
-  secrets:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  dependencies:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
       # What this project actually depends on, from the lock file — not whatever the runner's
       # own python happens to carry, which is what `pip-audit` finds when pointed at a system
       # interpreter (and which failed here on a kernel-tracing package that is not on PyPI).
-      - run: uv export --no-dev --no-emit-workspace --format requirements-txt > locked.txt
-      - run: uvx pip-audit --strict -r locked.txt
+      - if: needs.changes.outputs.code == 'true'
+        run: uv export --no-dev --no-emit-workspace --format requirements-txt > locked.txt
+      - if: needs.changes.outputs.code == 'true'
+        run: uvx pip-audit --strict -r locked.txt
