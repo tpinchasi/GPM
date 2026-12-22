@@ -1369,7 +1369,7 @@ class EnhanceTranslation(SoundTranslation):
 
 
 # ====================================================================================
-# The pool's cutout form -> an image-matting build's path (D3XX)
+# The pool's cutout form -> an image-matting build's path (D386)
 # ====================================================================================
 
 #: The pool's own cutout path, and the path a pytorch cutout build is asked on: its own, never
@@ -1384,7 +1384,7 @@ CUTOUT_SAID = (("width", "X-GPM-Width"), ("height", "X-GPM-Height"))
 
 def cutout_to_build_request(content_type: str, body: bytes) -> bytes:
     """The pool's form — `image`, `model`, `output` — as a cutout build's
-    `{"model", "inputs": {"image", "output"}}` (D3XX): the picture's own bytes, untouched, as
+    `{"model", "inputs": {"image", "output"}}` (D386): the picture's own bytes, untouched, as
     base64, and what is answered (`rgba` where it names nothing). Its fields were held as the request
     was read (`openai_api.cutout_facts`); this reads the same form again, as strictly."""
     from .engines import multipart, openai_api
@@ -1401,7 +1401,7 @@ def cutout_to_build_request(content_type: str, body: bytes) -> bytes:
 
 
 class CutoutTranslation:
-    """One request on the pool's cutout path carried to a cutout build, and back (D3XX). The
+    """One request on the pool's cutout path carried to a cutout build, and back (D386). The
     router sets the form's own `content_type` before the request is carried; the answer is the PNG's
     own bytes, and what the build says of it — the picture's width and height — is said in
     `headers`."""

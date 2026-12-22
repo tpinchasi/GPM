@@ -1,4 +1,4 @@
-"""A picture's foreground cut out on the pool's own machines (D3XX).
+"""A picture's foreground cut out on the pool's own machines (D386).
 
 Against the real router, control API and the agent's real PyTorch server, run here on loopback with
 a cutout build loaded as `test_cutout_engine`'s stand-in network. No PyTorch, no model, no
@@ -139,6 +139,26 @@ def test_a_picture_is_cut_out_by_the_pools_own_build_and_said_in_headers(pool):
     assert made.mode == "RGBA" and made.size == (40, 30)
     assert made.getpixel((5, 5))[3] == 255 and made.getpixel((35, 5))[3] == 0
     assert pool.machine.network.seen[-1] == (40, 30)
+
+
+def test_a_large_answer_is_translated_off_the_routers_event_loop(pool, monkeypatch):
+    import asyncio
+
+    from gpm_server.router import app as router_app
+
+    carried = []
+    to_thread = asyncio.to_thread
+
+    async def spied(function, *args, **kwargs):
+        carried.append(getattr(function, "__name__", ""))
+        return await to_thread(function, *args, **kwargs)
+
+    monkeypatch.setattr(router_app, "_READ_OFF_LOOP_BYTES", 0)
+    monkeypatch.setattr(asyncio, "to_thread", spied)
+    answered = cut(pool, picture(40, 30))
+    assert answered.status_code == 200, answered.text
+    assert opened(answered).size == (40, 30)
+    assert "response" in carried, "the translation's reading of the answer ran in a worker thread"
 
 
 def test_the_mask_alone_is_answered_as_one_channel(pool):

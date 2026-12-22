@@ -1156,7 +1156,7 @@ router:
     shared: false                              # the shared workload's app keys may
     workloads: []                              # and these workloads' keys
     max_seconds: 120                           # the longest recording a request may send (0.5–600); nothing of one is kept
-  cutouts:                                     # D3XX: a picture's foreground cut out, on /v1/images/cutout; off unless enabled
+  cutouts:                                     # D386: a picture's foreground cut out, on /v1/images/cutout; off unless enabled
     enabled: false                             # it hands the picture to the engine's picture decoder at its own size
     shared: false                              # the shared workload's app keys may
     workloads: []                              # and these workloads' keys

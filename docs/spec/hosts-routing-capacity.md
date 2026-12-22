@@ -1133,13 +1133,15 @@ catalog:
     dtype: float32
     weights: { hub: owner/enhance-model, revision: 0123456789abcdef0123456789abcdef01234567 }
   ```
-- **`image-matting`** (D3XX) cuts a picture's foreground out. **Its networks are named on the task,
+- **`image-matting`** (D386) cuts a picture's foreground out. **Its networks are named on the task,
   each a decision, each from a package of its own that the locked PyTorch set pins** — GPM carries
-  no network's code (D363; D3XX: BiRefNet, ZhengPeng7's, MIT, on a Swin-L backbone, from
+  no network's code (D363; D386: BiRefNet, ZhengPeng7's, MIT, on a Swin-L backbone, from
   `birefnet-torch`, which PyTorch 2.15.0.6 and later pin). A build
   is one repository at one commit whose `config.json` names the network among its `architectures`
-  — read by the check as data, never fetched — and **whose safetensors weights at the root are the
-  only file fetched**; for this task too a repository holding its makers' `.py` scripts is a build,
+  — read by the check into memory, as data, never written to the machine — and **whose safetensors
+  weights at the root are the only file fetched**, their tensors held by their header to the
+  network's names and shapes (the task's `layout`), so a variant of another layout is refused; for
+  this task too a repository holding its makers' `.py` scripts is a build,
   since none is fetched, and its `auto_map` names code nothing imports. `dtype` is `float32`, no
   `variant`. **It serves `cutout` alone** (`serves`, if given, is `[cutout]`): asked on the pool's
   `/v1/images/cutout` by translation (app contract §2) behind `pool.cutouts` (off by default), never

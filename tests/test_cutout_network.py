@@ -1,4 +1,4 @@
-"""The server's cutout build with its network's real package, `birefnet-torch` (D3XX, D363's rule),
+"""The server's cutout build with its network's real package, `birefnet-torch` (D386, D363's rule),
 held to the weights it is filled from; on the processor, random weights, no download.
 
 `fixtures/birefnet_tensors.json` is every tensor the published `model.safetensors` holds at the

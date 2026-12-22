@@ -2243,7 +2243,7 @@ def create_app(
                               f"(enhancements.max_seconds); it is {facts.seconds:.1f} s")
 
         if facts.kind == CUTOUT:
-            # A picture's foreground cut out (D3XX): off unless the operator turned it on for this
+            # A picture's foreground cut out (D386): off unless the operator turned it on for this
             # key's workload — it hands the picture to the engine's picture decoder at its own size —
             # and no larger than the pool's bound; both held before any host is chosen.
             cutouts = state.config.pool.cutouts
@@ -2937,7 +2937,7 @@ def create_app(
                     # The opened sample, handed to the speech build's translation alone (D269).
                     translation.speaks_in(voice.sample, voice.transcript)
                 if isinstance(translation, (translate.EnhanceTranslation, translate.CutoutTranslation)):
-                    # The form is carried by its own Content-Type, its boundary in it (D358, D3XX).
+                    # The form is carried by its own Content-Type, its boundary in it (D358, D386).
                     translation.content_type = content_type
                 elif isinstance(translation, (translate.Translation, translate.SoundTranslation)):
                     # The steps the build's entry draws at where the request names none (D327):
@@ -3177,7 +3177,7 @@ def create_app(
                 # A sound is held whole (D346): what its build says of it — its length,
                 # rate and seed — is said in the answer's headers, which go before its bytes. A
                 # cleaned recording too (D358): its length, rate and one channel; and a cutout
-                # (D3XX): its PNG, and the picture's width and height.
+                # (D386): its PNG, and the picture's width and height.
                 delivery = "buffered"
             if delivery != "buffered" or upstream.status_code >= 400:
                 # Streamed as the engine generates it, which is also how an error answer goes
@@ -3343,7 +3343,11 @@ def create_app(
             links_left: Optional[str] = None
             if translation is not None:
                 try:
-                    content = translation.response(prefix) if upstream.status_code < 400 else translation.error(prefix)
+                    carry = translation.response if upstream.status_code < 400 else translation.error
+                    # A large answer — a picture, a sound, a cleaned recording, a cut-out picture,
+                    # base64 in JSON — is read and decoded off the event loop, as a large body is.
+                    content = (await asyncio.to_thread(carry, prefix) if len(prefix) > _READ_OFF_LOOP_BYTES
+                               else carry(prefix))
                 except (ValueError, TypeError, AttributeError):
                     # A build's answer the translation could not read: said, not passed on raw.
                     return _error(502, "bad_gateway", "untranslatable_answer",

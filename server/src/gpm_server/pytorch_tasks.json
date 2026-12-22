@@ -251,7 +251,7 @@
       }
     },
     "image-matting": {
-      "about": "A picture's foreground told from its background — a mask, and the picture with it as its transparency — by a network whose code is GPM's own reviewed copy, carried in gpm-agent beside the server (no package of it exists), never anything from a repository (D3XX). Its networks are named here, each a decision with the file of gpm-agent its code is in. A build is one repository at one commit whose config.json names the network among its `architectures`; its safetensors weights at the root are the only file ever fetched — config.json is read as data by the check alone, to tell the network, and never fetched, so its `auto_map` names code nothing imports; the repository's scripts beside them are never fetched, and a .py file among them is tolerated for this task alone. Float32, no variant. Served on the pool's cutout path alone (`cutouts`): no predict shape. Each request runs to `deadline_s` where the pool says no limit of its own (D324).",
+      "about": "A picture's foreground told from its background — a mask, and the picture with it as its transparency — by a network whose code comes from a package of its own that the locked set pins, never anything from a repository (D386, D363's rule). Its networks are named here, each a decision with its package and the module it is imported as. A build is one repository at one commit whose config.json names the network among its `architectures`; its safetensors weights at the root are the only file ever written to the machine — config.json is read into memory by the check alone, to tell the network, and never written, so its `auto_map` names code nothing imports; the repository's scripts are never fetched, and a .py file among them is tolerated, as for every task of networks (D360). The weights' header is held to the network's own tensors (`layout`), so a variant of another layout is refused by name. Float32, no variant. Served on the pool's cutout path alone (`cutouts`): no predict shape. Each request runs to `deadline_s` where the pool says no limit of its own (D324).",
       "library": "gpm",
       "roles": ["main"],
       "models": [],
@@ -263,6 +263,7 @@
           "module": "birefnet_torch",
           "architecture": "BiRefNet",
           "config": null,
+          "layout": {"tensors": 754, "sha256": "6956b0e5ae63a5dcad5a56dd03b18dd0f1e36e2ad294a6e2150e4a29f68809ad"},
           "weights": ["model.safetensors"]
         }
       },

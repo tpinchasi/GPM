@@ -52,7 +52,7 @@ SOUND_PATH = openai_api.SOUND_PATH
 #: enhancement path, and nothing else (D358, D359).
 ENHANCE_PATH = openai_api.ENHANCE_PATH
 #: The pool's cutout path: a `pytorch` image-matting build takes it by translation, to its own
-#: cutout path, and nothing else (D3XX).
+#: cutout path, and nothing else (D386).
 CUTOUT_PATH = openai_api.CUTOUT_PATH
 _COMPLETION_TOKENS = re.compile(rb'"completion_tokens"\s*:\s*(\d{1,9})\b')
 #: The fields the pool reads, each held to D141's once-and-in-one-spelling rule.
@@ -357,7 +357,7 @@ class PytorchEngine(TrainedModelEngine):
     #: And an enhance-audio build is asked on the pool's own enhancement path, translated to its own
     #: — never predict (S29 (c), D358).
     #: And an image-matting build is asked on the pool's own cutout path, translated to its own —
-    #: never predict (D3XX).
+    #: never predict (D386).
     kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT, VIDEO, SPEECH, SOUND, ENHANCE, CUTOUT})
     #: Its server loads a build on its first request, within its own fit check (D216).
     loads_on_request: ClassVar[bool] = True
@@ -410,7 +410,7 @@ class PytorchEngine(TrainedModelEngine):
         if path == SOUND_PATH:
             return translate.sound_unsupported(body)
         if path in (ENHANCE_PATH, CUTOUT_PATH):
-            return []  # every field of its form was held as the request was read (D358, D3XX)
+            return []  # every field of its form was held as the request was read (D358, D386)
         return translate.answer_unsupported(body)
 
     def translation(self, path: str, tag: str, *, lenient: bool, default_max_tokens: int, stream: bool) -> Any:
@@ -427,7 +427,7 @@ class PytorchEngine(TrainedModelEngine):
             # (D358).
             return translate.EnhanceTranslation(lenient=lenient)
         if path == CUTOUT_PATH:
-            # A picture, to a cutout build's own path: its form's type set by the router (D3XX).
+            # A picture, to a cutout build's own path: its form's type set by the router (D386).
             return translate.CutoutTranslation(lenient=lenient)
         if path != CHAT_PATH:
             # A picture path: the pool's own mapping to predict, as before this engine had one (S21).

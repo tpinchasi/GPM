@@ -1370,7 +1370,7 @@ class PoolClient:
     def cutout(self, image: bytes, *, model: str, output: str = "rgba", session_id: Optional[str] = None,
                tag: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
                substitute: Optional[bool] = None) -> bytes:
-        """A picture's foreground cut out (D3XX): `image` — the bytes of a PNG, JPEG or WebP, up to the
+        """A picture's foreground cut out (D386): `image` — the bytes of a PNG, JPEG or WebP, up to the
         pool's `cutouts.max_pixels` — answered as PNG bytes at the picture's own size: the picture
         with its background made transparent (`output="rgba"`, the default), or the mask alone in
         one 8-bit channel (`output="mask"`). The pool must have `cutouts` on for this key. Nothing

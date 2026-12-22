@@ -60,7 +60,7 @@ SOUND_PATHS = frozenset({SOUND_PATH})
 #: A recording made better (S29 (c), D358): the pool's own path, a form as transcription's.
 ENHANCE_PATH = "/v1/audio/enhancements"
 ENHANCE_PATHS = frozenset({ENHANCE_PATH})
-#: A picture's foreground cut out (D3XX): the pool's own path, a form beside OpenAI's picture paths.
+#: A picture's foreground cut out (D386): the pool's own path, a form beside OpenAI's picture paths.
 CUTOUT_PATH = "/v1/images/cutout"
 CUTOUT_PATHS = frozenset({CUTOUT_PATH})
 
@@ -605,7 +605,7 @@ def enhance_facts(content_type: str, body: bytes) -> RequestFacts:
     return RequestFacts(model=model, kind=ENHANCE, inputs=frozenset({"audio"}), seconds=heard.seconds)
 
 
-#: The fields of a cutout's form (D3XX), each once: the picture as a file, the model, and what is
+#: The fields of a cutout's form (D386), each once: the picture as a file, the model, and what is
 #: answered. Any other is refused by name, never passed over.
 CUTOUT_FIELDS = ("image", "model", "output")
 #: What a cutout answers: the picture with its mask as the alpha (the default), or the mask alone.
@@ -620,7 +620,7 @@ CUTOUT_SIDES_RATIO = 8
 
 
 def cutout_facts(content_type: str, body: bytes) -> RequestFacts:
-    """A picture to cut out (D3XX), read from its form strictly (D144): its model, what is answered,
+    """A picture to cut out (D386), read from its form strictly (D144): its model, what is answered,
     and its picture — a file, read from its header and never decoded: PNG, JPEG or WebP by its first
     bytes, its size said, at most `CUTOUT_MOST_PIXELS`, no side more than `CUTOUT_SIDES_RATIO` times
     the other, one still picture. Each refused `InvalidField` naming the field — a link sent in the
@@ -718,7 +718,7 @@ def is_streaming(path: str, body: bytes) -> bool:
     if path in ENHANCE_PATHS:
         return False  # a cleaned recording comes whole (D358); its form takes no `stream`
     if path in CUTOUT_PATHS:
-        return False  # a cutout comes whole (D3XX); its form takes no `stream`
+        return False  # a cutout comes whole (D386); its form takes no `stream`
     return path in STREAMING_PATHS and bool(decode(body).get("stream", False))
 
 

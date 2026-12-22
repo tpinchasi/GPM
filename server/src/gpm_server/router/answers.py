@@ -52,7 +52,7 @@ from ..engines.base import CUTOUT, EMBED, ENHANCE, IMAGE, RERANK, SPEECH, TRANSC
 SAME_EVERY_TIME = frozenset({TRANSCRIBE, EMBED, RERANK, SPEECH})
 #: Kinds never kept, whatever the app says (`X-GPM-Cache: use` included): a recording made better
 #: is anyone's recording, and nothing of it is kept (D358); a picture cut out is anyone's
-#: picture, as often of a person, and nothing of it is kept either (D3XX).
+#: picture, as often of a person, and nothing of it is kept either (D386).
 NEVER_KEPT = frozenset({ENHANCE, CUTOUT})
 #: Request headers that change what is answered, or by what: part of what makes a request the same.
 DECIDING_HEADERS = ("x-gpm-runtime-class", "x-gpm-unsupported", "x-gpm-keep-on", "x-gpm-priority",

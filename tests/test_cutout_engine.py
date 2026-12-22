@@ -1,4 +1,4 @@
-"""A picture's foreground cut out on the `pytorch` engine's server (D3XX).
+"""A picture's foreground cut out on the `pytorch` engine's server (D386).
 
 No PyTorch, no weights: the build's network is a stand-in whose mask is the left half of whatever
 picture it is handed, and its package (`birefnet-torch`, which carries the network's code outside
@@ -55,7 +55,7 @@ def b64(data):
 
 
 def cutout_entry(**extra):
-    """A cutout build's plan entry as the agent writes it (D3XX)."""
+    """A cutout build's plan entry as the agent writes it (D386)."""
     task = pytorch_builds.tasks()[TASK]
     entry = {"path": "/models/cutter", "task": TASK, "dtype": "float32", "variant": None, "pipeline": "BiRefNet",
              "classes": {"pipelines": ["BiRefNet"]}, "reference_pictures": False, "memory_bytes": 1 * GB,
@@ -128,10 +128,45 @@ def test_a_transparent_picture_is_laid_on_white_before_it_is_cut_out():
     assert png_of(out).getpixel((2, 2)) == (255, 255, 255, 255)
 
 
+def grey(mode, values, *, format="PNG"):
+    """A one-channel picture deeper than 8 bits, its pixels `values` across one row."""
+    made = Image.new(mode, (len(values), 1))
+    made.putdata(values)
+    out = io.BytesIO()
+    made.save(out, format=format)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("mode", ["I;16", "I;16B"])
+def test_a_16_bit_greyscale_picture_is_scaled_to_8_bits_not_clipped_white(mode):
+    sent = grey(mode, [0, 16384, 32768, 65535])
+    assert Image.open(io.BytesIO(sent)).mode in pytorch_server.DEEP_GREY, "a deep picture as Pillow reads it"
+    read = pytorch_server.checked_inputs({"image": b64(sent)}, SHAPE, cutting=True)["image"]
+    assert read.mode == "RGB"
+    assert [read.getpixel((x, 0))[0] for x in range(4)] == [0, 64, 128, 255]
+
+
+@pytest.mark.parametrize(("mode", "values", "expected"), [
+    ("I", [0, 100, 255], [0, 100, 255]),             # a 32-bit picture of 8-bit values keeps them
+    ("I", [0, 1 << 20, 1 << 21], [0, 128, 255]),     # past 16 bits: from its brightest value
+    ("F", [0.0, 0.5, 1.0], [0, 128, 255]),           # floating point in 0–1
+    ("F", [0.0, 1000.0, 2000.0], [0, 4, 8]),         # past 1: by 16 bits, as an integer one
+])
+def test_a_deeper_picture_is_scaled_by_what_its_values_fit(mode, values, expected):
+    made = Image.new(mode, (len(values), 1))
+    made.putdata(values)
+    scaled = pytorch_server.eight_bit_grey(made)
+    assert scaled.mode == "L" and [scaled.getpixel((x, 0)) for x in range(len(values))] == expected
+
+
 def test_what_cutting_holds_beside_the_build_is_the_picture_at_its_own_size_and_the_networks_input():
-    read = pytorch_server.checked_inputs({"image": b64(picture(100, 50))}, SHAPE, cutting=True)["image"]
+    sent = b64(picture(100, 50))
+    read = pytorch_server.checked_inputs({"image": sent}, SHAPE, cutting=True)["image"]
     assert read.size == (100, 50)
-    assert pytorch_server.cutout_beside(read) == 100 * 50 * 16 + 1024 * 1024 * 3 * 5
+    assert pytorch_server.CUTOUT_BYTES_A_PIXEL == 28
+    assert pytorch_server.cutout_beside(read) == 100 * 50 * 28 + 1024 * 1024 * 3 * 5
+    assert (pytorch_server.cutout_beside(read, len(sent))
+            == 100 * 50 * 28 + len(sent) + len(sent) * 3 // 4 + 1024 * 1024 * 3 * 5), "the body it came in too"
 
 
 # --- the path and the shape: refused before the build is loaded ---
@@ -226,7 +261,7 @@ def test_the_http_server_answers_on_its_own_path_and_refuses_predict_and_progres
         http.server_close()
 
 
-# --- the network's package (D3XX, D363's rule): GPM carries none of its code ---
+# --- the network's package (D386, D363's rule): GPM carries none of its code ---
 
 
 class StandInPackage(types.ModuleType):
@@ -317,7 +352,7 @@ def test_a_build_without_its_weights_is_refused_before_its_package_is_imported(m
 
 
 def test_gpm_carries_no_cutout_networks_code_and_no_licence_of_one():
-    """D363's rule, kept for BiRefNet (D3XX): a model's network code lives outside GPM."""
+    """D363's rule, kept for BiRefNet (D386): a model's network code lives outside GPM."""
     agent = ROOT / "agent/src/gpm_agent"
     for path in agent.glob("*.py"):
         source = path.read_text()

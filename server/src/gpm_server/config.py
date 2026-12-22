@@ -252,7 +252,7 @@ VIDEO_TO_AUDIO = "video-to-audio"
 #: alone, by translation (D358) — never on `predict`, so its bounds and switch are held on
 #: one path (D359).
 ENHANCE_AUDIO = "enhance-audio"
-#: The pytorch task that cuts a picture's foreground out (D3XX): served on the pool's own cutout
+#: The pytorch task that cuts a picture's foreground out (D386): served on the pool's own cutout
 #: path alone, by translation — never on `predict`, so its bounds and switch are held on one path.
 IMAGE_MATTING = "image-matting"
 #: The most a container build's `example` input may be, written out (D331): one small input,
@@ -639,7 +639,7 @@ class Variant(BaseModel):
     #: text-to-image build's too, asked in OpenAI's format and translated to its `predict`. `video`
     #: is a hosted API's (D340): a `pytorch` text-to-video build serves it by its task. `sound` is a
     #: `pytorch` text-to-audio build's alone (D346), served by its task; `enhance` a `pytorch`
-    #: enhance-audio build's alone (D358); `cutout` a `pytorch` image-matting build's alone (D3XX).
+    #: enhance-audio build's alone (D358); `cutout` a `pytorch` image-matting build's alone (D386).
     serves: Optional[list[Literal["chat", "embed", "transcribe", "rerank", "predict", "image", "speech",
                                   "realtime", "video", "sound", "enhance", "cutout"]]] = None
     #: What it accepts besides text (D143). Three-valued, like `enforces_schema`: unset states
@@ -817,11 +817,11 @@ class Variant(BaseModel):
 
     @model_validator(mode="after")
     def _cutout_is_a_cutout_builds_to_say(self) -> "Variant":
-        # A picture's foreground cut out is a `pytorch` image-matting build's alone (D3XX): no
+        # A picture's foreground cut out is a `pytorch` image-matting build's alone (D386): no
         # hosted API the pool speaks serves it, and a picture is never sent to one by this path.
         if self.serves is not None and "cutout" in self.serves and not (
                 self.engine == PYTORCH_ENGINE and self.task == IMAGE_MATTING):
-            raise ValueError(f"{self.tag!r}: `serves: [cutout]` is a pytorch image-matting build's (D3XX); "
+            raise ValueError(f"{self.tag!r}: `serves: [cutout]` is a pytorch image-matting build's (D386); "
                              "no hosted API the pool speaks cuts a picture out")
         return self
 
@@ -880,7 +880,7 @@ class Variant(BaseModel):
                                  "path")
         elif self.engine == PYTORCH_ENGINE and self.task == IMAGE_MATTING:
             if self.serves is not None and set(self.serves) != {"cutout"}:
-                raise ValueError(f"{self.tag!r}: a pytorch image-matting build serves `[cutout]` alone (D3XX): "
+                raise ValueError(f"{self.tag!r}: a pytorch image-matting build serves `[cutout]` alone (D386): "
                                  "never `predict`, so its bounds and its switch are held on its one path")
         elif self.serves is not None and set(self.serves) != {"predict"} and not (
                 self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE
@@ -958,7 +958,7 @@ class Variant(BaseModel):
                              "(D360): its network is GPM's own code, made in float32 from its one weights file")
         if self.task == IMAGE_MATTING and (self.dtype != "float32" or self.variant is not None):
             raise ValueError(f"{self.tag!r}: an image-matting build loads in float32 and takes no `variant` "
-                             "(D3XX): its network is gpm-agent's own copy, made in float32 from its one weights file")
+                             "(D386): its network is built by its package and filled in float32 from its one weights file")
         given = [k for k in ("spec", "max_batch", "port", "start") if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are not a pytorch build's: the agent's own server prepares "
@@ -1061,7 +1061,7 @@ class Variant(BaseModel):
             # Asked on the pool's enhancement path alone, translated to the build's own (D358).
             return frozenset({"enhance"})
         if self.engine == PYTORCH_ENGINE and self.task == IMAGE_MATTING:
-            # Asked on the pool's cutout path alone, translated to the build's own (D3XX).
+            # Asked on the pool's cutout path alone, translated to the build's own (D386).
             return frozenset({"cutout"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
@@ -2070,7 +2070,7 @@ class EnhancementsConfig(BaseModel):
 
 
 class CutoutsConfig(BaseModel):
-    """A picture's foreground cut out (D3XX): asked on `POST /v1/images/cutout` and served by a
+    """A picture's foreground cut out (D386): asked on `POST /v1/images/cutout` and served by a
     `pytorch` image-matting build. **Off unless the operator turns it on**, and then for the keys
     `shared` and `workloads` name — the scope enhancements have (D358): it hands any key's picture
     to the engine's picture decoder at the picture's own size. Nothing of a picture is kept or cached."""
@@ -2208,7 +2208,7 @@ class PoolSettings(BaseModel):
     sounds: SoundsConfig = Field(default_factory=SoundsConfig)
     #: A recording made better (S29 (c), D358): off by default; who may, and how long a recording.
     enhancements: EnhancementsConfig = Field(default_factory=EnhancementsConfig)
-    #: A picture's foreground cut out (D3XX): off by default; who may, and how large a picture.
+    #: A picture's foreground cut out (D386): off by default; who may, and how large a picture.
     cutouts: CutoutsConfig = Field(default_factory=CutoutsConfig)
     #: Video as a job (S25): its limits per key, its runner and the store its clips are kept in.
     videos: VideoJobsConfig = Field(default_factory=VideoJobsConfig)

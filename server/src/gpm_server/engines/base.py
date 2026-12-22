@@ -278,7 +278,7 @@ class EngineNotFound(Exception):
 #: `sound` is sound that is not speech, made from words (S29, D346): asked on the pool's
 #: own path, `/v1/audio/generations`; `speech` stays text spoken in a voice. `enhance` is a recording
 #: made better (S29 (c), D358): asked on the pool's own `/v1/audio/enhancements`. `cutout` is a
-#: picture's foreground cut out (D3XX): asked on the pool's own `/v1/images/cutout`.
+#: picture's foreground cut out (D386): asked on the pool's own `/v1/images/cutout`.
 CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT = "chat", "embed", "transcribe", "rerank", "predict"
 IMAGE, SPEECH, REALTIME, VIDEO, SOUND = "image", "speech", "realtime", "video", "sound"
 ENHANCE, CUTOUT = "enhance", "cutout"
@@ -357,7 +357,7 @@ class RequestFacts:
     #: A picture's `size` as the request names it (`1024x1024`, `auto`), where it is text: the size
     #: tier a build that prices its sizes apart is held at (D384). None where unsaid.
     size: Optional[str] = None
-    #: A picture's to cut out, as its header says (D3XX): its width times its height.
+    #: A picture's to cut out, as its header says (D386): its width times its height.
     pixels: Optional[int] = None
 
 
