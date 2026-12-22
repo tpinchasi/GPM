@@ -117,12 +117,44 @@ Only these exact paths are forwarded. A model name resolves to a build that serv
 asked for; a name with no such build is refused `400 kind_not_served`.
 
 **Pictures, speech and live voice** (S21; additions — the contract version is unchanged). A picture request is held at its worst case before it
-goes — `n` pictures at the model's price for its dearest picture (D225) — and charged what its answer
+goes — `n` pictures at the model's price for its dearest picture (D225), or, where its build prices
+sizes apart, at the price of the size tier its `size` asks for (D384: by the longest side, up to 1024
+pixels, up to 2048, longer; a request naming no size held at the dearest, or at 1K on Gemini, which
+then draws 1K) — and charged what its answer
 says it cost; its pictures always come back **inside the answer** as `b64_json`: one a provider
 answered with a link is fetched by the pool (D226), and where it could not be, the link is left
-and `X-GPM-Picture-Links` says why. An edit sends its pictures inside the request, never by link
-or `file_id` (`400 media_not_inline`). `n` (1 to 10), `partial_images` (0 to 3) and speech's
-`speed` (0.25 to 4) set the hold, so a value outside them is `400 invalid_field`. Speech is
+and `X-GPM-Picture-Links` says why. **A hosted provider's picture bytes are passed on untouched**: a
+provenance mark it puts in them — a C2PA manifest, an invisible watermark such as SynthID — reaches the
+app as the provider made it. The pool neither adds, strips nor checks provenance; a picture fetched
+from a provider's link is its bytes too. An edit sends its pictures inside the request, never by link
+or `file_id` (`400 media_not_inline`), **at most 16** — `images` in JSON a list of 1 to 16, a form at
+most 16 `image[]`/`image` files and its `mask` — more is `400 invalid_field` naming the limit (`a list of
+1 to 16 pictures`). `n` (1 to 10), `partial_images` (0 to 3) and speech's
+`speed` (0.25 to 4) set the hold, so a value outside them is `400 invalid_field`. **A picture the
+provider refuses for what it shows** (D383; an addition — the contract version is unchanged) — its
+safety system blocked the prompt, a picture sent in, or what it drew: OpenAI's `moderation_blocked` or
+`content_policy_violation`; Gemini's blocked prompt, or an answer with no picture that finished
+`SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `RECITATION`, `IMAGE_SAFETY`,
+`IMAGE_PROHIBITED_CONTENT` or `IMAGE_RECITATION` — is answered **`422 content_refused`** in the pool's
+own envelope, never the provider's answer and never a `200` with no picture:
+
+```json
+{"error": "content_refused", "reason": "content_refused",
+ "detail": "the provider refused it on content grounds (moderation_blocked): Your request was rejected by the safety system. …",
+ "stage": "input", "categories": ["other"],
+ "provider": {"host": "openai", "status": 400, "code": "moderation_blocked",
+              "message": "Your request was rejected by the safety system. …"}}
+```
+
+`stage` is `input` (what was sent) or `output` (what was drawn), `categories` the provider's own names
+for why; each is `null` where the provider did not say. `provider` is what the provider answered —
+its status (`200` for Gemini, which answers a block as a success) and its own code and words. It is
+final: the pool does not try it on another host, model or substitute, and holds nothing against the
+provider — change the prompt or the pictures. What the provider charges for it is charged, and said in
+`X-GPM-Cost-USD` (Gemini bills a blocked prompt's tokens; OpenAI's nothing). An answer that drew
+nothing for another reason — Gemini's `NO_IMAGE`, `IMAGE_OTHER`, `OTHER` — is answered as before: `200`,
+`data: []`, its `finish_reason` the provider's word. Chat and every other path pass a provider's
+answer on as before. Speech is
 charged what it is held at — its characters, or for a voice priced by the second, the longest the
 text could take — since its answer says nothing of its cost. A live session opens with the app key
 as a bearer header (`/w/<name>/v1/realtime` for a workload); events pass both ways as the provider
@@ -349,7 +381,9 @@ one to start a clip from: a text-to-video build may (D262, D282, D297), and the 
 where no ready machine's build of the model takes one, and no machine the pool could rent would, the
 job is `400 input_not_accepted`. Such a build resizes the picture to exactly the clip's `size`, so an
 app asks a size of the picture's own shape. **Reference pictures** (D284; an optional addition — the
-contract version is unchanged): `reference_images`, 1 to 3 pictures of the people, objects or places
+contract version is unchanged): `reference_images`, 1 to 3 pictures (on the pool's own builds; up to
+6 where a hosted API's clips take 6, D385 — more than its model takes is `400 invalid_field` naming
+its limit) of the people, objects or places
 to draw into the prompt's scene — in JSON a list of `data:` addresses, in a form one file part each,
 all named `reference_images`; `null` or `[]` is none. Every picture of a job — `input_reference` and
 each reference — is PNG, JPEG or WebP by its first bytes, at most 4 MB, and its header must say its
@@ -386,7 +420,8 @@ machine the pool rents could serve, the queued job is what asks the shared lease
 `progress` from 0 to 100 as the engine's steps go, `completed`, or `failed` with `error: {code,
 message}` (`host_lost` after `videos.max_attempts` runs lost with their machine or the router
 running them, `engine_refused`, `input_not_accepted` — see above,
-`engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
+`engine_failed`, `content_refused` — a hosted API's safety system would not make it, below —
+`bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
 `completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
 24 hours from when the job finished; then the job and its clip are gone. **A job says what it costs** (D371; an addition — the contract version is
@@ -438,14 +473,22 @@ asked on the same paths, the same way, and read against that API's own limits be
 written: its sizes — `640x360`, `1280x720`, `1920x1080`, `3840x2160` and their portrait turns
 (`720x1280`, …), within `videos.max_side`; `1280x720` where the job names none — 3 to 15 seconds
 (within `videos.max_seconds`; unsaid, `videos.default_seconds`, brought within them), at 24 frames a
-second; a picture to start from or up to 3 reference pictures, not both. `seed`, `negative_prompt`,
+second; a picture to start from or up to 6 reference pictures, not both (D385: a job is read with up
+to 6, the most any engine takes, and held to its model's own limit once its model is known — 3 on the
+pool's own builds — past which it is `400 invalid_field` naming the model and its limit). `seed`, `negative_prompt`,
 `steps` and `guidance` are `400 unsupported_feature` (or dropped with `X-GPM-Unsupported: drop`); a
 size its price names no rate for is `400 invalid_field`. It is paid from the pool's hosted budget
 (`pool.bursts.hosted`, D165): where there is none, or the clip's worst case is past its
 `per_request`, `per_day` or `per_month`, the job is `503 no_allowed_source` — waiting cannot help; a budget full for today
 leaves it `queued` until there is room, or `no_capacity`. The clip comes with the sound the model
 makes: the API is asked nothing about it, so `sound: false` is `400 unsupported_feature` (above). Its `progress` stays 0 while the provider makes it — the provider says none. Besides the codes
-above, such a job may fail `no_access` (the provider said the pool's key may not use the model — its
+above, such a job may fail **`content_refused`** (D383; an addition — the contract version is
+unchanged): the provider's safety system would not make it — its start refused, or its operation
+failed, with a code of its "generation blocked" family that names a policy (`safety`,
+`content_blocked`, `prohibited_content`, `blocklist`, `spii`, `recitation` and their `image_` forms);
+`error.message` carries the provider's words (the operator sees only the code). It is final: never
+started again, here or at another host, and nothing is held against the provider; refused at its start
+it costs nothing, failed as an operation it is charged as any failed operation. A job may also fail `no_access` (the provider said the pool's key may not use the model — its
 tier or its billing: the message names the provider's status and error code), `provider_lost` (the
 provider no longer has the clip it was making, answered starting it with a server error, or the pool
 could not learn or keep the name of what it started: it may have started it, so it is never started
@@ -557,11 +600,12 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `400` | `kind_not_served` | No build of this model that the pool could hold does what the path asks — a transcription asked of a chat model, or ranking on a pool with no engine for it | raise `PoolRequestError` |
 | `400` | `input_not_accepted` | Every build of this model the pool could hold refuses what the request carries (a picture, sound, a clip; guidance — a `guidance` over 1 or a `negative_prompt` — to a build distilled to draw without it, D326) — or every host that could hold a build taking it is ready and either does not hold one or its engine reports the build there does not take it, and no host the pool could rent would | raise `PoolRequestError` |
 | `400` | `media_not_inline` | A picture, sound or clip was given by link, or as a part type the pool does not accept; an edit's picture by link or `file_id` | raise `PoolRequestError` |
-| `400` | `invalid_field` | A field the most a request may cost is held from is outside what any provider takes: a picture's `n` (1–10) or `partial_images` (0–3), speech's `speed` (0.25–4) or an `input` that is not text (D224); a sound request's field outside its bounds — `prompt`, `seconds` (0.5 to `sounds.max_seconds`), `response_format`, `n`, `seed`, `steps`, `guidance`, `negative_prompt` (D346); an enhancement's `file` (a WAV, FLAC or MP3 recording, 8–48 kHz, one or two channels, 0.5 s to `enhancements.max_seconds`), its `response_format`, or a field its form does not take (D358). On any inference path and `POST /v1/videos`, an `X-GPM-Tag` outside its rule or sent more than once (D370) | raise `PoolRequestError`; the SDK refuses a bad `tag=` before sending (`ValueError`) |
+| `400` | `invalid_field` | A field the most a request may cost is held from is outside what any provider takes: a picture's `n` (1–10) or `partial_images` (0–3), an edit's pictures (1–16), speech's `speed` (0.25–4) or an `input` that is not text (D224); a sound request's field outside its bounds — `prompt`, `seconds` (0.5 to `sounds.max_seconds`), `response_format`, `n`, `seed`, `steps`, `guidance`, `negative_prompt` (D346); an enhancement's `file` (a WAV, FLAC or MP3 recording, 8–48 kHz, one or two channels, 0.5 s to `enhancements.max_seconds`), its `response_format`, or a field its form does not take (D358). On any inference path and `POST /v1/videos`, an `X-GPM-Tag` outside its rule or sent more than once (D370) | raise `PoolRequestError`; the SDK refuses a bad `tag=` before sending (`ValueError`) |
 | `400` | `bad_upload` | An upload the pool could not read as one clean form, one naming the model twice, or a request with more than one `Content-Type` header | raise `PoolRequestError` |
 | `400` | `content_encoding` | The request has a `Content-Encoding` other than identity; the pool reads only uncompressed bodies (D144) | raise `PoolRequestError` |
 | `400` | `unsupported_feature` | The request must be translated to the other API format (D169) and carries what that format cannot — named in `detail`; on Anthropic's paths in that format's error shape | raise `PoolRequestError`; send `X-GPM-Unsupported: drop` to have it dropped instead |
 | `400` | `unknown_option` | `X-GPM-Priority`, `X-GPM-Keep-On` or `X-GPM-Substitute` names a value not on its list — refused rather than treated as none, so a misspelt option never passes (D201) | raise `PoolRequestError` |
+| `422` | `content_refused` | A hosted provider's safety system refused a picture request for what it asks or would show (D383): its body adds `stage` (`input`, `output` or `null`), `categories` (the provider's names, or `null`) and `provider` — `{host, status, code, message}`, the provider's own answer. Final: never tried elsewhere, nothing held against the provider. A video job so refused fails with `error.code` `content_refused` | raise `ContentRefused` (a `PoolRequestError`) with `.stage` and `.categories`; change the prompt or pictures |
 | `413` | `request_too_large` | The body is over `pool.max_request_mb`; refused before it is read | raise `PoolRequestError` |
 | `400` | `consent_required`, `unknown_field`, `invalid_field`, `sample_missing`, `bad_audio`, `sample_length` | A voice's registration (D253), or a voice sent with a speech request (D319): no `consent: true`; a field other than `name`, `audio_sample`, `consent`, `transcript`; a name or transcript out of bounds; no sample file; a sample that is not WAV, FLAC or MP3 read plainly from its header — or, sent with speech, not strictly standard base64 — or outside 8–48 kHz, mono or stereo; one under 5 or over 60 seconds | raise `PoolRequestError` |
 | `403` | `voices_off` | The operator keeps no voices for this key's workload (`pool.voices.enabled`, or its scope) — on the voices paths, or a speech request naming a registered voice; or takes no sample with a speech request for it (`pool.voices.inline_samples`, or its scope, D319). `detail` names the setting that keeps it off | raise `PoolRequestError` |
@@ -790,6 +834,7 @@ Every field is overridable per call, per client, or by environment variable, in 
 | Read timeout: the request was sent and no answer came within the read time — for a whole answer, the longer of the client's own and the model's published wait (§5 rule 7) | **Not retried** — `PoolRequestError`, status 504, reason `read_timeout`. The pool may still be working on it; sending it again would run it twice (D144) |
 | Failure **mid-stream**, after output was delivered | **Not retried** — `PoolStreamInterrupted`. The app has consumed partial output; only it can decide to redo the call |
 | `401` | Not retried — `PoolAuthError` |
+| `422 content_refused` | Not retried — `ContentRefused`, a `PoolRequestError` with `.stage`, `.categories`, `.provider_code`, `.provider_message` and `.cost_usd` (D383) |
 | Other `4xx` | Not retried — `PoolRequestError` |
 | `503 no_lease` | Fail fast — `PoolUnavailable`; `wait_without_lease=True` to wait anyway |
 | Total time allowed waiting — `max_wait` | **Configurable**; ships at 30 minutes. `GPM_MAX_WAIT_S`, `RetryPolicy(max_wait=…)`, or per call. `None` waits indefinitely (what batch drivers usually want) |
@@ -805,8 +850,9 @@ look (`list_videos()`).
 
 ### What else it carries
 
-- **Typed errors**: `PoolUnavailable`, `PoolStreamInterrupted`, `PoolRequestError`, `PoolAuthError`;
-  and, waiting for a video job, `VideoFailed` and `VideoWaitTimedOut`. `PoolRequestError.body` is
+- **Typed errors**: `PoolUnavailable`, `PoolStreamInterrupted`, `PoolRequestError` (and its
+  `ContentRefused`, D383), `PoolAuthError`; and, waiting for a video job, `VideoFailed` (its
+  `.content_refused` true for a job failed `content_refused`) and `VideoWaitTimedOut`. `PoolRequestError.body` is
   the pool's error answer as it came, where it was a JSON object — what it says beyond its reason
   and words.
 - **The facts of each call**: `served_model`, and — where the calling library exposes response

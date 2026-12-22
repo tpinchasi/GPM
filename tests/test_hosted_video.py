@@ -350,18 +350,65 @@ def test_a_start_the_provider_refuses_fails_the_job_in_its_words_at_no_charge(mo
         assert logged(pool, job["id"])[0]["cost_usd"] == 0.0
 
 
-def test_a_clip_the_provider_blocks_fails_and_is_charged_as_held_where_it_says_no_usage(monkeypatch, gemini):
+def test_a_clip_the_provider_blocks_fails_content_refused_and_is_charged_as_held_where_it_says_no_usage(
+        monkeypatch, gemini):
     fake, url = gemini
-    fake.video_behaviour = ["later_unsafe"]
+    fake.video_behaviour = ["later_unsafe", "ok"]
     with clip_pool(monkeypatch, url) as pool:
         pool.reprobe()
         job = start(pool).json()
         failed = wait_for(pool, job["id"])
-        assert failed["error"]["code"] == "engine_failed" and "blocked" in failed["error"]["message"]
+        assert failed["error"]["code"] == "content_refused" and "blocked" in failed["error"]["message"]
+        assert "content grounds" in failed["error"]["message"]
+        time.sleep(0.3)
+        assert len(starts(fake)) == 1 and row(pool, job["id"])["attempts"] == 1, "final: never started again (D383)"
+        host = next(h for h in pool.state.hosts if h.host_id == "gemini")
+        assert host.out_of_funds is None and host.cooling_until <= time.monotonic(), "nothing held against the host"
         until(lambda: logged(pool, job["id"]))
         worst = hosted_video.worst_case(Price.model_validate(PRICE), 4, "1280x720", "a red kite over the sea", 0)
         assert logged(pool, job["id"])[0]["cost_usd"] == pytest.approx(worst.total)
         until(lambda: fake.operations["v1_op1"].get("deleted"))
+
+
+def test_a_start_the_provider_refuses_on_content_grounds_fails_content_refused_never_started_again(monkeypatch,
+                                                                                                    gemini):
+    fake, url = gemini
+    fake.video_behaviour = ["unsafe", "ok"]
+    with clip_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        job = start(pool).json()
+        failed = wait_for(pool, job["id"])
+        assert failed["status"] == "failed" and failed["error"]["code"] == "content_refused"
+        assert "blocked by a content policy" in failed["error"]["message"] and failed["cost_usd"] == 0.0
+        time.sleep(0.3)
+        assert len(starts(fake)) == 1 and row(pool, job["id"])["attempts"] == 1, "final: never started again (D383)"
+        assert "content_refused" in video_jobs.ENGINE_WORDS, "the operator sees its code, never the provider's words"
+
+
+def test_the_interactions_apis_blocked_codes_that_name_a_policy_are_content_refusals():
+    failure = translate_gemini_video.failure
+    for code in ("safety", "content_blocked", "prohibited_content", "image_safety", "spii", "blocklist",
+                 "recitation", "image_recitation", "image_prohibited_content"):
+        assert failure(((code, "no"),)) == hosted_video.CONTENT_REFUSED, code
+    for code in ("image_other", "language", "no_image", "invalid_request"):
+        assert failure(((code, "no"),)) == hosted_video.REFUSED, code
+    assert translate_gemini_video.refusal(400, b'{"error": {"code": "content_blocked", "message": "no"}}', "request") \
+        == hosted_video.CONTENT_REFUSED
+
+
+def test_a_hosted_clip_takes_up_to_its_apis_six_reference_pictures_and_seven_are_refused(monkeypatch, gemini):
+    """D385: the pool's parse-time bound is the most any engine takes, so Gemini's 6 are carried."""
+    fake, url = gemini
+    png = png_header()
+    with clip_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        six = start(pool, reference_images=[data_url(png)] * 6)
+        assert six.status_code == 202, six.text
+        assert wait_for(pool, six.json()["id"])["status"] == "completed"
+        assert [item["type"] for item in starts(fake)[-1]["body"]["input"]] == ["image"] * 6 + ["text"]
+        seven = start(pool, reference_images=[data_url(png)] * 7)
+        assert seven.status_code == 400 and seven.json()["reason"] == "invalid_field"
+        assert len(starts(fake)) == 1
 
 
 def test_an_operation_the_provider_failed_by_its_own_fault_is_made_again(monkeypatch, gemini):
@@ -548,7 +595,8 @@ def test_a_failed_operations_errors_are_read_for_what_they_mean():
     assert failure((("RESOURCE_EXHAUSTED", "exhausted"),)) == hosted_video.BUSY
     assert failure((("type.googleapis.com/rate_limit_exceeded", "limit: 0"),)) == hosted_video.NO_ACCESS
     assert failure((("internal", "oops"),)) == hosted_video.TRANSIENT
-    assert failure((("content_blocked", "blocked"),)) == hosted_video.REFUSED
+    assert failure((("content_blocked", "blocked"),)) == hosted_video.CONTENT_REFUSED, "a policy block (D383)"
+    assert failure((("invalid_request", "no"),)) == hosted_video.REFUSED
     assert failure(()) == hosted_video.REFUSED
 
 
@@ -1617,7 +1665,7 @@ def test_a_failed_hosted_job_says_what_it_was_charged(monkeypatch, gemini):
         pool.reprobe()
         job = start(pool).json()
         failed = wait_for(pool, job["id"])
-        assert failed["status"] == "failed" and failed["error"]["code"] == "engine_failed"
+        assert failed["status"] == "failed" and failed["error"]["code"] == "content_refused"
         worst = hosted_video.worst_case(Price.model_validate(PRICE), 4, "1280x720", "a red kite over the sea", 0)
         assert failed["cost_usd"] == pytest.approx(worst.total, abs=1e-6), "charged as held, said so"
         assert failed["cost_max_usd"] is None

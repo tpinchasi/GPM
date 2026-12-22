@@ -56,6 +56,9 @@ class GeminiHostedEngine(HostedOpenAIEngine):
     kinds: ClassVar[frozenset[str]] = frozenset({CHAT, EMBED, IMAGE, VIDEO})
     #: Its picture models think before they draw, billed as output: a picture's hold covers it.
     pictures_think: ClassVar[bool] = True
+    #: The size tier it draws where a request names no size (D384): its translation then sends no
+    #: `imageSize`, and Gemini's own is 1K — so a build priced by size is held at that.
+    picture_default_tier: ClassVar[Optional[str]] = "1K"
 
     # --- request path ---
 

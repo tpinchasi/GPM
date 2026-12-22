@@ -5,9 +5,11 @@ Chat is priced by tokens and its worst case is the prompt and `max_tokens`. Thes
 otherwise, and each has its own worst case:
 
 - **A picture** is held at `n` times the build's `per_image` — the price of its dearest size and
-  quality — plus its prompt, any pictures sent in, and the partial pictures a stream asks for. Its
-  answer is charged by the cost the provider states where it states one, else by its token counts
-  at the image token prices, else by the pictures it holds.
+  quality — or, where the build prices its sizes apart (`per_image_by_size`, D384) and the request's
+  `size` falls in a tier it lists, that tier's figure; plus its prompt, any pictures sent in, and the
+  partial pictures a stream asks for. Its answer is charged by the cost the provider states where it
+  states one, else by its token counts at the image token prices, else by the pictures it holds at
+  the figure it was held at.
 - **Speech** says no usage in its answer, so it is charged what it is held at: the characters sent
   at the per-character price — exact — and, for a voice priced by the second, the longest ordinary
   text could take at the speed asked: an over-charge by design for ordinary text. Text that says
@@ -49,6 +51,38 @@ TOKENS_PER_PICTURE_SENT = 3000
 _TICKS_PER_DOLLAR = 1e10
 
 
+#: A picture's size tiers, by its longest side in pixels (D384): up to 1024 is `1K`, up to 2048
+#: `2K`, longer `4K` — Gemini's `imageSize` words, which its translation sends by this same rule.
+SIZE_TIERS = ("1K", "2K", "4K")
+
+
+def size_tier(width: int, height: int) -> str:
+    """The tier of a picture this many pixels wide and high, by its longest side."""
+    longest = max(width, height)
+    return "1K" if longest <= 1024 else "2K" if longest <= 2048 else "4K"
+
+
+def picture_size_tier(size: Any) -> Optional[str]:
+    """The tier a request's `size` (`WIDTHxHEIGHT`) asks for; None for `auto`, anything absent, or
+    anything not two positive whole numbers — which is held at the dearest."""
+    if not isinstance(size, str):
+        return None
+    width, sep, height = size.strip().lower().partition("x")
+    if not sep or not width.isdigit() or not height.isdigit():
+        return None
+    w, h = int(width), int(height)
+    return size_tier(w, h) if w > 0 and h > 0 else None
+
+
+def per_picture(price: Any, tier: Optional[str]) -> Optional[float]:
+    """The figure one picture of this tier is priced at, where the build lists its tiers and this
+    one among them (D384); None otherwise — the dearest then."""
+    by_size = getattr(price, "per_image_by_size", None)
+    if not by_size or tier is None:
+        return None
+    return by_size.get(tier)
+
+
 def _number(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
         return None
@@ -64,13 +98,15 @@ def _per_million(count: Any, price: Optional[float]) -> float:
 
 
 def most_for_pictures(price: Any, pictures: int, prompt_characters: int, pictures_in: int = 0,
-                      partials: int = 0, thinks: bool = False) -> float:
-    """The most a picture request may cost: each picture at the dearest, its prompt counted a
-    token a character, each picture sent in at the most it could count as, and the partial
-    pictures of a stream."""
+                      partials: int = 0, thinks: bool = False, tier: Optional[str] = None) -> float:
+    """The most a picture request may cost: each picture at the dearest — or at its size's figure,
+    where the build lists one for the `tier` asked (D384) — its prompt counted a token a character,
+    each picture sent in at the most it could count as, and the partial pictures of a stream."""
     if price.plan:
         return 0.0
-    one = max(price.per_image or 0.0, _per_million(MOST_TOKENS_PER_PICTURE_OUT, price.image_output))
+    sized = per_picture(price, tier)
+    one = sized if sized is not None else max(price.per_image or 0.0,
+                                              _per_million(MOST_TOKENS_PER_PICTURE_OUT, price.image_output))
     made = pictures * one
     if thinks:
         # Thinking, held at what it is charged at (`picture_cost`): the text price, else the image's.
@@ -152,11 +188,12 @@ def pictures_in_answer(body: bytes) -> Optional[int]:
 
 
 def picture_cost(price: Any, answer: bytes, pictures_in: int = 0,
-                 usage: Optional[dict[str, Any]] = None) -> Optional[float]:
+                 usage: Optional[dict[str, Any]] = None, tier: Optional[str] = None) -> Optional[float]:
     """What a picture answer cost: the provider's own figure; else its token counts at the image
-    token prices; else its pictures at `per_image`. None where the answer says none of these —
-    the hold is then charged. `usage`, where given, is the answer's counts as its engine read them
-    from its provider's own format (OpenAI's image usage shape, D231)."""
+    token prices; else its pictures at `per_image` — or at its size's figure, where the build lists
+    one for the `tier` asked (D384). None where the answer says none of these — the hold is then
+    charged. `usage`, where given, is the answer's counts as its engine read them from its
+    provider's own format (OpenAI's image usage shape, D231)."""
     if price.plan:
         return 0.0
     if usage is None:
@@ -180,9 +217,11 @@ def picture_cost(price: Any, answer: bytes, pictures_in: int = 0,
                 + _per_million(image_out, price.image_output)
                 + _per_million(text_out, price.output or price.image_output))
     made = pictures_in_answer(answer)
-    if made is None or price.per_image is None:
+    one = per_picture(price, tier)
+    one = one if one is not None else price.per_image
+    if made is None or one is None:
         return None
-    return made * price.per_image + pictures_in * (price.per_image_in or 0.0)
+    return made * one + pictures_in * (price.per_image_in or 0.0)
 
 
 def answer_cost(price: Any, usage: dict[str, Any]) -> float:

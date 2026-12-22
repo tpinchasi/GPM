@@ -43,6 +43,36 @@ class PoolRequestError(PoolError):
         super().__init__(f"{status_code} {reason or ''}: {detail or ''}".strip())
 
 
+class ContentRefused(PoolRequestError):
+    """The provider's safety system would not make what was asked (`422 content_refused`, D383):
+    a picture request whose prompt, input pictures or result it refused on content grounds. Final:
+    the pool did not try it elsewhere, and sending it again unchanged is refused again — change the
+    request. Never retried.
+
+    `.stage` is where it was refused — `"input"` (what was sent) or `"output"` (what was made) —
+    and `.categories` the provider's own names for why, as a list of strings; each None where the
+    provider did not say. `.provider_code` and `.provider_message` are the provider's own words
+    (`moderation_blocked`, `IMAGE_SAFETY`, `PROHIBITED_CONTENT`); `.detail` says it in the pool's.
+    `.cost_usd` is what it was charged where the provider bills a refused picture (the answer's
+    `X-GPM-Cost-USD`), else None.
+    """
+
+    def __init__(self, status_code: int, reason: str | None = None, detail: str | None = None,
+                 body: dict | None = None, cost_usd: float | None = None):
+        super().__init__(status_code, reason, detail, body)
+        body = body or {}
+        stage = body.get("stage")
+        self.stage = stage if isinstance(stage, str) else None
+        categories = body.get("categories")
+        self.categories = ([c for c in categories if isinstance(c, str)]
+                           if isinstance(categories, list) else None)
+        provider = body.get("provider") if isinstance(body.get("provider"), dict) else {}
+        code, message = provider.get("code"), provider.get("message")
+        self.provider_code = code if isinstance(code, str) else None
+        self.provider_message = message if isinstance(message, str) and message else None
+        self.cost_usd = cost_usd
+
+
 class PoolOptionNotHonoured(PoolRequestError):
     """A request option (`priority=`, `keep_on=`) this pool does not list in its status, so the
     SDK did not send the request: an older pool would ignore the header, and a request meant to
@@ -89,8 +119,10 @@ class PoolStreamInterrupted(PoolError):
 class VideoFailed(PoolError):
     """A video job ended without its clip (`wait_for_video()`): `.job` is the job as last read,
     `.code` and `.message` its error — `host_lost` (its machine was lost more times than the pool
-    tries), `engine_refused`, `engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`,
-    `clip_too_large`. Nothing is retried: the pool already ran it as many times as it would."""
+    tries), `engine_refused`, `engine_failed`, `content_refused` (the provider's safety system would
+    not make it, D383: final — change the prompt or pictures; `.content_refused` says it), `bad_output`,
+    `deadline`, `no_capacity`, `store_full`, `clip_too_large`. Nothing is retried: the pool already ran
+    it as many times as it would."""
 
     def __init__(self, job):  # a VideoJob
         self.job = job
@@ -98,6 +130,11 @@ class VideoFailed(PoolError):
         self.message = job.error_message
         said = self.code or job.status
         super().__init__(f"video job {job.id} {job.status}: {said}" + (f": {self.message}" if self.message else ""))
+
+    @property
+    def content_refused(self) -> bool:
+        """Whether the provider refused the clip on content grounds (`code == "content_refused"`)."""
+        return self.code == "content_refused"
 
 
 class VideoWaitTimedOut(PoolError):

@@ -23,8 +23,10 @@ RUNNING, DONE, FAILED, CANCELLED, OTHER = "running", "done", "failed", "cancelle
 #: `video_failure`): busy — started again later, untried; out of money — the host is taken out and
 #: the job waits for another; no access — this key may not use this model, said in words and never
 #: retried; transient — the provider's own fault, started again as a lost host's job is; refused — the
-#: job's own, failed with the provider's words.
+#: job's own, failed with the provider's words; content refused — its safety system would not make it
+#: (D383), failed `content_refused` with the provider's words, final and never held against the host.
 BUSY, OUT_OF_FUNDS, NO_ACCESS, TRANSIENT, REFUSED = "busy", "out_of_funds", "no_access", "transient", "refused"
+CONTENT_REFUSED = "content_refused"
 #: The thinking a clip is held for, in tokens at the build's `output` price: the model plans a clip in
 #: words before it makes it, and bills that as output (unverified bound; charged at what it says).
 THINKING_PER_CLIP = 8192

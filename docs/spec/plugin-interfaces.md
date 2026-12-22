@@ -212,7 +212,14 @@ request's own* — an error given alone or wrapped in a list; a `402` or a code 
 money first, then words that mean it, except that in a `429` whose `status` is `RESOURCE_EXHAUSTED`
 (looked for in the raw bytes too) "billing" and "quota exceeded" do not, being that rate limit's
 own words (D223); then one whose limit is nothing (`limit: 0`, or a `QuotaFailure` with
-`quotaValue` 0) is `no_quota` — tried on another host (D229); then the busy statuses. An answer's cost is its own counts at the catalog's
+`quotaValue` 0) is `no_quota` — tried on another host (D229); then the busy statuses. A code of
+its safety system — `moderation_blocked`, `content_policy_violation`, read after out of money — is
+*content refused* (D383): a picture request is answered the router's `422 content_refused`, never
+tried elsewhere, nothing held against the host. An engine that translates may say a whole answer
+refused for its content too (its translation's `content_refusal`: Gemini's picture answer with no
+picture and a blocked prompt or a safety-family finish). An engine whose translation sends no picture
+size where none is asked says the size tier its provider then draws (`picture_default_tier`: `1K` for
+`gemini-api`), which a build priced by size is held at (D384). An answer's cost is its own counts at the catalog's
 prices; one that generated is never charged for less output than `total_tokens` less the prompt,
 since a provider that leaves thinking tokens out of `completion_tokens` still bills them (D223).
 The request log's `tokens_out` stays `completion_tokens` as the provider said it.
@@ -288,7 +295,7 @@ follows no address a provider gives. `gemini-api` has them, over Google's Intera
     def video_read(self, answer) -> hosted_video.Operation: ...   # name, running/done/failed/cancelled/other,
                                                             # the clip as base64, its media type, usage, errors
     def video_refusal(self, status: int, body: bytes) -> str: ... # busy | out_of_funds | no_access |
-    def video_failure(self, errors) -> str: ...             #   transient | refused
+    def video_failure(self, errors) -> str: ...             #   transient | refused | content_refused
 ```
 
 | Member | Guarantee |
@@ -297,7 +304,7 @@ follows no address a provider gives. `gemini-api` has them, over Google's Intera
 | `video_start` | Starts the clip as an operation the provider runs on its own — answered at once with its name, not when the clip is made — so the runner holds a worker only for the start |
 | `video_path`, `video_cancel_path` | None for a name that is not one: nothing a provider answers is put in a path unchecked (no `/`, no dot-only name) |
 | `video_read` | Reads a start's answer and a read's alike. A clip named only by an address is no clip. Its usage says whether the provider gave its output by kind (`by_kind`): without that, no output is taken for words or thinking but the thinking said apart |
-| `video_refusal`, `video_failure` | What a refused start, or a failed operation, means for the job: **busy** and **out of money** — nothing was made, the job is started again later, untried; **no access** — this key may never use this build as it stands (D229's rule); **transient** — the provider's own fault, run again as a lost host's job; **refused** — the job's own |
+| `video_refusal`, `video_failure` | What a refused start, or a failed operation, means for the job: **busy** and **out of money** — nothing was made, the job is started again later, untried; **no access** — this key may never use this build as it stands (D229's rule); **transient** — the provider's own fault, run again as a lost host's job; **refused** — the job's own; **content refused** — the provider's safety system would not make it (D383): the job fails `content_refused`, final, nothing held against the host |
 
 ### Why occupancy exists
 

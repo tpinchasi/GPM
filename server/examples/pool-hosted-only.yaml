@@ -84,7 +84,9 @@ catalog:
       - { tag: models/your-gemini-chat-model, engine: gemini-api, inputs: [image],
           price: { input: 0.30, output: 2.50 } }
   # Pictures made from a prompt (POST /v1/images/generations): `per_image` at the dearest size
-  # and quality the model offers, which is what a request is held at before it goes.
+  # and quality the model offers, which is what a request is held at before it goes. Where the
+  # provider prices sizes apart, `per_image_by_size: { 1K: …, 2K: …, 4K: … }` (by the picture's
+  # longest side) holds a request at the price of the size it asks for.
   picture:
     variants:
       - { tag: your-openai-picture-model, engine: openai-api, serves: [image],

@@ -121,7 +121,10 @@ and the router routes to the host again on reading a word newer than the refusal
 that takes it out again; a refusal is charged nothing. Where only hosts out of money could serve a request, its `503` says so, and is said `final` where nothing else — no machine of the pool, no hosted API with money — could ever serve it (D380; app-contract.md, its status codes). A router restarted forgets the mark, and
 tries the provider once more. **A balance at $0** (D188, providers.md §12) takes it out the same way:
 the supervisor writes it in the host table and clears it when the balance is above $0 again; the
-operator's word newer than it wins, and a router restarted reads it again. Anything else is the request's own, returned to the app as the
+operator's word newer than it wins, and a router restarted reads it again. **A refusal on content
+grounds** — the provider's safety system would not make a picture (D383) — is the request's own and
+final: answered `422 content_refused` (app-contract.md, its status codes), never tried on another host,
+and nothing is marked on the host — no cooling, no failure, no out-of-money mark. Anything else is the request's own, returned to the app as the
 provider said it and charged nothing.
 
 ### 1.3 Transports
@@ -766,7 +769,12 @@ left untouched — it names the tag that really ran — and the router adds `X-G
 **A hosted build carries its price** (D164): `price: {input, cached_input, output}` in dollars per
 million tokens, `per_minute` for transcription — and, for what its kind is held at (D225): a picture
 model `per_image` (its dearest picture), with `per_image_in`, `image_input` and `image_output` where
-the provider prices so; a voice `per_million_characters` or `per_second`; a live session `audio_input`
+the provider prices so, and `per_image_by_size` where it prices sizes apart (D384): dollars for one
+picture in each size tier by its longest side — `1K` up to 1024 pixels, `2K` up to 2048, `4K` longer
+(`{1K: 0.039, 2K: 0.067}`) — each more than 0 and none above `per_image`, which stays required; a
+request whose `size` falls in a tier listed is held, and where its answer counts nothing charged, at
+that figure, any other at `per_image` (an unsaid size at the tier its engine draws when sent none,
+Gemini's 1K); a voice `per_million_characters` or `per_second`; a live session `audio_input`
 and `audio_output` beside `input` and `output` (and `cached_audio_input`); a clip model
 `video_per_second` — dollars a second of clip, by the clip's shorter side in pixels (`{720: 0.0695,
 1080: 0.1043}`), a size it names no rate for refused — beside `input` and `output`, which its prompt,

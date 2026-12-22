@@ -23,7 +23,7 @@ import math
 import re
 from typing import Any, Optional
 
-from . import hosted_video
+from . import content_refusal, hosted_video
 
 #: Where an operation is started, read, stopped and removed, under the host's base URL.
 START_PATH = "interactions"
@@ -174,6 +174,9 @@ def read(answer: Any) -> hosted_video.Operation:
 
 def _meaning(code: str, words: str) -> Optional[str]:
     code = code.lower().rsplit("/", 1)[-1]  # a code may be a URI naming its type
+    if content_refusal.is_interactions_code(code):
+        # Its "generation blocked" family, where it names a policy (D383): final, the job's own.
+        return hosted_video.CONTENT_REFUSED
     if code in _OUT_OF_FUNDS_CODES:
         return hosted_video.OUT_OF_FUNDS
     if code in _BUSY_CODES:
@@ -210,13 +213,15 @@ def refusal(status: int, body: bytes, fallback: str) -> str:
     if status >= 500 or status == 499:
         return hosted_video.TRANSIENT
     return {"out_of_funds": hosted_video.OUT_OF_FUNDS, "busy": hosted_video.BUSY,
-            "no_quota": hosted_video.NO_ACCESS}.get(fallback, hosted_video.REFUSED)
+            "no_quota": hosted_video.NO_ACCESS, "content_refused": hosted_video.CONTENT_REFUSED}.get(
+                fallback, hosted_video.REFUSED)
 
 
 def failure(errors: tuple[tuple[str, str], ...]) -> str:
     """What a failed operation's `errors` mean for its job: the provider checks quotas and rate
-    limits once it runs one in the background, and says them here, not as an HTTP status. Safety
-    and anything not known: the job's own (`REFUSED`)."""
+    limits once it runs one in the background, and says them here, not as an HTTP status. A block
+    for what the clip asks or shows (`safety`, `content_blocked`, …): `CONTENT_REFUSED` (D383).
+    Anything not known: the job's own (`REFUSED`)."""
     for code, message in errors:
         meaning = _meaning(code, message)
         if meaning is not None:

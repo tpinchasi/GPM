@@ -226,8 +226,9 @@ NO_SIZE = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32  # a PNG's signature, and no heade
 
 
 @pytest.mark.parametrize(("references", "reason", "said"), [
-    (data_url(PNG), "invalid_field", "a list of 1 to 3 pictures"),
-    ([data_url(PNG)] * 4, "invalid_field", "a list of 1 to 3 pictures"),
+    (data_url(PNG), "invalid_field", "a list of 1 to 6 pictures"),
+    ([data_url(PNG)] * 7, "invalid_field", "a list of 1 to 6 pictures"),
+    ([data_url(PNG)] * 4, "invalid_field", "'m' takes at most 3 reference pictures"),
     ([7], "invalid_field", "`reference_images[0]` is a picture"),
     (["https://pictures.example/a.png"], "media_not_inline", "reference_images[0]: send the picture inside"),
     ([data_url(PNG), data_url(b"GIF89a....")], "invalid_field", "`reference_images[1]` is a PNG, JPEG or WebP"),
@@ -273,6 +274,8 @@ def test_reference_pictures_in_a_form_are_files_each_named_alike():
         "a text part": form(("model", b"m", None), ("prompt", b"p", None), ("reference_images", b"data:x", None)),
         "four files": form(("model", b"m", None), ("prompt", b"p", None),
                            *[("reference_images", PNG, f"{n}.png") for n in range(4)]),
+        "seven files": form(("model", b"m", None), ("prompt", b"p", None),
+                            *[("reference_images", PNG, f"{n}.png") for n in range(7)]),
         "another case": form(("model", b"m", None), ("prompt", b"p", None), ("Reference_images", PNG, "a.png")),
         "too small": form(("model", b"m", None), ("prompt", b"p", None),
                           ("reference_images", png_header(64, 8), "a.png")),
@@ -282,8 +285,8 @@ def test_reference_pictures_in_a_form_are_files_each_named_alike():
         with pytest.raises(VideoRefused) as said:
             video_jobs.read_request(content_type, body, settings())
         reasons[why] = said.value.reason
-    assert reasons == {"a text part": "bad_upload", "four files": "invalid_field", "another case": "ambiguous_field",
-                       "too small": "invalid_field"}
+    assert reasons == {"a text part": "bad_upload", "four files": "invalid_field", "seven files": "invalid_field",
+                       "another case": "ambiguous_field", "too small": "invalid_field"}
 
 
 def test_a_form_field_the_pool_reads_named_in_another_letter_case_is_refused_as_in_json():
@@ -385,7 +388,7 @@ def test_the_routers_picture_bounds_are_the_engines_and_its_tasks():
     from gpm_server import pytorch_builds
 
     images = pytorch_builds.tasks()["text-to-video"]["predict"]["inputs"]["images"]
-    assert video_jobs.MAX_REFERENCE_IMAGES == images["max"]
+    assert video_jobs.MACHINE_MOST_REFERENCES == images["max"]
     assert video_jobs.REFERENCE_LEAST_SIDE == images["min_side"]
     assert video_jobs.MAX_PICTURE_BYTES == images["max_bytes"] == pytorch_server.PICTURE_BYTES
     assert video_jobs.MAX_PICTURE_PIXELS == pytorch_server.PICTURE_DECLARED_PIXELS
