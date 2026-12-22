@@ -404,7 +404,7 @@ requires-dist = [
 
 [[package]]
 name = "gpm-server"
-version = "0.163.0"
+version = "0.164.0"
 source = { editable = "server" }
 dependencies = [
     { name = "cryptography" },

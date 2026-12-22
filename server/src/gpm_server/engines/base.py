@@ -292,6 +292,10 @@ INPUTS = frozenset({"image", "audio", "reference_images", "video", "speech_track
 #: What a video job carries where it sends a speech track for its clip to follow (`input_audio`,
 #: D337) — never a chat's `audio`, which is a sound a model is asked about.
 SPEECH_TRACK = "speech_track"
+#: What a video job carries where it sends pictures whose people and objects its clip draws
+#: (D284). A catalog says it with `image`, which for a clip covers these as well as a picture to
+#: start from (D388); an engine says it by this name.
+REFERENCE_IMAGES = "reference_images"
 #: What a video job carries where it asks for a clip with no sound track (`sound: false`,
 #: D376): the engine's `sound` input, which only an engine that says it takes it is sent —
 #: an older one refuses an input it does not know, and one that took it unread would hand back
@@ -309,8 +313,9 @@ SOURCE_VIDEO = "source_video"
 #: a source clip, taken by a container build of `task: video-to-audio` alone (D355),
 #: whose engine says nothing of what it takes.
 CATALOG_SAID_INPUTS = frozenset({SOURCE_VIDEO})
-#: What a catalogue variant may declare it takes (`inputs`, D143): reference pictures are said only
-#: by an engine's own word — a `pytorch` clip build's, which takes no declaration (D282, D284).
+#: What a catalogue variant may declare it takes (`inputs`, D143). Reference pictures have no word
+#: of their own here: for a clip, `image` covers them as well as a picture to start from (D388),
+#: and an engine says each apart (D282, D284).
 DECLARED_INPUTS = frozenset({"image", "audio", "video"})
 #: What a picture request or a video job carries where it asks a build to draw with guidance
 #: (D326): a `guidance` over 1, or a `negative_prompt` — beside its media in its `inputs`. Every

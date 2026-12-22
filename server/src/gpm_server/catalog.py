@@ -14,6 +14,7 @@ from .engines.base import (
     CATALOG_SAID_INPUTS,
     ENGINE_SAID_INPUTS,
     GUIDANCE,
+    REFERENCE_IMAGES,
     SAID_ONLY_INPUTS,
     UNGUIDED,
 )
@@ -140,7 +141,10 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
 
     What only a build's catalog entry may say it takes (`CATALOG_SAID_INPUTS`: a source clip a
     job gives sound to, D354) needs that word, whatever its engine says: without it,
-    False; with it, the rest is judged as ever."""
+    False; with it, the rest is judged as ever.
+
+    A catalog entry's `image` covers a clip's reference pictures (`REFERENCE_IMAGES`) as well
+    as its start picture (D388); its engine's word, where read, still tells the two apart."""
     catalog_only = inputs & CATALOG_SAID_INPUTS
     if catalog_only:
         if accepts is None or not catalog_only <= accepts:
@@ -159,6 +163,11 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
         else:
             rest = takes(inputs - engine_only, accepts, unguided, seen)
             return False if rest is False else None
+    if accepts is not None and "image" in accepts:
+        # A catalog says pictures, `image`: for a clip, those to start from and those to draw from
+        # alike (D388). Its engine's word still narrows it below — one that says it takes a start
+        # picture alone refuses reference pictures (D284).
+        accepts = accepts | {REFERENCE_IMAGES}
     if seen is not None:
         unguided = unguided or UNGUIDED in seen
         said = seen - {UNGUIDED}
