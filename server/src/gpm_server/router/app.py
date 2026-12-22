@@ -427,7 +427,7 @@ def _picture_tier(facts: RequestFacts, engine: Any) -> Optional[str]:
 
 
 def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str = "",
-            facts: Optional[RequestFacts] = None) -> dict[str, Any]:
+            facts: Optional[RequestFacts] = None, refused: bool = False) -> dict[str, Any]:
     """What a hosted answer cost, from its own counts at its build's price — or its whole hold
     where it said none (D166): `tokens_in` and `cost_usd` for the request log. Counting a
     prompt's tokens costs nothing anywhere. A picture is charged by `media.picture_cost`, and
@@ -442,6 +442,10 @@ def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str =
         # An engine that translates reads its provider's own counts (D231).
         host_engine = state.engine_of(assignment.host)
         read_usage = getattr(host_engine, "picture_usage", None)
+        if refused and facts.kind == IMAGE and price is not None:
+            # Refused for its content (D383): nothing drawn, so only its own counts — never a picture.
+            return {"cost_usd": media.refused_picture_cost(
+                price, read_usage(tail) if read_usage else media.last_usage(tail)), "tokens_in": None}
         cost = media.picture_cost(price, tail, facts.pictures_in, usage=read_usage(tail) if read_usage else None,
                                   tier=_picture_tier(facts, host_engine)) \
             if (price is not None and counted) else None
@@ -3136,7 +3140,7 @@ def create_app(
                                  status_code=content_refusal.STATUS, reason=content_refusal.REASON,
                                  queue_wait_ms=wait_s * 1000, latency_ms=(time.monotonic() - dispatched_at) * 1000,
                                  cost_usd=0.0)
-                    return _content_refused(moderated, assignment, upstream.status_code)
+                    return _content_refused(moderated, assignment, upstream.status_code, 0.0)
                 await free(assignment, cost=0.0)
                 await record("failed", host_id=assignment.host.host_id, model_served=assignment.variant.tag,
                              status_code=upstream.status_code, reason="provider_refused",
@@ -3286,8 +3290,9 @@ def create_app(
                 tokens_out, generate_ms = reader.usage(read_path, prefix[-_USAGE_TAIL_BYTES:])
                 if held.hold is not None:
                     # A picture answer may be tens of megabytes: read in a worker thread (D144).
-                    charged = (await asyncio.to_thread(_charge, state, held, prefix, send_path, facts)
-                               if len(prefix) > _READ_OFF_LOOP_BYTES else _charge(state, held, prefix, send_path, facts))
+                    charged = (await asyncio.to_thread(_charge, state, held, prefix, send_path, facts, blocked is not None)
+                               if len(prefix) > _READ_OFF_LOOP_BYTES
+                               else _charge(state, held, prefix, send_path, facts, blocked is not None))
                     cost_header = f"X-GPM-Cost-USD={charged['cost_usd']:.6f}"
                 await free(held, cost=charged.get("cost_usd") if held.hold is not None else 0.0)
                 if blocked is not None:
@@ -3315,7 +3320,7 @@ def create_app(
                     )
             if blocked is not None:
                 return _content_refused(blocked, held, upstream.status_code,
-                                        charged.get("cost_usd") if held.hold is not None else None)
+                                        charged.get("cost_usd") if held.hold is not None else 0.0)
             content = prefix
             links_left: Optional[str] = None
             if translation is not None:

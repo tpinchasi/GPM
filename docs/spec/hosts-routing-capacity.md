@@ -771,10 +771,12 @@ million tokens, `per_minute` for transcription — and, for what its kind is hel
 model `per_image` (its dearest picture), with `per_image_in`, `image_input` and `image_output` where
 the provider prices so, and `per_image_by_size` where it prices sizes apart (D384): dollars for one
 picture in each size tier by its longest side — `1K` up to 1024 pixels, `2K` up to 2048, `4K` longer
-(`{1K: 0.039, 2K: 0.067}`) — each more than 0 and none above `per_image`, which stays required; a
-request whose `size` falls in a tier listed is held, and where its answer counts nothing charged, at
-that figure, any other at `per_image` (an unsaid size at the tier its engine draws when sent none,
-Gemini's 1K); a voice `per_million_characters` or `per_second`; a live session `audio_input`
+(`{1K: 0.135, 2K: 0.202}`), each the dearest quality at that size — each more than 0 and none above
+`per_image`, which stays required; a request whose `size` falls in a tier listed is held at that
+figure, never under the tier's most image tokens (1 120 at 1K, 1 680 at 2K, 2 520 at 4K) at
+`image_output`, and charged at it where its answer counts nothing; any other at `per_image` (an unsaid
+size at the tier its engine draws when sent none, Gemini's 1K). The console's price screen drops it, as
+it drops `video_per_second`: a price saved there is held at `per_image`; a voice `per_million_characters` or `per_second`; a live session `audio_input`
 and `audio_output` beside `input` and `output` (and `cached_audio_input`); a clip model
 `video_per_second` — dollars a second of clip, by the clip's shorter side in pixels (`{720: 0.0695,
 1080: 0.1043}`), a size it names no rate for refused — beside `input` and `output`, which its prompt,

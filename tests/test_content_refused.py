@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -21,6 +22,7 @@ from gpm_server.config import Price
 from gpm_server.engines import openai_api
 from gpm_server.engines.gemini import GeminiHostedEngine
 from gpm_server.engines.hosted import HostedOpenAIEngine
+from gpm_server.models import HostState
 from gpm_server.router import app as router_app
 
 OPENAI_CATALOG = {
@@ -99,13 +101,13 @@ def test_an_openai_moderation_block_is_a_422_content_refused_in_the_pools_envelo
         answered = picture(pool, "picture")
         assert answered.status_code == 422, answered.text
         assert answered.json() == {
-            "error": "content_refused", "reason": "content_refused",
+            "error": "unprocessable_content", "reason": "content_refused",
             "detail": f"the provider refused it on content grounds (moderation_blocked): {MODERATED_MESSAGE}",
             "stage": "input", "categories": ["other"],
             "provider": {"host": "provider", "status": 400, "code": "moderation_blocked",
                          "message": MODERATED_MESSAGE}}
         assert answered.headers["x-gpm-host"] == "provider" and answered.headers["x-gpm-contract"]
-        assert "x-gpm-cost-usd" not in answered.headers, "nothing made, nothing charged"
+        assert answered.headers["x-gpm-cost-usd"] == "0.000000", "nothing made, nothing charged — and said"
         assert len(pictures_sent(fake)) == 1, "final: never sent again"
         rows = logged(pool, "picture")
         assert [(r["outcome"], r["status_code"], r["reason"], r["cost_usd"]) for r in rows] == [
@@ -154,7 +156,7 @@ def test_the_sdk_raises_content_refused_with_its_stage_and_categories_sync_and_a
         assert isinstance(refused, PoolRequestError) and refused.status_code == 422
         assert (refused.reason, refused.stage, refused.categories) == ("content_refused", "input", ["other"])
         assert refused.provider_code == "moderation_blocked" and refused.provider_message == MODERATED_MESSAGE
-        assert refused.cost_usd is None and "moderation_blocked" in refused.detail
+        assert refused.cost_usd == 0.0 and "moderation_blocked" in refused.detail
 
         async def asked():
             async with AsyncPoolClient(pool.url, api_key=APP_KEY) as client:
@@ -188,8 +190,8 @@ def test_a_gemini_picture_refused_as_prohibited_content_is_a_422_charged_its_cou
         answered = picture(pool, "gem-picture")
         assert answered.status_code == 422, answered.text
         said = answered.json()
-        assert said["error"] == said["reason"] == "content_refused"
-        assert said["stage"] == "output" and said["categories"] is None
+        assert (said["error"], said["reason"]) == ("unprocessable_content", "content_refused")
+        assert said["stage"] is None and said["categories"] is None, "the finish does not say which stage"
         assert said["provider"] == {"host": "gemini", "status": 200, "code": "PROHIBITED_CONTENT", "message": ""}
         assert said["detail"] == "the provider refused it on content grounds (PROHIBITED_CONTENT)"
         cost = 19 * 2.0 / 1e6
@@ -248,8 +250,9 @@ def test_no_image_is_not_a_content_refusal_and_is_answered_as_before(monkeypatch
     ({"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "image/png", "data": "AA=="},
                                              "thought": True}]},
                       "finishReason": "IMAGE_SAFETY"}]}, ("IMAGE_SAFETY", "output")),
-    ({"candidates": [{"finishReason": "PROHIBITED_CONTENT"}]}, ("PROHIBITED_CONTENT", "output")),
-    ({"candidates": [{"finishReason": "SPII"}]}, ("SPII", "output")),
+    ({"candidates": [{"finishReason": "PROHIBITED_CONTENT"}]}, ("PROHIBITED_CONTENT", None)),
+    ({"candidates": [{"finishReason": "SAFETY"}]}, ("SAFETY", None)),
+    ({"candidates": [{"finishReason": "SPII"}]}, ("SPII", None)),
     ({"candidates": [{"finishReason": "IMAGE_RECITATION"}]}, ("IMAGE_RECITATION", "output")),
     ({"promptFeedback": {"blockReason": "OTHER"}}, ("OTHER", "input")),
     ({"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}, ("PROHIBITED_CONTENT", "input")),
@@ -270,10 +273,95 @@ def test_which_gemini_words_are_a_content_refusal(answer, refused):
     assert chat.content_refusal(json.dumps(answer).encode()) is None, "only a picture's answer"
 
 
+def test_a_blocked_gemini_picture_on_a_build_with_no_image_price_is_charged_its_counts_not_a_picture(
+        monkeypatch, gemini):
+    """D383: a refusal drew nothing, so it is charged its own counts — input and thinking — and never a
+    whole picture's `per_image`, which a build with no image token price would otherwise fall to."""
+    fake, url = gemini
+    fake.behaviour = ["image_safety"]
+    catalog = {**GEMINI_CATALOG, "gem-picture": {"variants": [{
+        "tag": "models/gemini-picture", "engine": "gemini-api", "serves": ["image"],
+        "price": {"per_image": 0.2, "input": 2.0, "output": 12.0}}]}}
+    monkeypatch.setenv("TEST_GEMINI_KEY", GEMINI_KEY)
+    with pool_harness(
+            [EngineSpec(id="box", resident={"llama:7b"})], model_set=list(catalog), catalog=catalog,
+            extra_hosts=[{"id": "gemini", "kind": "hosted", "engine": "gemini-api", "workers": 4, "capabilities": [],
+                          "transport": {"type": "http", "base_url": f"{url}/v1beta",
+                                        "bearer_env": "TEST_GEMINI_KEY"}}],
+            pool_settings={"bursts": {"hosted": {"after_s": 0.3, "budget": {"per_day": 5.0}}}}) as pool:
+        pool.reprobe()
+        answered = picture(pool, "gem-picture")
+        assert answered.status_code == 422, answered.text
+        cost = (19 * 2.0 + 200 * 12.0) / 1e6
+        assert float(answered.headers["x-gpm-cost-usd"]) == pytest.approx(cost)
+        assert logged(pool, "gem-picture")[0]["cost_usd"] == pytest.approx(cost), "never the picture's 0.2"
+    price = Price.model_validate({"per_image": 0.2, "input": 2.0, "output": 12.0})
+    assert media.refused_picture_cost(price, None) == 0.0, "no counts: nothing"
+
+
+def test_a_form_edit_and_a_stream_refused_before_it_starts_are_422_too(monkeypatch, openai):
+    fake, url = openai
+    fake.behaviour = ["moderated"]
+    with openai_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        edited = httpx.post(f"{pool.url}/v1/images/edits", timeout=30, headers={"Authorization": f"Bearer {APP_KEY}"},
+                            data={"model": "picture", "prompt": "add a boat"},
+                            files={"image[]": ("a.png", b"\x89PNG-not-really", "image/png")})
+        assert edited.status_code == 422 and edited.json()["reason"] == "content_refused", edited.text
+        streamed = picture(pool, "picture", stream=True, partial_images=1)
+        assert streamed.status_code == 422 and streamed.json()["stage"] == "input", streamed.text
+        assert [r["reason"] for r in logged(pool, "picture")] == ["content_refused", "content_refused"]
+
+
+def test_a_refusal_is_final_with_two_hosts_the_other_never_tried_and_nothing_held_against_the_first(
+        monkeypatch, openai):
+    fake, url = openai
+    other = FakeHostedApi(models=("provider-picture",))
+    loop = BackgroundLoop()
+    server = ServerHandle(other.app, loop)
+    fake.behaviour = other.behaviour = ["moderated"]
+    monkeypatch.setenv("TEST_HOSTED_KEY", HOSTED_KEY)
+    hosts = [{"id": name, "kind": "hosted", "workers": 4, "capabilities": [],
+              "transport": {"type": "http", "base_url": f"{base}/v1", "bearer_env": "TEST_HOSTED_KEY"}}
+             for name, base in (("provider", url), ("provider-b", server.base_url))]
+    try:
+        with pool_harness([EngineSpec(id="box", resident={"llama:7b"})], model_set=list(OPENAI_CATALOG),
+                          catalog=OPENAI_CATALOG, extra_hosts=hosts,
+                          pool_settings={"bursts": {"hosted": {"after_s": 0.3, "budget": {"per_day": 5.0}}}}) as pool:
+            pool.reprobe()
+            ready = {h.host_id for h in pool.state.hosts if h.state is HostState.READY}
+            assert {"provider", "provider-b"} <= ready, "both could take it"
+            answered = picture(pool, "picture")
+            assert answered.status_code == 422, answered.text
+            sent = {"provider": len(pictures_sent(fake)), "provider-b": len(pictures_sent(other))}
+            assert sorted(sent.values()) == [0, 1], f"one host asked, the other never: {sent}"
+            first = next(h for h in pool.state.hosts if h.host_id == answered.json()["provider"]["host"])
+            assert first.out_of_funds is None and first.failures == 0
+            assert first.cooling_until <= time.monotonic(), "not cooled as a busy host is"
+            rows = logged(pool, "picture")
+            assert [r["outcome"] for r in rows] == ["rejected"], "no redispatch, no substitute: one row"
+    finally:
+        server.stop()
+        loop.stop()
+
+
+def test_the_mcp_server_says_to_change_the_prompt_not_to_try_again():
+    from gpm_mcp import results
+
+    refused = ContentRefused(422, "content_refused", "the provider refused it on content grounds (moderation_blocked)",
+                             body={"reason": "content_refused", "stage": "input", "categories": ["other"]})
+    said = results.from_error(refused, url="http://pool", max_wait_s=30, keep_on=None)
+    text = said.content[0].text
+    assert said.is_error and "change the prompt or the pictures" in text and "another model" in text
+    assert said.structured_content["stage"] == "input" and said.structured_content["categories"] == ["other"]
+
+
 # --- a picture held at the size it asks for (D384) ---
 
-SIZED = {"per_image": 0.15, "per_image_by_size": {"1K": 0.039, "2K": 0.067},
-         "input": 2.0, "output": 12.0, "image_output": 120.0}
+#: Figures at or above what each tier's most tokens cost at the image price (1 120 × $60/M = $0.0672,
+#: 1 680 × $60/M = $0.1008), as a provider's own price list gives them.
+SIZED = {"per_image": 0.151, "per_image_by_size": {"1K": 0.0672, "2K": 0.101},
+         "input": 2.0, "output": 12.0, "image_output": 60.0}
 
 
 def facts_for(**fields):
@@ -298,25 +386,40 @@ def test_the_tier_held_is_the_one_geminis_translation_sends():
 def test_a_picture_is_held_at_its_sizes_figure_and_at_the_dearest_where_it_names_none_listed():
     price = Price.model_validate(SIZED)
     openai_engine, gemini_engine = HostedOpenAIEngine(), GeminiHostedEngine()
-    dearest = max(0.15, media.MOST_TOKENS_PER_PICTURE_OUT * 120 / 1e6)
+    dearest = max(0.151, media.MOST_TOKENS_PER_PICTURE_OUT * 60 / 1e6)
     prompt = 1 * 2.0 / 1e6  # the prompt's one character, at the dearer input price
 
     def held(engine, n=1, **fields):
         return router_app._worst_case(price, 100, 0, facts_for(n=n, **fields), engine)
 
-    assert held(openai_engine, size="1024x1024") == pytest.approx(0.039 + prompt)
-    assert held(openai_engine, n=3, size="1536x1024") == pytest.approx(3 * 0.067 + prompt)
+    assert held(openai_engine, size="1024x1024") == pytest.approx(0.0672 + prompt)
+    assert held(openai_engine, n=3, size="1536x1024") == pytest.approx(3 * 0.101 + prompt)
     assert held(openai_engine, size="4096x4096") == pytest.approx(dearest + prompt), "a tier not listed"
     assert held(openai_engine, size="auto") == pytest.approx(dearest + prompt), "auto: the dearest"
     assert held(openai_engine) == pytest.approx(dearest + prompt), "unsaid, where the provider chooses"
     thinking = media.THINKING_PER_PICTURE * 12.0 / 1e6
-    assert held(gemini_engine) == pytest.approx(0.039 + thinking + prompt), \
+    assert held(gemini_engine) == pytest.approx(0.0672 + thinking + prompt), \
         "unsaid at Gemini: no size is sent, and it draws 1K; its thinking still held"
-    assert held(gemini_engine, size="auto") == pytest.approx(0.039 + thinking + prompt)
-    assert held(gemini_engine, size="2048x2048") == pytest.approx(0.067 + thinking + prompt)
+    assert held(gemini_engine, size="auto") == pytest.approx(0.0672 + thinking + prompt)
+    assert held(gemini_engine, size="2048x2048") == pytest.approx(0.101 + thinking + prompt)
     unsized = Price.model_validate({k: v for k, v in SIZED.items() if k != "per_image_by_size"})
     assert router_app._worst_case(unsized, 100, 0, facts_for(size="1024x1024"), openai_engine) == \
         pytest.approx(dearest + prompt), "a price with no sizes: as before"
+
+
+def test_a_tiers_figure_set_too_low_is_never_held_under_its_tokens_at_the_image_price():
+    """A figure under what the tier's most tokens are charged at would hold less than the answer's
+    own counts are then charged: the hold is the larger of the two (D384)."""
+    low = Price.model_validate({"per_image": 0.4, "per_image_by_size": {"1K": 0.039, "2K": 0.067, "4K": 0.1},
+                                "image_output": 120.0})
+    for tier, tokens in (("1K", 1120), ("2K", 1680), ("4K", media.MOST_TOKENS_PER_PICTURE_OUT)):
+        assert media.TOKENS_BY_TIER[tier] == tokens
+        assert media.most_for_pictures(low, 1, 0, tier=tier) == pytest.approx(tokens * 120 / 1e6)
+    charged = media.picture_cost(low, b"", usage={"input_tokens": 0, "output_tokens": 1120,
+                                                  "output_tokens_details": {"image_tokens": 1120, "text_tokens": 0}})
+    assert charged <= media.most_for_pictures(low, 1, 0, tier="1K") + 1e-12, "a 1K picture's charge fits its hold"
+    flat = Price.model_validate({"per_image": 0.2, "per_image_by_size": {"1K": 0.04}})
+    assert media.most_for_pictures(flat, 1, 0, tier="1K") == pytest.approx(0.04), "no token price: the figure"
 
 
 def test_an_answer_that_counts_nothing_is_charged_at_the_figure_it_was_held_at():

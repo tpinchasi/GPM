@@ -54,6 +54,11 @@ _TICKS_PER_DOLLAR = 1e10
 #: A picture's size tiers, by its longest side in pixels (D384): up to 1024 is `1K`, up to 2048
 #: `2K`, longer `4K` — Gemini's `imageSize` words, which its translation sends by this same rule.
 SIZE_TIERS = ("1K", "2K", "4K")
+#: The most image tokens one picture of each tier counts as where its build is priced by them: the
+#: largest Google lists for its picture models at that size (1 120 at 1K, 1 680 at 2K) and Gemini's
+#: largest at 4K — so a tier's figure set too low never holds a picture under what its tokens are
+#: charged at (D384).
+TOKENS_BY_TIER = {"1K": 1120, "2K": 1680, "4K": 2520}
 
 
 def size_tier(width: int, height: int) -> str:
@@ -105,8 +110,11 @@ def most_for_pictures(price: Any, pictures: int, prompt_characters: int, picture
     if price.plan:
         return 0.0
     sized = per_picture(price, tier)
-    one = sized if sized is not None else max(price.per_image or 0.0,
-                                              _per_million(MOST_TOKENS_PER_PICTURE_OUT, price.image_output))
+    if sized is not None and tier is not None:
+        # The tier's figure, never under what the tier's most tokens are charged at (D384).
+        one = max(sized, _per_million(TOKENS_BY_TIER[tier], price.image_output))
+    else:
+        one = max(price.per_image or 0.0, _per_million(MOST_TOKENS_PER_PICTURE_OUT, price.image_output))
     made = pictures * one
     if thinks:
         # Thinking, held at what it is charged at (`picture_cost`): the text price, else the image's.
@@ -185,6 +193,19 @@ def pictures_in_answer(body: bytes) -> Optional[int]:
     if not isinstance(data, list):
         return None
     return sum(1 for item in data if isinstance(item, dict) and ("b64_json" in item or "url" in item))
+
+
+def refused_picture_cost(price: Any, usage: Optional[dict[str, Any]]) -> float:
+    """What a picture answer refused for its content cost (D383): no picture was made, so only its
+    counts, as its engine read them — input at the input price, output (thinking) at the output
+    price, each falling back on the image's — or nothing where it says none. Never a picture's price."""
+    if price.plan or not isinstance(usage, dict):
+        return 0.0
+    stated = stated_cost(usage)
+    if stated is not None:
+        return stated
+    return (_per_million(usage.get("input_tokens"), price.input or price.image_input)
+            + _per_million(usage.get("output_tokens"), price.output or price.image_output))
 
 
 def picture_cost(price: Any, answer: bytes, pictures_in: int = 0,

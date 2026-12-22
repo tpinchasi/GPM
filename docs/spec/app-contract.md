@@ -139,22 +139,29 @@ safety system blocked the prompt, a picture sent in, or what it drew: OpenAI's `
 own envelope, never the provider's answer and never a `200` with no picture:
 
 ```json
-{"error": "content_refused", "reason": "content_refused",
+{"error": "unprocessable_content", "reason": "content_refused",
  "detail": "the provider refused it on content grounds (moderation_blocked): Your request was rejected by the safety system. …",
  "stage": "input", "categories": ["other"],
  "provider": {"host": "openai", "status": 400, "code": "moderation_blocked",
               "message": "Your request was rejected by the safety system. …"}}
 ```
 
-`stage` is `input` (what was sent) or `output` (what was drawn), `categories` the provider's own names
-for why; each is `null` where the provider did not say. `provider` is what the provider answered —
+`error` is the class (`unprocessable_content`), as every envelope's names its status's; `reason`
+(`content_refused`) is what to match on. `stage` is `input` (what was sent: OpenAI's
+`moderation_stage`, Gemini's blocked prompt) or `output` (what was drawn: Gemini's `IMAGE_` finish
+reasons), `categories` the provider's own names for why; each is `null` where the provider did not
+say — Gemini's other finish reasons do not say which stage. `provider` is what the provider answered —
 its status (`200` for Gemini, which answers a block as a success) and its own code and words. It is
 final: the pool does not try it on another host, model or substitute, and holds nothing against the
 provider — change the prompt or the pictures. What the provider charges for it is charged, and said in
-`X-GPM-Cost-USD` (Gemini bills a blocked prompt's tokens; OpenAI's nothing). An answer that drew
+`X-GPM-Cost-USD`: a Gemini refusal is charged the tokens its answer counts, at the model's text
+`input` and `output` prices (`0` where it counts none) and never as a picture; OpenAI's is
+`0.000000`. An answer that drew
 nothing for another reason — Gemini's `NO_IMAGE`, `IMAGE_OTHER`, `OTHER` — is answered as before: `200`,
 `data: []`, its `finish_reason` the provider's word. Chat and every other path pass a provider's
-answer on as before. Speech is
+answer on as before. **A limit**: a streamed picture request (`stream: true`) is converted only where
+the provider refuses it before its stream begins, as OpenAI does for a blocked prompt; a refusal that
+arrives inside a stream already begun reaches the app as the provider sent it. Speech is
 charged what it is held at — its characters, or for a voice priced by the second, the longest the
 text could take — since its answer says nothing of its cost. A live session opens with the app key
 as a bearer header (`/w/<name>/v1/realtime` for a workload); events pass both ways as the provider
@@ -605,7 +612,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `400` | `content_encoding` | The request has a `Content-Encoding` other than identity; the pool reads only uncompressed bodies (D144) | raise `PoolRequestError` |
 | `400` | `unsupported_feature` | The request must be translated to the other API format (D169) and carries what that format cannot — named in `detail`; on Anthropic's paths in that format's error shape | raise `PoolRequestError`; send `X-GPM-Unsupported: drop` to have it dropped instead |
 | `400` | `unknown_option` | `X-GPM-Priority`, `X-GPM-Keep-On` or `X-GPM-Substitute` names a value not on its list — refused rather than treated as none, so a misspelt option never passes (D201) | raise `PoolRequestError` |
-| `422` | `content_refused` | A hosted provider's safety system refused a picture request for what it asks or would show (D383): its body adds `stage` (`input`, `output` or `null`), `categories` (the provider's names, or `null`) and `provider` — `{host, status, code, message}`, the provider's own answer. Final: never tried elsewhere, nothing held against the provider. A video job so refused fails with `error.code` `content_refused` | raise `ContentRefused` (a `PoolRequestError`) with `.stage` and `.categories`; change the prompt or pictures |
+| `422` | `content_refused` | A hosted provider's safety system refused a picture request for what it asks or would show (D383): its envelope's `error` is `unprocessable_content`, and it adds `stage` (`input`, `output` or `null`), `categories` (the provider's names, or `null`) and `provider` — `{host, status, code, message}`, the provider's own answer. Final: never tried elsewhere, nothing held against the provider. A video job so refused fails with `error.code` `content_refused` | raise `ContentRefused` (a `PoolRequestError`) with `.stage` and `.categories`; change the prompt or pictures |
 | `413` | `request_too_large` | The body is over `pool.max_request_mb`; refused before it is read | raise `PoolRequestError` |
 | `400` | `consent_required`, `unknown_field`, `invalid_field`, `sample_missing`, `bad_audio`, `sample_length` | A voice's registration (D253), or a voice sent with a speech request (D319): no `consent: true`; a field other than `name`, `audio_sample`, `consent`, `transcript`; a name or transcript out of bounds; no sample file; a sample that is not WAV, FLAC or MP3 read plainly from its header — or, sent with speech, not strictly standard base64 — or outside 8–48 kHz, mono or stereo; one under 5 or over 60 seconds | raise `PoolRequestError` |
 | `403` | `voices_off` | The operator keeps no voices for this key's workload (`pool.voices.enabled`, or its scope) — on the voices paths, or a speech request naming a registered voice; or takes no sample with a speech request for it (`pool.voices.inline_samples`, or its scope, D319). `detail` names the setting that keeps it off | raise `PoolRequestError` |

@@ -22,8 +22,10 @@ import dataclasses
 import json
 from typing import Any, Optional
 
-#: The reason, and the video job's error code, the pool says a content refusal with.
+#: The reason, and the video job's error code, the pool says a content refusal with; and the class
+#: of error its envelope's `error` says, as every envelope's names its status's class.
 REASON = "content_refused"
+ERROR = "unprocessable_content"
 #: The HTTP status a refused picture request is answered with: the request was understood and is
 #: well formed (not a `400`), and no wait changes it (not a `429` or `503`).
 STATUS = 422
@@ -31,11 +33,12 @@ STATUS = 422
 #: OpenAI's codes (`error.code`, else `error.type`) for a request its safety system refused.
 OPENAI_CODES = frozenset({"moderation_blocked", "content_policy_violation"})
 #: Gemini's finish reasons that say a candidate was stopped for what it holds, and the stage each
-#: was stopped at — every one but the picture ones names the candidate, so `output`.
-GEMINI_FINISH = {
-    "SAFETY": "output", "PROHIBITED_CONTENT": "output", "BLOCKLIST": "output", "SPII": "output",
-    "RECITATION": "output", "IMAGE_SAFETY": "output", "IMAGE_PROHIBITED_CONTENT": "output",
-    "IMAGE_RECITATION": "output",
+#: says it was stopped at: `output` only for the picture ones, which name the picture drawn; the
+#: others do not say whether the prompt or the answer was refused (a `PROHIBITED_CONTENT` with no
+#: output token was a refused prompt, seen live), so None.
+GEMINI_FINISH: dict[str, Optional[str]] = {
+    "SAFETY": None, "PROHIBITED_CONTENT": None, "BLOCKLIST": None, "SPII": None, "RECITATION": None,
+    "IMAGE_SAFETY": "output", "IMAGE_PROHIBITED_CONTENT": "output", "IMAGE_RECITATION": "output",
 }
 #: The Interactions API's "generation blocked" codes that name a policy (its error reference):
 #: `language` (an unsupported language) and `image_other` (no reason given) are left out.
@@ -126,8 +129,8 @@ def _blocked_ratings(ratings: Any) -> Optional[tuple[str, ...]]:
 def from_gemini_picture(answer: Any) -> Optional[ContentRefusal]:
     """A Gemini `generateContent` answer for a picture that holds none because of what was asked or
     made: its prompt blocked (`promptFeedback.blockReason`, any — Google: "the prompt should be
-    rephrased"), stage `input`; or its first candidate finished for a reason in `GEMINI_FINISH`,
-    stage `output`. The categories are the safety ratings it says blocked. None where it holds a
+    rephrased"), stage `input`; or its first candidate finished for a reason in `GEMINI_FINISH`, at
+    the stage that reason says (`output` for a picture's, else unknown). The categories are the safety ratings it says blocked. None where it holds a
     picture, or finished for any other reason (`NO_IMAGE`, `IMAGE_OTHER`, `OTHER`, …)."""
     if not isinstance(answer, dict):
         return None
@@ -158,8 +161,9 @@ def is_interactions_code(code: str) -> bool:
 
 
 def envelope(refusal: ContentRefusal, host_id: str, status: int) -> dict[str, Any]:
-    """The router's `422` body: its usual `error`, `reason` and `detail`, the stage and categories
-    (null where unsaid), and what the provider said — `{host, status, code, message}`."""
-    return {"error": REASON, "reason": REASON, "detail": refusal.detail(), "stage": refusal.stage,
+    """The router's `422` body: its usual `error` (the class, `unprocessable_content`), `reason`
+    (`content_refused`) and `detail`, the stage and categories (null where unsaid), and what the
+    provider said — `{host, status, code, message}`."""
+    return {"error": ERROR, "reason": REASON, "detail": refusal.detail(), "stage": refusal.stage,
             "categories": list(refusal.categories) if refusal.categories is not None else None,
             "provider": {"host": host_id, "status": status, "code": refusal.code, "message": refusal.message}}

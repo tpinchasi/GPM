@@ -78,9 +78,11 @@ class Price(BaseModel):
     per_image: Optional[float] = Field(default=None, ge=0)
     #: Pictures priced by size (D384): dollars for one picture made in each size tier the provider
     #: prices apart, by the picture's longest side — `1K` up to 1024 pixels, `2K` up to 2048, `4K`
-    #: longer (`{"1K": 0.039, "2K": 0.067}`). A request whose `size` falls in a tier listed is held
-    #: (and, where its answer counts nothing, charged) at that figure; one naming no size, `auto`, or
-    #: a tier not listed at `per_image`, which stays required and the dearest.
+    #: longer (`{"1K": 0.135, "2K": 0.202}`) — each the dearest quality at that size. A request whose
+    #: `size` falls in a tier listed is held (and, where its answer counts nothing, charged) at that
+    #: figure, never under the tier's most image tokens at `image_output`; one naming no size, `auto`,
+    #: or a tier not listed at `per_image`, which stays required and the dearest. Set in the file: a
+    #: price saved from the console names no sizes, and is held at `per_image`.
     per_image_by_size: Optional[dict[str, float]] = None
     per_image_in: Optional[float] = Field(default=None, ge=0)
     #: Pictures priced by their tokens, dollars per million, where the answer counts them (S21).

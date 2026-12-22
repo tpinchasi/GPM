@@ -79,7 +79,12 @@ def from_error(exc: BaseException, *, url: str, max_wait_s: float, keep_on: Opti
         detail = exc.detail or reason
         extra = {"limit": body.get("limit"), "retry_after_s": body.get("retry_after_s")}
         status = exc.status_code
-        if reason == "not_a_status":
+        if reason == "content_refused":
+            # A provider's safety system would not make it (D383): the request's own, and final.
+            todo = ("Refused for what it asks or would show: change the prompt or the pictures. Do not send it again "
+                    "as it is, nor try it on another model.")
+            extra.update(stage=body.get("stage"), categories=body.get("categories"))
+        elif reason == "not_a_status":
             todo = "What answered is not a pool: GPM_URL may not be the pool's address. Tell the person."
         elif status == 429 or reason == "app_voices_full":
             todo = "A limit of this key: wait, or delete a kept clip. The server does not send it again."
