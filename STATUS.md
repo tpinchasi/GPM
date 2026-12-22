@@ -9,10 +9,12 @@
 
 ## Current state — 2026-12-22
 
-**Released: v0.163.0** (2026-12-22, marked Latest): gpm-server 0.163.0, gpm-client 0.35.0,
-gpm-agent 0.87.0, gpm-mcp 0.3.1, wheels and `SHA256SUMS` attached: v0.162.0 plus D387 (a video job
-may carry the app's own reference, `client_ref`; a reuse is `409 client_ref_in_use` naming the job).
-Install commands in the README, the client's README and the quickstart point at it. Before it:
+**Released: v0.164.0** (2026-12-22, marked Latest): gpm-server 0.164.0, gpm-client 0.35.0,
+gpm-agent 0.87.0, gpm-mcp 0.3.1, wheels and `SHA256SUMS` attached: v0.163.0 plus D388 (a pool video
+build may say it takes pictures, `inputs: [image]`; for a clip, `image` covers reference pictures too,
+the engine's word still telling them apart). Install commands in the README, the client's README and
+the quickstart point at it. Before it: **v0.163.0** (2026-12-22): D387 (`client_ref` on video jobs).
+Before that:
 **v0.162.0** (2026-12-22): D386 (background removal by BiRefNet, its network from the package
 `birefnet-torch`; PyTorch set 2.15.0.6). Before that:
 **v0.161.0** (2026-12-22): D383 (`422 content_refused`), D384 (a picture held at its size), D385
@@ -103,10 +105,10 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 | #284 | Install links pointed at v0.159.0 | — |
 | #285 | A chat request to OpenAI's own API is sent `max_completion_tokens`; a hosted API out of money does not count toward `ready`, and a workload's hosted-alone model counts only hosted APIs (gpm-server 0.160.0) | D381, D382 |
 
-`main` is at **aa27b2c3: gpm-server 0.163.0, gpm-agent 0.87.0, gpm-client 0.35.0, gpm-mcp 0.3.1**, released as v0.163.0.
-**The owner's pool runs aa27b2c3** (gpm-server 0.163.0, every agent 0.87.0, the Mac's PyTorch engine on set 2.15.0.6), deployed idle on 2026-12-22 at the owner's word; `client_ref`'s `400` and list filter checked live, its `409` not yet (it needs a real job). Its catalog gained `gemini-nano-banana-3`, `gemini-3.1-flash-lite-image`, `gpt-image-2.6-flare` (with per-size picture prices) and `birefnet` on `mac-pytorch` (`pool.cutouts` on); Wan 2.1 VACE was removed (29.5 GB freed).
+`main` is at **ca448131: gpm-server 0.164.0, gpm-agent 0.87.0, gpm-client 0.35.0, gpm-mcp 0.3.1**, released as v0.164.0.
+**The owner's pool runs ca448131** (gpm-server 0.164.0, every agent 0.87.0, the Mac's PyTorch engine on set 2.15.0.6), deployed idle on 2026-12-22 at the owner's word; `client_ref`'s `400` and list filter checked live, its `409` not yet (it needs a real job). Its catalog gained `gemini-nano-banana-3`, `gemini-3.1-flash-lite-image`, `gpt-image-2.6-flare` (with per-size picture prices) and `birefnet` on `mac-pytorch` (`pool.cutouts` on); Wan 2.1 VACE was removed (29.5 GB freed). Its catalog now says which models take pictures (`inputs`, asked by KingPartners' admin model picker): `[image]` on the Claude models, `gemma4:31b`, `flux3-klein`, the four picture models and the four video models; `[image, audio]` on `gemini-flash-lite` and `gemma-4-e4b` (Gemma and Opus each named a test picture's colour through the pool); `gpt-6.2-astra` left unsaid (not verified).
 **The hosted OpenAI account has credit again** (owner, 2026-12-22).
-**GitHub Actions jobs are not starting** (2026-12-22: "recent account payments have failed or your spending limit needs to be increased"): PRs #290–#292 were merged on a green local suite; the owner to look at Billing & plans.
+**GitHub Actions jobs are not starting** (2026-12-22: "recent account payments have failed or your spending limit needs to be increased"): PRs #290–#294 were merged on a green local suite; the owner to look at Billing & plans.
 **Not run on real hardware**: `sound: false` on Kandinsky 6, and the tiled default on Wan (Kandinsky 6 and S2V already ran tiled by `decode_in_tiles: true`).
 **Not run live**: the partner's capped live checks (OpenAI chat, gpt-image-1-mini, tts-1, Hebrew transcription, a 15 s 9:16 Gemini Omni clip; about $1.15 under a $2 cap) await the owner's yes.
 
@@ -522,6 +524,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-22 | **#294 merged (D388; v0.164.0), released and deployed.** KingPartners' admin model picker filters by `models.{name}.inputs`, which said `[]` for every model. At the owner's word: the live catalog now declares `inputs` (picture, and audio where the pool already passes it, so nothing that worked is refused); and D388 lets a pool video build say `inputs: [image]`, with a clip's `image` covering reference pictures too (found while declaring: a list of `[image]` alone would have refused reference-picture jobs, hosted Gemini's included). Independently reviewed (no bug; two limits named in D388), one full suite on the final commit (7576 passed). Two messages the owner typed here by mistake (Claude Sonnet/Opus for an app's text and pictures, and tidying an app's model picker) were acted on, then undone at their word: gpm-chat's models restored, the removed short Claude names put back. |
 | 2026-12-22 | **#292 merged (D387; v0.163.0), released and deployed.** At the owner's word, from KingPartners' request: a video job may carry the app's own reference, `client_ref` (1–64 characters, `X-GPM-Tag`'s rule), unique per key among the jobs kept, so a start sent again after a lost answer gets `409 client_ref_in_use` naming its job and starts nothing; `GET /v1/videos?client_ref=` finds it; the SDK's `list_videos(client_ref=)` also filters itself, against older pools. Independently reviewed (no server finding; the migration checked on a database from the old code), one full suite on the final commit (7561 passed). Live: `400` for a bad reference and the list filter. |
 | 2026-12-22 | **#289 merged (D383–D385; v0.161.0) and #290 merged (D386; v0.162.0); both released and deployed.** From KingPartners' image and video request: three picture models catalogued and checked live through the pool; a provider's content refusal is a final `422 content_refused` (both providers' shapes seen live; Gemini Omni made a clip from a prompt expected to be refused, so the video path is not yet seen live); a picture held at its size; hosted Gemini clips take 6 reference pictures. Background removal: BiRefNet, its network in the new public package `birefnet-torch` 0.1.0 (owner chose to keep D363's rule after a first, wrong recommendation to carry it in GPM), published to PyPI by trusted publishing; PyTorch set 2.15.0.6. Checked live on the Mac: 1.3–1.6 s a picture, clean edges, hair kept, glass cut out whole but not see-through. Live checks cost $0.42 of the $1 the owner allowed. Wan 2.1 VACE removed from the pool. Each PR independently reviewed, one full suite on its final commit (7419 and 7524 passed). |
 | 2026-12-19 | **CI made cheaper, at the owner's word** (from another project's session: the account's Actions minutes were nearly used up, and GPM's pull-request CI was about 95% of them — some 42 billed minutes a run since the repository went private: 24 jobs, each rounded up to a minute, Windows counted twice). Now: the suite in two shares instead of sixteen, the five small checks (secret scan, versions, lint, no-spending guard, dependency audit) in one job, and the Windows tests on a pull request only when it is labelled `windows` (still every Monday and on request). Nothing is checked less often except Windows on unlabelled pull requests. |
