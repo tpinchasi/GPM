@@ -21,6 +21,7 @@ from .client import (
     picture_seed,
 )
 from .errors import (
+    ClientRefInUse,
     ContentRefused,
     PoolAuthError,
     PoolError,
@@ -75,6 +76,7 @@ __all__ = [
     "Enhanced",
     "AsyncPoolTransport",
     "CachedTransport",
+    "ClientRefInUse",
     "ContentRefused",
     "LocalAnswers",
     "PoolAuthError",

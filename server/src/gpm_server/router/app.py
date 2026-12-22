@@ -1937,7 +1937,7 @@ def create_app(
     @app.get("/v1/videos")
     async def list_videos(request: Request) -> Response:
         refused, token = await _video_caller(request)
-        return refused or await videos.listing(state, token)
+        return refused or await videos.listing(state, token, request.query_params.getlist("client_ref"))
 
     @app.get("/v1/videos/{video_id}")
     async def video_status(request: Request, video_id: str) -> Response:

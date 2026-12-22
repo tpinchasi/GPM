@@ -30,7 +30,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 import anyio
 import httpx
@@ -136,7 +136,9 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     public half kept. A job naming a finished clip to give sound (`source_video`, D354)
     has that clip opened here with the key presented — among `fetching`'s places, as a clip
     fetched is — and kept in its row while it may run. `tag`, what the app attributes the job to
-    (D370), is kept on its row for every log row of it, its charge's included."""
+    (D370), is kept on its row for every log row of it, its charge's included. A `client_ref`
+    (D387) a kept job of this key carries is `409 client_ref_in_use` naming that job, with nothing
+    written."""
     settings = state.config.pool.videos
     owner = video_jobs.owner_of(token)
 
@@ -162,6 +164,14 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
         # A speech track where the operator has not turned them on is this key's to be refused (403);
         # a source clip not found, not finished or gone, the key's own to know (D354).
         return _error(refused.status, _REFUSED_AS.get(refused.status, "bad_request"), refused.reason, refused.detail)
+    if asked.client_ref is not None:
+        # The app's own reference (D387), in use by a job of this key's the pool still keeps: that
+        # job is said once the request's fields are read and bounded, before the model, the key's
+        # limits, the hosted budget or the store are looked at — an app that lost the answer to its
+        # start, and sends it again, finds the job it started. `create` holds it again as it writes.
+        held = await asyncio.to_thread(video_jobs.VideoJobs(state.db).holding, owner, asked.client_ref)
+        if held is not None:
+            return _client_ref_in_use(held, asked.client_ref)
     if not (asked.model in state.config.pool.model_set or state.dispatcher.knows_model(asked.model)):
         return _error(404, "model_not_in_pool", "model_not_in_pool",
                       f"{asked.model!r} is not in this pool's model set; it will not be loaded on demand")
@@ -216,6 +226,8 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
                 if isinstance(with_clip, Response):
                     return with_clip
                 row = await asyncio.to_thread(write, with_clip)
+    except video_jobs.ClientRefInUse as in_use:
+        return _client_ref_in_use(in_use.video_id, in_use.client_ref)
     except video_jobs.JobsFull as full:
         if full.limit == "store":
             return _error(507, "insufficient_storage", "store_full", full.detail)
@@ -224,6 +236,15 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     if dropped:
         answer.headers["X-GPM-Dropped"] = dropped
     return answer
+
+
+def _client_ref_in_use(video_id: str, client_ref: str) -> JSONResponse:
+    """`409 client_ref_in_use` (D387): the job of this key's carrying the reference, by its id.
+    Only ever this key's own job: another key's reference is never looked at."""
+    return _error(409, "conflict", "client_ref_in_use",
+                  f"video job {video_id!r} of this key's carries client_ref {client_ref!r}; it was not started "
+                  "again — follow that job, or remove it to use the reference again",
+                  video_id=video_id, client_ref=client_ref)
 
 
 #: A source clip's format, by what it is served as: what the container is told it is sent.
@@ -365,8 +386,17 @@ async def status(state: Any, token: str, job_id: str) -> Response:
     return _answer(video_jobs.video_object(row))
 
 
-async def listing(state: Any, token: str) -> Response:
-    rows = await asyncio.to_thread(video_jobs.VideoJobs(state.db).list_for, video_jobs.owner_of(token), LIST_LIMIT)
+async def listing(state: Any, token: str, client_ref: Sequence[str] = ()) -> Response:
+    """`GET /v1/videos`: this key's jobs, newest first. `?client_ref=` (D387), given once and held
+    to its rule, lists only the job of this key's carrying it — none or one."""
+    if len(client_ref) > 1:
+        return _error(400, "bad_request", "invalid_field", "`client_ref` is given once")
+    try:
+        reference = video_jobs.client_ref_of(client_ref[0]) if client_ref else None
+    except video_jobs.VideoRefused as refused:
+        return _error(refused.status, "bad_request", refused.reason, refused.detail)
+    rows = await asyncio.to_thread(video_jobs.VideoJobs(state.db).list_for, video_jobs.owner_of(token), LIST_LIMIT,
+                                   client_ref=reference)
     return _answer({"object": "list", "data": [video_jobs.video_object(r) for r in rows], "has_more": False})
 
 

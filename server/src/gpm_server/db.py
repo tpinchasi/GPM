@@ -845,6 +845,10 @@ _ADDED_COLUMNS = {
         # What the app attributed the job to (`X-GPM-Tag`, D370), carried to every request
         # log row of the job — its charge included. NULL: none sent.
         ("tag", "TEXT"),
+        # The app's own reference for the job (`client_ref`, D387): opaque, one per key among
+        # the jobs the pool keeps — a unique index below — so an app that lost the answer to its
+        # start finds the job by it. NULL: none sent, or let go with a job past its time.
+        ("client_ref", "TEXT"),
     ],
     "host_counters": [
         # Of `busy`, how many serve a workload's request on a lent host (D115): load the shared
@@ -884,6 +888,10 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     # (D375): only the rows that cost something, and only the refusals, are indexed.
     conn.execute("CREATE INDEX IF NOT EXISTS request_log_costed ON request_log (workload, ts, cost_usd) "
                  "WHERE cost_usd > 0")
+    # A video job's reference is its key's alone among the jobs kept (D387): two starts naming the
+    # same one at once cannot both be written.
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS video_jobs_client_ref ON video_jobs (owner, client_ref) "
+                 "WHERE client_ref IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS request_log_budget_spent ON request_log (workload, budget_limit, ts) "
                  "WHERE reason = 'hosted_budget_spent'")
 

@@ -405,6 +405,13 @@ with PoolClient() as pool:
   on every call, but a connection that fails after the request may have reached the pool is
   `PoolRequestError` 502 `connection_lost`, not sent again — `list_videos()` shows whether the job
   started.
+- **Your own reference for a job:** `create_video(..., client_ref="order-7")` (1 to 64 characters
+  of letters, digits and `. _ : = @ -`) is kept on the job (`job.client_ref`) and is this key's
+  alone among the jobs the pool keeps. Sending the start again with it never starts a second job:
+  it raises `ClientRefInUse`, whose `.video_id` is the job already started.
+  `list_videos(client_ref="order-7")` finds it too. A job removed, or past its time, frees its
+  reference. It needs gpm-server 0.163.0 or later: an older pool refuses the field, or, where
+  unsupported fields are dropped, starts the job without it (`job.client_ref` is `None`).
 - **Waiting politely:** `wait_for_video()` looks again 2 s after the job changed, half as long again
   each time it has not, up to 30 s (`poll_s=`, `max_poll_s=`), and never sooner than the pool asks
   with `Retry-After`. `on_progress(job)` is called whenever its state or progress changes.

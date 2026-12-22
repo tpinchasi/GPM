@@ -19,6 +19,7 @@ from typing import Any, Optional
 import httpx
 
 from .errors import (
+    ClientRefInUse,
     ContentRefused,
     PoolAuthError,
     PoolRequestError,
@@ -154,9 +155,12 @@ def _parse_error(response: httpx.Response) -> tuple[Optional[str], Optional[str]
 
 def _request_error(response: httpx.Response) -> PoolRequestError:
     """The error a 4xx (but 401) or 504 answer is raised as: `ContentRefused` for a refusal on
-    content grounds (D383), else `PoolRequestError`."""
+    content grounds (D383), `ClientRefInUse` for a video job's reference in use (D387), else
+    `PoolRequestError`."""
     reason, detail = _parse_error(response)
     body = _json_object(response)
+    if response.status_code == 409 and reason == "client_ref_in_use":
+        return ClientRefInUse(response.status_code, reason=reason, detail=detail, body=body)
     if response.status_code == 422 and reason == "content_refused":
         cost = response.headers.get("X-GPM-Cost-USD")
         try:

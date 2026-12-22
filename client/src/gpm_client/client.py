@@ -611,6 +611,25 @@ def _tag_header(tag: Optional[str]) -> dict[str, str]:
     return {"X-GPM-Tag": tag}
 
 
+def _client_ref(client_ref: Optional[str]) -> Optional[str]:
+    """A video job's `client_ref` (D387), held to the tag's rule here, as the pool holds it, so a
+    bad one fails before anything is sent."""
+    if client_ref is not None and (not isinstance(client_ref, str) or not _TAG.fullmatch(client_ref)):
+        raise ValueError(f"client_ref is 1 to 64 characters of letters, digits and . _ : = @ -, not {client_ref!r}")
+    return client_ref
+
+
+def _list_params(client_ref: Optional[str]) -> dict[str, Any]:
+    """What `list_videos()` asks: with `client_ref`, only the job carrying it (D387)."""
+    return {} if _client_ref(client_ref) is None else {"params": {"client_ref": client_ref}}
+
+
+def _carrying(jobs: list[VideoJob], client_ref: Optional[str]) -> list[VideoJob]:
+    """`list_videos(client_ref=)`'s jobs, kept to those carrying it here as well: a pool older than
+    gpm-server 0.163.0 reads no filter and would list every job of the key."""
+    return jobs if client_ref is None else [job for job in jobs if job.client_ref == client_ref]
+
+
 def _one_or_many(images: Any) -> list:
     """`images` as a list of pictures: one picture given alone — bytes of any kind, a path, an
     open file — is a list of one, never read as a list of its own bytes or characters."""
@@ -848,11 +867,12 @@ def _job_picture(picture: Any, field: str) -> str:
 def _video_body(model: str, prompt: Optional[str], *, seconds: Optional[int], size: Optional[str],
                 input_reference: Any, reference_images: Any, seed: Optional[int], negative_prompt: Optional[str],
                 steps: Optional[int], guidance: Optional[float], source_video: Any = None,
-                sound: Optional[bool] = None) -> dict[str, Any]:
+                sound: Optional[bool] = None, client_ref: Optional[str] = None) -> dict[str, Any]:
     """A job's request as JSON (D256): what is not given is left out — the pool's own default, or
     the build's — and every picture goes inside it, never as a link. A finished clip to give sound
     is named by its job (`source_video`, D354), never sent: the pool holds it. `sound`
-    (D376) is sent only where it is given, as JSON's true or false."""
+    (D376) is sent only where it is given, as JSON's true or false; `client_ref` (D387) only where
+    it is given, held to its rule first."""
     if prompt is None and source_video is None:
         raise TypeError("create_video needs a prompt, unless it names a finished clip to give sound (source_video)")
     if sound is not None and not isinstance(sound, bool):
@@ -864,6 +884,8 @@ def _video_body(model: str, prompt: Optional[str], *, seconds: Optional[int], si
         body["source_video"] = video_id_of(source_video)
     if sound is not None:
         body["sound"] = sound
+    if _client_ref(client_ref) is not None:
+        body["client_ref"] = client_ref
     for name, value in (("seconds", seconds), ("size", size), ("seed", seed), ("negative_prompt", negative_prompt),
                         ("steps", steps), ("guidance", guidance)):
         if value is not None:
@@ -1387,7 +1409,7 @@ class PoolClient:
                      seed: Optional[int] = None, negative_prompt: Optional[str] = None, steps: Optional[int] = None,
                      guidance: Optional[float] = None, source_video: Optional[VideoRef] = None,
                      tag: Optional[str] = None,
-                     sound: Optional[bool] = None) -> VideoJob:
+                     sound: Optional[bool] = None, client_ref: Optional[str] = None) -> VideoJob:
         """Start a clip of `prompt` (S25) and return the job at once, `queued`: it runs on the
         pool's machines for minutes or hours, so follow it with `wait_for_video()` (or
         `video_status()`) and fetch it with `video_content()`.
@@ -1425,12 +1447,22 @@ class PoolClient:
         whether the job started.
 
         `tag` is what the app attributes the job to (`X-GPM-Tag`): the job keeps it, and every
-        charge of it carries it."""
+        charge of it carries it.
+
+        **The app's own reference** (D387): `client_ref` — 1 to 64 characters of letters, digits
+        and `. _ : = @ -`, as a tag — is kept on the job and said on it (`job.client_ref`), and is
+        this key's alone among the jobs the pool keeps: a start naming one a kept job of this key
+        carries starts nothing and raises `ClientRefInUse`, whose `.video_id` is that job. So an app
+        whose start ended in `connection_lost` or a timeout sends it again with the same reference,
+        or asks `list_videos(client_ref=...)`, and never starts the clip twice. A job removed, or
+        past its time, frees its reference. It needs gpm-server 0.163.0 or later: an older pool
+        refuses the field (`400`), or — where unsupported fields are dropped — starts the job without
+        it, so `job.client_ref` is None."""
         _job_options_honoured(self._options)
         headers = _tag_header(tag)
         body = _video_body(model, prompt, seconds=seconds, size=size, input_reference=input_reference,
                            reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
-                           guidance=guidance, source_video=source_video, sound=sound)
+                           guidance=guidance, source_video=source_video, sound=sound, client_ref=client_ref)
         return job_from_response(self._client.post(VIDEOS_PATH, json=body, headers=headers,
                                                    extensions={UNSENT_ONLY: True}))
 
@@ -1439,9 +1471,10 @@ class PoolClient:
         Another key's job, and one removed or past its time, are `PoolRequestError` 404 alike."""
         return job_from_response(self._client.get(job_path(video)))
 
-    def list_videos(self) -> list[VideoJob]:
-        """This key's jobs, newest first, those past their time left out."""
-        return jobs_from_response(self._client.get(VIDEOS_PATH))
+    def list_videos(self, *, client_ref: Optional[str] = None) -> list[VideoJob]:
+        """This key's jobs, newest first, those past their time left out; with `client_ref`
+        (D387), only the job carrying it — an empty list where none does."""
+        return _carrying(jobs_from_response(self._client.get(VIDEOS_PATH, **_list_params(client_ref))), client_ref)
 
     def wait_for_video(self, video: VideoRef, *, timeout_s: Optional[float] = None, poll_s: float = POLL_S,
                        max_poll_s: float = MAX_POLL_S, on_progress: Any = None) -> VideoJob:
@@ -1849,14 +1882,14 @@ class AsyncPoolClient:
                            seed: Optional[int] = None, negative_prompt: Optional[str] = None,
                            steps: Optional[int] = None, guidance: Optional[float] = None,
                            source_video: Optional[VideoRef] = None, tag: Optional[str] = None,
-                           sound: Optional[bool] = None) -> VideoJob:
+                           sound: Optional[bool] = None, client_ref: Optional[str] = None) -> VideoJob:
         """See `PoolClient.create_video`. Its pictures are read on a worker thread."""
         _job_options_honoured(self._options)
         headers = _tag_header(tag)
         body = await asyncio.to_thread(
             _video_body, model, prompt, seconds=seconds, size=size, input_reference=input_reference,
             reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
-            guidance=guidance, source_video=source_video, sound=sound)
+            guidance=guidance, source_video=source_video, sound=sound, client_ref=client_ref)
         return job_from_response(await self._client.post(VIDEOS_PATH, json=body, headers=headers,
                                                          extensions={UNSENT_ONLY: True}))
 
@@ -1864,9 +1897,10 @@ class AsyncPoolClient:
         """See `PoolClient.video_status`."""
         return job_from_response(await self._client.get(job_path(video)))
 
-    async def list_videos(self) -> list[VideoJob]:
+    async def list_videos(self, *, client_ref: Optional[str] = None) -> list[VideoJob]:
         """See `PoolClient.list_videos`."""
-        return jobs_from_response(await self._client.get(VIDEOS_PATH))
+        return _carrying(jobs_from_response(await self._client.get(VIDEOS_PATH, **_list_params(client_ref))),
+                         client_ref)
 
     async def wait_for_video(self, video: VideoRef, *, timeout_s: Optional[float] = None, poll_s: float = POLL_S,
                              max_poll_s: float = MAX_POLL_S, on_progress: Any = None) -> VideoJob:
