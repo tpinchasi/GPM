@@ -25,7 +25,7 @@ import secrets
 import time
 from typing import Any, Callable, Iterator, Optional
 
-from . import audio_header
+from . import audio_header, request_tag
 from .engines import GUIDANCE, NO_SOUND, SOURCE_VIDEO, SPEECH_TRACK, multipart, openai_api
 from .hosted_video import Limits
 
@@ -62,7 +62,10 @@ _JPEG_MOST_STEPS = 100_000
 _PNG_MOST_CHUNKS = 1_000
 #: The fields a job reads; any other is refused by name, or dropped where the app allows drops.
 FIELDS = frozenset({"model", "prompt", "seconds", "size", "input_reference", "reference_images", "seed",
-                    "negative_prompt", "steps", "guidance", "input_audio", "consent", "source_video", "sound"})
+                    "negative_prompt", "steps", "guidance", "input_audio", "consent", "source_video", "sound",
+                    "client_ref"})
+#: What a job's `client_ref` is (D387): the app's own reference for it, held to `X-GPM-Tag`'s rule.
+CLIENT_REF_RULE = "`client_ref` is " + request_tag.RULE
 #: A job's id, as `source_video` names one (D354): `new_id`'s shape.
 _JOB_ID = re.compile(r"^video_[0-9a-f]{32}$")
 #: The most a source clip may be, in bytes, whatever `videos.foley.max_mb` says: D334's bound for a
@@ -90,7 +93,7 @@ _SEED_MAX = 2**63 - 1
 #: The columns an app's reads take: never `request` — what it sent, a picture among it, is read
 #: only by the runner that claims the job.
 _SHOWN = ("id, owner, app, model, status, progress, seconds, size, public_key, created_at, queued_at, not_before, "
-          "cost_usd, cost_max_usd, held_usd, charged_at, "
+          "cost_usd, cost_max_usd, held_usd, charged_at, client_ref, "
           "attempts, claimed_by, heartbeat_at, started_at, finished_at, expires_at, host_id, served_model, "
           "clip_bytes, media_type, error_code, error_message")
 #: Failures whose words are the engine's, which may repeat what the app sent: the operator sees
@@ -141,6 +144,15 @@ class SourceClip:
     clip_bytes: Optional[int]
 
 
+class ClientRefInUse(Exception):
+    """A job of the same key, still kept, carries the `client_ref` a new one names (D387): `video_id`
+    is that job's. Nothing of the new one is written."""
+
+    def __init__(self, video_id: str, client_ref: str):
+        super().__init__(video_id)
+        self.video_id, self.client_ref = video_id, client_ref
+
+
 class VideoRefused(Exception):
     """A request the pool will not start a job for: its status, reason and words."""
 
@@ -167,6 +179,8 @@ class VideoRequest:
     #: The finished job whose clip it gives sound to, where it names one (D354): its
     #: clip is opened, and put in `inputs`, by the router once the job is otherwise accepted.
     source_video: Optional[str] = None
+    #: The app's own reference for the job (D387): opaque, kept and echoed, read by nothing else.
+    client_ref: Optional[str] = None
 
     @property
     def carries(self) -> frozenset[str]:
@@ -254,6 +268,16 @@ def _text(value: Any, field: str, required: bool) -> Optional[str]:
     if not isinstance(value, str) or (required and not value.strip()) or len(value) > MAX_PROMPT:
         raise VideoRefused(400, "invalid_field", f"`{field}` is text of at most {MAX_PROMPT} characters"
                            + (", not empty" if required else ""))
+    return value
+
+
+def client_ref_of(value: Any) -> Optional[str]:
+    """A job's `client_ref` (D387): None where it is left out or null, else text `X-GPM-Tag`'s
+    rule allows (D370) — or `400 invalid_field` naming it."""
+    if value is None:
+        return None
+    if not request_tag.well_formed(value):
+        raise VideoRefused(400, "invalid_field", CLIENT_REF_RULE)
     return value
 
 
@@ -545,7 +569,10 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     `sound: false` (D376) asks for a clip with no sound track: put in the engine's inputs
     (`sound`), refused where it contradicts the job — with `source_video` or `input_audio` — and,
     for a hosted API's clip, refused as a field it does not take or dropped where drops are allowed.
-    `sound: true` is the model's own way and asks nothing."""
+    `sound: true` is the model's own way and asks nothing.
+
+    `client_ref` (D387), the app's own reference for the job, is held to `X-GPM-Tag`'s rule and
+    carried on the request read, never in what an engine is sent."""
     kind = content_type.split(";")[0].strip().lower()
     form = kind == "multipart/form-data"
     fields = _from_form(content_type, body) if form else _from_json(body)
@@ -557,6 +584,9 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     model = fields.get("model")
     if not isinstance(model, str) or not model:
         raise VideoRefused(400, "model_missing", "the request names no model")
+    # The app's own reference (D387): the pool's alone, taken out before anything is read for an
+    # engine, and put on the job as it is read.
+    reference = client_ref_of(fields.pop("client_ref", None))
     # `sound` (D376): only false asks anything — true is the model's own way, never sound
     # added to a model that makes none — so only false is kept, to be held, refused or dropped.
     if _sound(fields.pop("sound", None), form) is False:
@@ -575,7 +605,8 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
         raise VideoRefused(400, "invalid_field", f"`reference_images`: {model!r} takes at most "
                                                  f"{MACHINE_MOST_REFERENCES} reference pictures")
     if fields.get("source_video") is not None:
-        return _giving_sound(model, fields, settings, tuple(unknown), source_of, time.time() if now is None else now)
+        return dataclasses.replace(_giving_sound(model, fields, settings, tuple(unknown), source_of,
+                                                 time.time() if now is None else now), client_ref=reference)
     speech = settings.speech_driven
     if speech_off == "":
         speech_off = None if speech.allows(None) else speech.why_off(None)
@@ -672,7 +703,7 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
         inputs["sound"] = False
     return VideoRequest(model=model, seconds=seconds, size=f"{width}x{height}", inputs=inputs,
                         dropped=tuple(unknown), track_seconds=None if facts is None else facts.seconds,
-                        consent=None if facts is None else ATTESTED)
+                        consent=None if facts is None else ATTESTED, client_ref=reference)
 
 
 def _giving_sound(model: str, fields: dict[str, Any], settings: Any, dropped: tuple[str, ...],
@@ -800,6 +831,7 @@ def video_object(row: Any) -> dict[str, Any]:
         "expires_at": int(row["expires_at"]) if row["expires_at"] else None,
         "seconds": str(row["seconds"]), "size": row["size"], "remixed_from_video_id": None, "error": error,
         "cost_usd": cost, "cost_max_usd": cost_max,
+        "client_ref": row["client_ref"] if "client_ref" in row.keys() else None,
     }
 
 
@@ -826,21 +858,49 @@ class VideoJobs:
         or the store is full: counted and written in one transaction, so two requests at once
         cannot both take the last place. It starts charged nothing; `cost_max_usd` is the most a run
         of it can be charged, as worked out when it is written (D371) — None where that was
-        not worked out."""
+        not worked out.
+
+        A request carrying a `client_ref` (D387) that a job of the same key the pool still keeps
+        carries is `ClientRefInUse`, before its limits are counted and with nothing written: the
+        look and the write are one transaction, and the table's unique index holds it besides."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
+            if request.client_ref is not None:
+                held = self._holding(conn, owner, request.client_ref, now)
+                if held is not None:
+                    raise ClientRefInUse(held, request.client_ref)
             self._room(conn, owner, settings, now)
             day = None
             if request.consent is not None:
                 day = self._count_speech(conn, app, settings.speech_driven.max_per_day, now)
             conn.execute(
                 "INSERT INTO video_jobs (id, owner, app, model, status, seconds, size, request, public_key, created_at, "
-                "queued_at, consent, counted_day, tag) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "queued_at, consent, counted_day, tag, client_ref) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job_id, owner, app, request.model, QUEUED, request.seconds, request.size,
-                 json.dumps(request.inputs), public_key, now, now, request.consent, day, tag))
+                 json.dumps(request.inputs), public_key, now, now, request.consent, day, tag, request.client_ref))
             conn.execute("UPDATE video_jobs SET cost_usd = 0, cost_max_usd = ? WHERE id = ?", (cost_max_usd, job_id))
             return dict(conn.execute(f"SELECT {_SHOWN} FROM video_jobs WHERE id = ?", (job_id,)).fetchone())
+
+    def holding(self, owner: str, client_ref: str, now: Optional[float] = None) -> Optional[str]:
+        """The id of the job of this key the pool still keeps that carries `client_ref` (D387),
+        or None — asked as a start is read, so a reference in use is said before anything else is
+        done for it; `create` asks again as it writes."""
+        now = time.time() if now is None else now
+        rows = self.db.query("SELECT id FROM video_jobs WHERE owner = ? AND client_ref = ? AND "
+                             "(expires_at IS NULL OR expires_at > ?)", (owner, client_ref, now))
+        return rows[0]["id"] if rows else None
+
+    @staticmethod
+    def _holding(conn: Any, owner: str, client_ref: str, now: float) -> Optional[str]:
+        """`holding`, in a transaction that may write: a job past its time — which the app no
+        longer sees, and the sweep removes — lets go of its reference first, so it is free again
+        at once rather than at the next sweep."""
+        conn.execute("UPDATE video_jobs SET client_ref = NULL WHERE owner = ? AND client_ref = ? AND "
+                     "expires_at IS NOT NULL AND expires_at <= ?", (owner, client_ref, now))
+        row = conn.execute("SELECT id FROM video_jobs WHERE owner = ? AND client_ref = ?",
+                           (owner, client_ref)).fetchone()
+        return row["id"] if row is not None else None
 
     def room_for(self, owner: str, settings: Any, now: Optional[float] = None) -> None:
         """`JobsFull` where a job of this key would be refused now for its limits or the store —
@@ -924,11 +984,15 @@ class VideoJobs:
                              "WHERE id = ? AND owner = ?", (job_id, owner))
         return dict(rows[0]) if rows else None
 
-    def list_for(self, owner: str, limit: int, now: Optional[float] = None) -> list[dict[str, Any]]:
+    def list_for(self, owner: str, limit: int, now: Optional[float] = None, *,
+                 client_ref: Optional[str] = None) -> list[dict[str, Any]]:
+        """This key's jobs not past their time, newest first; with `client_ref` (D387), only
+        the one carrying it — none or one."""
         now = time.time() if now is None else now
+        which, args = ("", ()) if client_ref is None else (" AND client_ref = ?", (client_ref,))
         return [dict(r) for r in self.db.query(
-            f"SELECT {_SHOWN} FROM video_jobs WHERE owner = ? AND (expires_at IS NULL OR expires_at > ?) "
-            "ORDER BY created_at DESC LIMIT ?", (owner, now, limit))]
+            f"SELECT {_SHOWN} FROM video_jobs WHERE owner = ? AND (expires_at IS NULL OR expires_at > ?){which} "
+            "ORDER BY created_at DESC LIMIT ?", (owner, now, *args, limit))]
 
     def delete_for(self, owner: str, job_id: str, charged: Optional[list[float]] = None) -> bool:
         """Remove the job: one queued is never run; one running is taken from its runner, which

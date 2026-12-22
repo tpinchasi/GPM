@@ -43,6 +43,22 @@ class PoolRequestError(PoolError):
         super().__init__(f"{status_code} {reason or ''}: {detail or ''}".strip())
 
 
+class ClientRefInUse(PoolRequestError):
+    """A video job's start naming a `client_ref` that a job of this key, still kept, carries
+    (`409 client_ref_in_use`, D387): nothing was started. `.video_id` is that job's id — the
+    one an earlier start made, whose answer may have been lost — and `.client_ref` the reference.
+    Never retried."""
+
+    def __init__(self, status_code: int, reason: str | None = None, detail: str | None = None,
+                 body: dict | None = None):
+        super().__init__(status_code, reason, detail, body)
+        body = body or {}
+        found = body.get("video_id")
+        self.video_id = found if isinstance(found, str) else None
+        said = body.get("client_ref")
+        self.client_ref = said if isinstance(said, str) else None
+
+
 class ContentRefused(PoolRequestError):
     """The provider's safety system would not make what was asked (`422 content_refused`, D383):
     a picture request whose prompt, input pictures or result it refused on content grounds. Final:

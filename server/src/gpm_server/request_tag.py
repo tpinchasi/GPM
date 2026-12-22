@@ -37,3 +37,9 @@ def read(values: Sequence[str]) -> Optional[str]:
     if not _TAG.fullmatch(value):
         raise BadTag(f"`{HEADER}` is {RULE}")
     return value
+
+
+def well_formed(value: object) -> bool:
+    """Whether `value` is text the rule allows: what a video job's `client_ref` is held to as well
+    (D387), so an app's own labels fit both."""
+    return isinstance(value, str) and _TAG.fullmatch(value) is not None

@@ -451,7 +451,7 @@ build's own, say — else at its pipeline's own default; the job's own `steps` a
 pool reads, named in another letter case, is `400 ambiguous_field` in a form as in JSON. Each reference is placed whole on a white
 canvas of the clip's `size`, so nothing of it is cropped. Accepted, the job is answered at once,
 `202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,
-completed_at, expires_at, seconds, size, error, cost_usd, cost_max_usd}`. `GET /v1/videos/{id}` says how it is going —
+completed_at, expires_at, seconds, size, error, cost_usd, cost_max_usd, client_ref}`. `GET /v1/videos/{id}` says how it is going —
 `queued` (waiting for a machine, or claimed and waiting for its worker — for a model only a
 machine the pool rents could serve, the queued job is what asks the shared lease for one, D315), `in_progress` with
 `progress` from 0 to 100 as the engine's steps go, `completed`, or `failed` with `error: {code,
@@ -503,6 +503,26 @@ and `GET /v1/videos` lists the key's own. **A job is the key's that started it**
 `404`, exactly as one that never was, and its clip is sealed to that key (D258): only a request
 presenting it opens the clip, and the pool cannot. Started with an app key only in this release; a
 workload's key is `403 workload_key`.
+
+**The app's own reference for a job** (D387; an optional addition — the contract version is
+unchanged): **`client_ref`**, a field of `POST /v1/videos` (JSON or a form, named once as every
+field is), so an app whose start ended without an answer — a timeout, a lost connection — finds the
+job it started rather than guessing, and never starts it twice. Its rule is `X-GPM-Tag`'s: 1 to 64
+characters of `A–Z a–z 0–9 . _ : = @ -`; anything else is **`400 invalid_field`** naming
+`client_ref`; `null` is none. It is **opaque**: kept on the job and said on every job object —
+the create answer, `GET /v1/videos/{id}` and each item of `GET /v1/videos` — as `client_ref`
+(`null` where none was given), and read by nothing that routes, holds, charges or admits a job; it
+never reaches an engine. It is **unique per key among the jobs the pool keeps**: a start naming a
+reference a job of the same key still carries — queued, running, completed or failed, until it is
+removed (`DELETE`, or the operator's) or passes its `expires_at` — is **`409 client_ref_in_use`**,
+before anything is written, counted, held or queued, its body naming that job:
+`{"error": "conflict", "reason": "client_ref_in_use", "detail": "…", "video_id": "video_…",
+"client_ref": "…"}`. So sending the same start again is safe: it either starts the job or says
+which job it is. The look and the write are one transaction, and the job table holds one reference
+per key besides, so two starts at once with one reference make one job. A job removed or past its
+time frees its reference. Another key's reference never collides and is never revealed.
+**`GET /v1/videos?client_ref=…`**, held to the same rule (and given once), lists only this key's
+job carrying it — a list of none or one.
 
 **A clip a hosted API makes** (D340; an addition — the contract version is unchanged): a
 model the operator gives a hosted build that serves video (today Google's, through `gemini-api`) is
@@ -637,7 +657,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `400` | `kind_not_served` | No build of this model that the pool could hold does what the path asks — a transcription asked of a chat model, or ranking on a pool with no engine for it | raise `PoolRequestError` |
 | `400` | `input_not_accepted` | Every build of this model the pool could hold refuses what the request carries (a picture, sound, a clip; guidance — a `guidance` over 1 or a `negative_prompt` — to a build distilled to draw without it, D326) — or every host that could hold a build taking it is ready and either does not hold one or its engine reports the build there does not take it, and no host the pool could rent would | raise `PoolRequestError` |
 | `400` | `media_not_inline` | A picture, sound or clip was given by link, or as a part type the pool does not accept; an edit's picture by link or `file_id` | raise `PoolRequestError` |
-| `400` | `invalid_field` | A field the most a request may cost is held from is outside what any provider takes: a picture's `n` (1–10) or `partial_images` (0–3), an edit's pictures (1–16), speech's `speed` (0.25–4) or an `input` that is not text (D224); a sound request's field outside its bounds — `prompt`, `seconds` (0.5 to `sounds.max_seconds`), `response_format`, `n`, `seed`, `steps`, `guidance`, `negative_prompt` (D346); an enhancement's `file` (a WAV, FLAC or MP3 recording, 8–48 kHz, one or two channels, 0.5 s to `enhancements.max_seconds`), its `response_format`, or a field its form does not take (D358); a cutout's `image` (a PNG, JPEG or WebP picture of at most `cutouts.max_pixels`, no side more than eight times the other), its `output`, or a field its form does not take (D386). On any inference path and `POST /v1/videos`, an `X-GPM-Tag` outside its rule or sent more than once (D370) | raise `PoolRequestError`; the SDK refuses a bad `tag=` before sending (`ValueError`) |
+| `400` | `invalid_field` | A field the most a request may cost is held from is outside what any provider takes: a picture's `n` (1–10) or `partial_images` (0–3), an edit's pictures (1–16), speech's `speed` (0.25–4) or an `input` that is not text (D224); a sound request's field outside its bounds — `prompt`, `seconds` (0.5 to `sounds.max_seconds`), `response_format`, `n`, `seed`, `steps`, `guidance`, `negative_prompt` (D346); an enhancement's `file` (a WAV, FLAC or MP3 recording, 8–48 kHz, one or two channels, 0.5 s to `enhancements.max_seconds`), its `response_format`, or a field its form does not take (D358); a cutout's `image` (a PNG, JPEG or WebP picture of at most `cutouts.max_pixels`, no side more than eight times the other), its `output`, or a field its form does not take (D386). On any inference path and `POST /v1/videos`, an `X-GPM-Tag` outside its rule or sent more than once (D370); a video job's `client_ref`, or `GET /v1/videos`'s `client_ref` filter, outside the same rule (D387) | raise `PoolRequestError`; the SDK refuses a bad `tag=` or `client_ref=` before sending (`ValueError`) |
 | `400` | `bad_upload` | An upload the pool could not read as one clean form, one naming the model twice, or a request with more than one `Content-Type` header | raise `PoolRequestError` |
 | `400` | `content_encoding` | The request has a `Content-Encoding` other than identity; the pool reads only uncompressed bodies (D144) | raise `PoolRequestError` |
 | `400` | `unsupported_feature` | The request must be translated to the other API format (D169) and carries what that format cannot — named in `detail`; on Anthropic's paths in that format's error shape | raise `PoolRequestError`; send `X-GPM-Unsupported: drop` to have it dropped instead |
@@ -656,6 +676,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `507` | `store_full` | A video job refused because the pool's store of clips is at `videos.store_max_mb` (D259); nothing kept is evicted to make room | raise `PoolRequestError`; try again once clips are fetched and removed, or expire |
 | `409` | `video_not_ready` | A video job's clip asked for before the job is `completed` | poll `GET /v1/videos/{id}` |
 | `404` | `source_video_not_found` | A video job naming `source_video` that is not a job of this key's (D354) | raise `PoolRequestError` |
+| `409` | `client_ref_in_use` | A video job's start naming a `client_ref` that a job of the same key still kept carries (D387): nothing was started; `video_id` in the body is that job | raise `ClientRefInUse` (a `PoolRequestError`), its `.video_id` the job; follow it, or remove it to use the reference again |
 | `409` | `source_video_not_ready` | A video job naming a source job that is queued, running or failed | raise `PoolRequestError`; wait for the source to complete |
 | `410` | `source_video_expired`, `source_video_gone` | A video job naming a source job past its time, or whose clip is no longer kept | raise `PoolRequestError` |
 | `403` | `enhancements_off` | The operator cleans no recording for this key's workload (`pool.enhancements.enabled`, or its scope: `shared`, `workloads`; D358); `detail` names the setting | raise `PoolRequestError` |
@@ -835,7 +856,7 @@ SDK waits out like any other.
 
 **Video, as a job** (S25, D325; an addition — the contract version is unchanged).
 `create_video(model, prompt, seconds=, size=, input_reference=, reference_images=, seed=,
-negative_prompt=, steps=, guidance=, source_video=, sound=)` starts one on `POST /v1/videos` as JSON — each picture a path,
+negative_prompt=, steps=, guidance=, source_video=, sound=, tag=, client_ref=)` starts one on `POST /v1/videos` as JSON — each picture a path,
 bytes, an open binary file or a base64 `data:` address, sent inside it as a `data:` address named by
 its own first bytes (PNG, JPEG or WebP; any other refused before anything is sent), what is not
 given left out; `source_video` a job or its id, a finished clip to give sound (D354), with
@@ -860,6 +881,12 @@ as last read) — the job goes on. A `429 video_limit` names the limit met in th
 (`limit`), which `PoolRequestError.body` carries. **A job runs where the pool's job runner puts it**, which
 reads no request option: a client made with `keep_on` refuses `create_video` with
 `PoolOptionNotHonoured`, sending nothing; `priority` and `substitute` are not sent with a job.
+**`client_ref=`** (D387) is sent in the body, held to its rule first (`ValueError` before
+anything is sent), and said back as `VideoJob.client_ref`; a start naming one a kept job of the key
+carries raises **`ClientRefInUse`** (a `PoolRequestError`, exported from the package root) whose
+`.video_id` is that job — so an app whose start ended in `connection_lost` or `read_timeout` sends
+it again with the same reference, or asks **`list_videos(client_ref=...)`** (a list of none or one),
+and never starts the clip twice. Both clients, sync and async.
 
 ### Default retry policy
 
@@ -873,6 +900,7 @@ Every field is overridable per call, per client, or by environment variable, in 
 | Read timeout: the request was sent and no answer came within the read time — for a whole answer, the longer of the client's own and the model's published wait (§5 rule 7) | **Not retried** — `PoolRequestError`, status 504, reason `read_timeout`. The pool may still be working on it; sending it again would run it twice (D144) |
 | Failure **mid-stream**, after output was delivered | **Not retried** — `PoolStreamInterrupted`. The app has consumed partial output; only it can decide to redo the call |
 | `401` | Not retried — `PoolAuthError` |
+| `409 client_ref_in_use` | Not retried — `ClientRefInUse`, a `PoolRequestError` with `.video_id` and `.client_ref` (D387) |
 | `422 content_refused` | Not retried — `ContentRefused`, a `PoolRequestError` with `.stage`, `.categories`, `.provider_code`, `.provider_message` and `.cost_usd` (D383) |
 | Other `4xx` | Not retried — `PoolRequestError` |
 | `503 no_lease` | Fail fast — `PoolUnavailable`; `wait_without_lease=True` to wait anyway |
@@ -885,7 +913,8 @@ A video job's start (`POST /v1/videos`) leaves something behind, so it is sent a
 never reached the pool — a connection refused or never made — or the pool answered `503`, which
 takes nothing. A connection that fails after it may have reached the pool is `PoolRequestError`,
 status 502, reason `connection_lost`, not sent again: whether the job started is for the app to
-look (`list_videos()`).
+look (`list_videos()`) — or, where it started it with a `client_ref` (D387), to send again with the
+same reference, which starts it or raises `ClientRefInUse` naming it.
 
 ### What else it carries
 

@@ -62,6 +62,9 @@ class VideoJob:
     #: The most it can be charged as things stand, in dollars, while it waits or runs; None once it
     #: has ended, or where the pool cannot say.
     cost_max_usd: Optional[float] = None
+    #: The app's own reference for the job, as it started it (`client_ref`, D387); None where it
+    #: gave none.
+    client_ref: Optional[str] = None
     raw: dict = dataclasses.field(default_factory=dict, repr=False)
 
     @property
@@ -153,6 +156,7 @@ def job_from(data: Any) -> VideoJob:
         expires_at=_whole_or_none(data.get("expires_at")),
         error=error if isinstance(error, dict) else None,
         cost_usd=_dollars_or_none(data.get("cost_usd")), cost_max_usd=_dollars_or_none(data.get("cost_max_usd")),
+        client_ref=data.get("client_ref") if isinstance(data.get("client_ref"), str) else None,
         raw=data)
 
 
