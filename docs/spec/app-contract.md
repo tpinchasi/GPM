@@ -768,7 +768,7 @@ says of the key's own models — the pool's set, or the workload's — and never
   "listener-he":   {"kinds": ["transcribe"], "inputs": ["audio"], "outputs": ["text"], "languages": ["he"],
                     "ready": false, "best_for": {"transcribe": ["he"]}},
   "clip-model":    {"kinds": ["predict", "video"], "inputs": ["image", "text"],
-                    "outputs": ["prediction", "video_with_sound"], "ready": true}
+                    "outputs": ["video_with_sound"], "ready": true}
 },
 "best": {
   "image":      {"default": {"inputs": ["text"], "input_languages": ["en"], "ready": true, "choice": 2,
@@ -791,7 +791,7 @@ says of the key's own models — the pool's set, or the workload's — and never
   words (it serves chat, embeddings, ranking, pictures, speech, sound, clips or a live session); what
   its catalog entry says it takes (`inputs`, D143 — for a model that makes clips, `image` says it
   makes one from a picture, to start from or reference pictures to draw from where its engine takes
-  them, D388); and what its kind takes by itself — `audio` to transcription, enhancement and a live
+  them, D388, and `audio` that it follows a speech track, D389); and what its kind takes by itself — `audio` to transcription, enhancement and a live
   session, `image` to a cutout, `video` to a build that gives a finished clip sound (its source), and
   to a prediction what its build declares (an ONNX build's `as: image` inputs; a `pytorch` build's
   prompt, `text`). A job with what a model cannot take is `400 input_not_accepted`, judged by the
@@ -801,13 +801,16 @@ says of the key's own models — the pool's set, or the workload's — and never
 - `outputs`: what they give back (D389), by the kinds they serve — `text` (chat, transcription, a
   live session), `embedding` (embeddings), `ranking` (ranking), `image` (pictures, cutouts), `speech`
   (speech, a live session, and an enhancement: a recording of speech, cleaned), `sound` (sound),
-  `prediction` (prediction), and for clips `video` or `video_with_sound`. A clip is said
+  `prediction` (prediction — said only of a build giving back nothing else: a build that draws
+  pictures or makes clips serves prediction as its raw path, and is said by its picture or clip), and for clips `video` or `video_with_sound`. A clip is said
   `video_with_sound` where its build's catalog entry says `makes_sound: true`, and always for a
   build that gives a finished clip sound; else `video`. A model whose clips carry sound is said
   `video_with_sound` alone even where a job may ask its build for a clip without sound (`sound:
   false`, D376): whether a build takes that only its engine can say, and the status speaks from the
   catalog. Builds of one model that differ are each said: a model with a silent build and one that
-  makes sound says both.
+  makes sound says both. Both lists are a model's, over all its kinds: a model one of whose builds
+  serves chat and another a live session is said to take `audio`, though its chat may not; `[]`
+  says nothing in these words (a prediction of numbers, or a build that says nothing).
 - `languages`: the languages their input
   is in, only where every build says (`languages` in the catalog); `ready`: whether a ready machine
   or hosted API the key may use holds it now — a hosted API its

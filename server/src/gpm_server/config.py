@@ -924,17 +924,18 @@ class Variant(BaseModel):
                              "where its pipeline holds a model that answers in words (D243)")
         answers = self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE and "chat" in (self.serves or ())
         clips = self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_VIDEO
-        if clips and self.inputs is not None and not set(self.inputs) <= {"image"}:
-            # Its pictures alone (D388): a start picture, and reference pictures where its engine
-            # takes them. A speech track and a clip without sound are said by its engine alone
-            # (D337, D376), and a clip read as video is a chat's (D334).
-            raise ValueError(f"{self.tag!r}: a pytorch text-to-video build's `inputs` are `[image]` alone (D388) — "
-                             "a picture to start a clip from and reference pictures; a speech track and a clip "
-                             "without sound are said by its engine, never its entry (D337, D376)")
+        if clips and self.inputs is not None and not set(self.inputs) <= {"image", "audio"}:
+            # Its pictures (D388): a start picture, and reference pictures where its engine takes
+            # them; and `audio` (D389), a speech track it follows, said for the status alone — whether
+            # a job's speech track goes to it is still its engine's word (D337). A clip read as video
+            # is a chat's (D334).
+            raise ValueError(f"{self.tag!r}: a pytorch text-to-video build's `inputs` are of `image` and `audio` "
+                             "alone (D388, D389) — a picture to start a clip from and reference pictures, and a "
+                             "speech track it follows; a clip without sound is said by its engine (D376)")
         if self.inputs is not None and not clips and not (answers and set(self.inputs) <= {"image", "video"}):
             raise ValueError(f"{self.tag!r}: `inputs` are not a {self.engine} build's, but a pytorch text-to-image "
                              "build's that serves `chat` (D243), of `image` and `video` (D334), and a pytorch "
-                             "text-to-video build's, of `image` alone (D388)")
+                             "text-to-video build's, of `image` and `audio` (D388, D389)")
         if self.price is not None or self.enforces_schema is not None:
             raise ValueError(f"{self.tag!r}: `price` and `enforces_schema` are not a {self.engine} build's")
         if self.accelerators is not None:
@@ -1171,6 +1172,10 @@ class Variant(BaseModel):
                 said.add("video_with_sound" if self.video_to_audio or self.makes_sound is True else "video")
             else:
                 said |= OUTPUTS_BY_KIND[kind]
+        # A build that draws or makes clips serves `predict` as its raw path (S21, D256): what it
+        # gives back is its picture or clip, so `prediction` is said only of a build giving nothing else.
+        if said - {"prediction"}:
+            said.discard("prediction")
         return frozenset(said)
 
 

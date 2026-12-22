@@ -66,11 +66,12 @@ def test_every_kind_a_build_may_serve_says_what_it_gives_back():
     (SOUNDER, {"text"}, {"sound"}),
     (CLEANER, {"audio"}, {"speech"}),
     (CUTTER, {"image"}, {"image"}),
-    (DRAWER, {"text"}, {"image", "prediction"}),
-    (CLIPPER, {"text"}, {"video", "prediction"}),
-    ({**CLIPPER, "inputs": ["image"]}, {"text", "image"}, {"video", "prediction"}),
-    ({**CLIPPER, "makes_sound": True}, {"text"}, {"video_with_sound", "prediction"}),
-    ({**CLIPPER, "makes_sound": False}, {"text"}, {"video", "prediction"}),
+    (DRAWER, {"text"}, {"image"}),
+    (CLIPPER, {"text"}, {"video"}),
+    ({**CLIPPER, "inputs": ["image"]}, {"text", "image"}, {"video"}),
+    ({**CLIPPER, "makes_sound": True}, {"text"}, {"video_with_sound"}),
+    ({**CLIPPER, "makes_sound": False}, {"text"}, {"video"}),
+    ({**CLIPPER, "inputs": ["image", "audio"], "makes_sound": True}, {"text", "image", "audio"}, {"video_with_sound"}),
     (HOSTED_CLIP, {"text"}, {"video"}),
     ({**HOSTED_CLIP, "makes_sound": True}, {"text"}, {"video_with_sound"}),
     (FOLEY, {"text", "video"}, {"video_with_sound"}),
@@ -182,8 +183,8 @@ def test_the_status_says_what_each_model_takes_and_gives_back_and_routing_is_unc
                         "box": {"models": ["vision"]}},
     ) as pool, pool.client() as client:
         models = client.get("/pool/status").json()["models"]
-        assert (models["loud"]["inputs"], models["loud"]["outputs"]) == (["text"], ["prediction", "video_with_sound"])
-        assert (models["quiet"]["inputs"], models["quiet"]["outputs"]) == (["image", "text"], ["prediction", "video"])
+        assert (models["loud"]["inputs"], models["loud"]["outputs"]) == (["text"], ["video_with_sound"])
+        assert (models["quiet"]["inputs"], models["quiet"]["outputs"]) == (["image", "text"], ["video"])
         assert (models["vision"]["inputs"], models["vision"]["outputs"]) == (["image", "text"], ["embedding", "text"])
         # The status's `text` is a description: a recording is still refused where the entry lists pictures alone.
         heard = client.post("/v1/chat/completions", json={"model": "vision", "messages": [{"role": "user", "content": [

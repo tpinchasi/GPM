@@ -865,8 +865,9 @@ input_not_accepted` when it is asked for rather than queued; a job no machine ta
 the queue as any job does, and is dispatched only to a build that takes what it carries.
 
 **A clip build's entry may say it takes pictures** (D388). A `pytorch` text-to-video build may list
-`inputs: [image]` (or `[]`, nothing but words) — `image` alone: a speech track and a clip without sound
-stay its engine's word (D337, D376), and any other value is refused at load. For a clip, a catalog's
+`inputs: [image]` (or `[]`, nothing but words) — and `audio` (D389), that it follows a speech track,
+which the status says and no route reads: whether a job's speech track goes to it, and a clip without
+sound, stay its engine's word (D337, D376); any other value is refused at load. For a clip, a catalog's
 `image` covers **both** a picture to start from and reference pictures to draw from (`reference_images`),
 for any build that makes clips — a hosted API's (`serves: [video]`) as well; an engine still tells the
 two apart, so a host whose engine says its build takes a start picture alone is not sent reference
@@ -1187,8 +1188,9 @@ catalog:
   `max_batch` are not a `pytorch` build's: the server prepares inputs from the task. `needs` is as
   for a container's.
 - **`inputs`** is a `pytorch` build's only on a text-to-image build that serves `chat` (`image`,
-  `video`: D243, D334) and on a text-to-video build (`image` alone, or `[]`: D388 — a picture to
-  start a clip from and reference pictures, §4.4). On every other task it is refused.
+  `video`: D243, D334) and on a text-to-video build (`image`, or `[]`: D388 — a picture to
+  start a clip from and reference pictures, §4.4; and `audio`, D389 — a speech track it follows, said
+  in the status and read by no route). On every other task it is refused.
 - **`memory_in_turns_gb`** is optional (D290): what the build needs loaded **in turns** — the half it
   holds and what a request takes beside it, its text turn within it — in GB (10⁹ bytes), a number
   from 0.001 to 1,000,000 written as one (`true` or a quoted string is refused). Only on a `pytorch`
