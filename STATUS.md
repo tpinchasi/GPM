@@ -7,11 +7,14 @@
 > why things are as they are is in [docs/decisions.md](docs/decisions.md). Earlier versions of this
 > file, with the day-by-day narrative they held, are in git history (cleaned 2026-11-24).
 
-## Current state — 2026-12-18
+## Current state — 2026-12-22
 
-**Released: v0.160.0** (2026-12-18, marked Latest): gpm-server 0.160.0, gpm-client 0.32.0,
-gpm-agent 0.86.0, gpm-mcp 0.3.0, wheels and `SHA256SUMS` attached — v0.159.0 plus D381 and D382.
-Install commands in the README, the client's README and the quickstart point at it. Before it:
+**Released: v0.162.0** (2026-12-22, marked Latest): gpm-server 0.162.0, gpm-client 0.34.0,
+gpm-agent 0.87.0, gpm-mcp 0.3.1, wheels and `SHA256SUMS` attached: v0.161.0 plus D386 (background
+removal by BiRefNet, its network from the package `birefnet-torch`; PyTorch set 2.15.0.6). Install
+commands in the README, the client's README and the quickstart point at it. Before it:
+**v0.161.0** (2026-12-22): D383 (`422 content_refused`), D384 (a picture held at its size), D385
+(reference pictures per model). Before that: **v0.160.0** (2026-12-18): D381, D382. Before it:
 **v0.159.0** (2026-12-18) — D379, D380. Before that:
 **v0.158.0** (2026-12-17) — v0.157.0 plus D378. Earlier on 2026-12-17:
 **v0.157.0** (gpm-server 0.157.0, gpm-client 0.31.0) — everything since v0.45.0.
@@ -98,9 +101,10 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 | #284 | Install links pointed at v0.159.0 | — |
 | #285 | A chat request to OpenAI's own API is sent `max_completion_tokens`; a hosted API out of money does not count toward `ready`, and a workload's hosted-alone model counts only hosted APIs (gpm-server 0.160.0) | D381, D382 |
 
-`main` is at **8c7be823: gpm-server 0.160.0, gpm-agent 0.86.0, gpm-client 0.32.0, gpm-mcp 0.3.0**, released as v0.160.0.
-**The owner's pool runs 8c7be823** (gpm-server 0.160.0, every agent 0.86.0), deployed idle on 2026-12-18 at about 01:15 at the owner's word.
-**The hosted OpenAI account has no credit** (`credit_balance_exhausted`): its models refuse `provider_out_of_funds` until the owner tops it up.
+`main` is at **c517127e: gpm-server 0.162.0, gpm-agent 0.87.0, gpm-client 0.34.0, gpm-mcp 0.3.1**, released as v0.162.0.
+**The owner's pool runs c517127e** (gpm-server 0.162.0, every agent 0.87.0, the Mac's PyTorch engine on set 2.15.0.6), deployed idle on 2026-12-22 at the owner's word. Its catalog gained `gemini-nano-banana-3`, `gemini-3.1-flash-lite-image`, `gpt-image-2.6-flare` (with per-size picture prices) and `birefnet` on `mac-pytorch` (`pool.cutouts` on); Wan 2.1 VACE was removed (29.5 GB freed).
+**The hosted OpenAI account has credit again** (owner, 2026-12-22).
+**GitHub Actions jobs are not starting** (2026-12-22: "recent account payments have failed or your spending limit needs to be increased"): PR #290 was merged on a green local suite; the owner to look at Billing & plans.
 **Not run on real hardware**: `sound: false` on Kandinsky 6, and the tiled default on Wan (Kandinsky 6 and S2V already ran tiled by `decode_in_tiles: true`).
 **Not run live**: the partner's capped live checks (OpenAI chat, gpt-image-1-mini, tts-1, Hebrew transcription, a 15 s 9:16 Gemini Omni clip; about $1.15 under a $2 cap) await the owner's yes.
 
@@ -219,6 +223,7 @@ their live checks still to run are under "Not yet run on real hardware" below):
 
 ## Open owner decisions
 
+- **`client_ref` on video jobs** (asked by KingPartners, 2026-12-22, not urgent): an optional opaque reference (≤64 characters) on `POST /v1/videos`, echoed on the job and in list results, so an app that lost the create answer can find its own job.
 - **`semamba-torch`'s home**: create the public GitHub repository `semamba-torch` and its PyPI
   trusted publisher, so the package can be published and GPM's `feat/semamba-out` finished (the
   owner's "model code outside GPM", 2026-12-12: MMAudio's, and RE-USE's moved out too).
@@ -516,6 +521,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-22 | **#289 merged (D383–D385; v0.161.0) and #290 merged (D386; v0.162.0); both released and deployed.** From KingPartners' image and video request: three picture models catalogued and checked live through the pool; a provider's content refusal is a final `422 content_refused` (both providers' shapes seen live; Gemini Omni made a clip from a prompt expected to be refused, so the video path is not yet seen live); a picture held at its size; hosted Gemini clips take 6 reference pictures. Background removal: BiRefNet, its network in the new public package `birefnet-torch` 0.1.0 (owner chose to keep D363's rule after a first, wrong recommendation to carry it in GPM), published to PyPI by trusted publishing; PyTorch set 2.15.0.6. Checked live on the Mac: 1.3–1.6 s a picture, clean edges, hair kept, glass cut out whole but not see-through. Live checks cost $0.42 of the $1 the owner allowed. Wan 2.1 VACE removed from the pool. Each PR independently reviewed, one full suite on its final commit (7419 and 7524 passed). |
 | 2026-12-19 | **CI made cheaper, at the owner's word** (from another project's session: the account's Actions minutes were nearly used up, and GPM's pull-request CI was about 95% of them — some 42 billed minutes a run since the repository went private: 24 jobs, each rounded up to a minute, Windows counted twice). Now: the suite in two shares instead of sixteen, the five small checks (secret scan, versions, lint, no-spending guard, dependency audit) in one job, and the Windows tests on a pull request only when it is labelled `windows` (still every Monday and on request). Nothing is checked less often except Windows on unlabelled pull requests. |
 | 2026-12-18 | **#285 merged (D381, D382); v0.160.0 released and deployed.** KingPartners found OpenAI refusing `max_tokens` on newer models: the pool renames it for OpenAI's own API. The owner approved a status fix from the architect's review: a hosted API out of money no longer reads ready (the review also found a workload's hosted-alone model reading ready from a shared machine). **The owner rejected "purposes"** (app-named model lists the pool or SDK would resolve): model choice stays with the app, which must be model-aware. Testing rule: one full suite, on the final commit only. |
 | 2026-12-18 | **#283 merged (D379, D380); v0.159.0 released and deployed.** From KingPartners' smoke test: Gemini refused `response_format`/`temperature` because the router stopped at the first engine that could not carry them (D379: ask every engine), and an out-of-funds 503 was retried though nothing else could serve (D380: `final: true`). KingPartners got its own named app key (`kingpartners`). Suite 7351 passed; one console test failed under parallel load and passed 3/3 alone. |
