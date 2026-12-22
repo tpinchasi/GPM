@@ -646,7 +646,9 @@ class Variant(BaseModel):
     #: nothing, and the build may still be sent a picture when none that lists one is free; a
     #: list refuses what it leaves out. A build that transcribes takes audio without saying so.
     #: `video` — a clip a chat asks about, read as video — is never sent to a build that does not
-    #: list it, and only a `pytorch` text-to-image build that answers in words may (D334).
+    #: list it, and only a `pytorch` text-to-image build that answers in words may (D334). A
+    #: `pytorch` text-to-video build may list `image` alone (D388). For a clip, `image` covers
+    #: both a picture to start from and reference pictures to draw from.
     inputs: Optional[list[Literal["image", "audio", "video"]]] = None
     #: The languages its input is written or spoken in, where it takes only some (D351):
     #: ISO 639-1 codes, as `[en]` for a picture model prompted in English alone. Unset says nothing,
@@ -889,9 +891,18 @@ class Variant(BaseModel):
                              "text-to-image build may serve `[predict, image]` (S21), and `[predict, image, chat]` "
                              "where its pipeline holds a model that answers in words (D243)")
         answers = self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE and "chat" in (self.serves or ())
-        if self.inputs is not None and not (answers and set(self.inputs) <= {"image", "video"}):
+        clips = self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_VIDEO
+        if clips and self.inputs is not None and not set(self.inputs) <= {"image"}:
+            # Its pictures alone (D388): a start picture, and reference pictures where its engine
+            # takes them. A speech track and a clip without sound are said by its engine alone
+            # (D337, D376), and a clip read as video is a chat's (D334).
+            raise ValueError(f"{self.tag!r}: a pytorch text-to-video build's `inputs` are `[image]` alone (D388) — "
+                             "a picture to start a clip from and reference pictures; a speech track and a clip "
+                             "without sound are said by its engine, never its entry (D337, D376)")
+        if self.inputs is not None and not clips and not (answers and set(self.inputs) <= {"image", "video"}):
             raise ValueError(f"{self.tag!r}: `inputs` are not a {self.engine} build's, but a pytorch text-to-image "
-                             "build's that serves `chat` (D243), of `image` and `video` (D334)")
+                             "build's that serves `chat` (D243), of `image` and `video` (D334), and a pytorch "
+                             "text-to-video build's, of `image` alone (D388)")
         if self.price is not None or self.enforces_schema is not None:
             raise ValueError(f"{self.tag!r}: `price` and `enforces_schema` are not a {self.engine} build's")
         if self.accelerators is not None:

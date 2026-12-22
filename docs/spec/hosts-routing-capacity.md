@@ -679,8 +679,9 @@ workloads:
   where every build says which it takes (`languages`, §4.1); a model named twice in one list; and
   a model named for what a clip starts from that no build of it takes, by the catalog's word — a
   clip given sound (`task: video-to-audio`) takes its source alone and only it does; any other build
-  is refused only what its entry's `inputs` leave out, since a start picture, reference pictures
-  and a speech track are its engine's word (§4.1). Every model of a list is checked.
+  is refused only what its entry's `inputs` leave out — for a clip, `image` covers a start picture
+  and reference pictures alike (D388) — since what else it takes, and a speech track, are its
+  engine's word (§4.1). Every model of a list is checked.
 - **A workload's own entry** replaces the pool's whole entry for each operation it names — every
   language with it; an operation it does not name keeps the pool's, where the workload serves that
   model. Its models are known only once it exists, so **creating a workload whose name has an entry
@@ -862,6 +863,24 @@ carrying a picture or reference pictures that no ready machine's build of its mo
 carries, on one build — where no machine the pool could rent would take them, is refused `400
 input_not_accepted` when it is asked for rather than queued; a job no machine takes for now waits in
 the queue as any job does, and is dispatched only to a build that takes what it carries.
+
+**A clip build's entry may say it takes pictures** (D388). A `pytorch` text-to-video build may list
+`inputs: [image]` (or `[]`, nothing but words) — `image` alone: a speech track and a clip without sound
+stay its engine's word (D337, D376), and any other value is refused at load. For a clip, a catalog's
+`image` covers **both** a picture to start from and reference pictures to draw from (`reference_images`),
+for any build that makes clips — a hosted API's (`serves: [video]`) as well; an engine still tells the
+two apart, so a host whose engine says its build takes a start picture alone is not sent reference
+pictures. A list that leaves `image` out refuses a job carrying either, as any list refuses what it
+leaves out. What a job carries that an engine alone may say — a speech track, no sound — is never
+judged by the list: a build listing `[image]` takes them wherever its engine says it does, as before.
+Two limits follow. The catalog cannot keep a hosted clip model to a start picture without references:
+the hosted API's own limits (`takes`, `most_references`) say what every model of it takes, and a
+model narrower than them is refused by the provider, not the pool. And where a host's engine says
+nothing of a build (an agent too old to report its builds' inputs), a build listing `[image]` counts
+as taking reference pictures, ahead of a build that says nothing; agents that report every build
+they load (0.47.0 on) are not affected.
+Unset says nothing, as ever. `GET /pool/status` then says `image` among the model's `inputs` (D345):
+what the catalog says the pool could serve, never what a host's engine reported.
 
 **Guidance is carried as a picture is** (D326). A build distilled to draw without guidance
 (D297) takes neither a `guidance` over 1 nor a `negative_prompt`. A video job naming either carries
@@ -1165,6 +1184,9 @@ catalog:
 - **`dtype`** is required; **`variant`** is optional and only `fp16`. `port`, `start`, `spec` and
   `max_batch` are not a `pytorch` build's: the server prepares inputs from the task. `needs` is as
   for a container's.
+- **`inputs`** is a `pytorch` build's only on a text-to-image build that serves `chat` (`image`,
+  `video`: D243, D334) and on a text-to-video build (`image` alone, or `[]`: D388 — a picture to
+  start a clip from and reference pictures, §4.4). On every other task it is refused.
 - **`memory_in_turns_gb`** is optional (D290): what the build needs loaded **in turns** — the half it
   holds and what a request takes beside it, its text turn within it — in GB (10⁹ bytes), a number
   from 0.001 to 1,000,000 written as one (`true` or a quoted string is refused). Only on a `pytorch`

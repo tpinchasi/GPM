@@ -464,9 +464,12 @@ VIDEO_CATALOG = {
     # A clip given sound: its source alone (D354, D355).
     "sounds": {"variants": [{"tag": V2A_IMAGE, "engine": "container", "task": "video-to-audio", "serves": ["video"],
                              "port": 8080, "needs": {"memory_gb": 24, "card": True}}]},
-    # A hosted API's, whose entry says it takes a start picture and nothing else.
+    # A hosted API's, whose entry says it takes pictures — to start from, and to draw from (D388).
     "stills": {"variants": [{"tag": "models/still", "engine": "gemini-api", "serves": ["video"],
                              "inputs": ["image"], "price": GEMINI_PRICE}]},
+    # A hosted API's, whose entry says it takes no picture at all.
+    "words": {"variants": [{"tag": "models/words", "engine": "gemini-api", "serves": ["video"],
+                            "inputs": [], "price": GEMINI_PRICE}]},
 }
 VIDEO_HOSTS = [
     {"id": "studio", "kind": "local", "engine": "pytorch", "transport": {"type": "http", "base_url": "http://127.0.0.1:9"},
@@ -511,14 +514,21 @@ def test_video_may_be_chosen_by_what_the_clip_starts_from():
     ({"video": {"text": "sounds"}}, "pool.best.video.text names 'sounds' for a clip made from a prompt alone"),
     ({"video": {"image": ["clips", "sounds"]}}, "pool.best.video.image names 'sounds'"),
     ({"video": {"speech_track": "sounds"}}, "pool.best.video.speech_track names 'sounds'"),
-    # Its entry says it takes a start picture alone: never reference pictures.
-    ({"video": {"reference_images": {"he": "stills"}}}, "pool.best.video.reference_images.he names 'stills'"),
+    # Its entry says it takes no picture: neither to start from nor reference pictures (D388).
+    ({"video": {"reference_images": {"he": "words"}}}, "pool.best.video.reference_images.he names 'words'"),
+    ({"video": {"image": "words"}}, "pool.best.video.image names 'words'"),
     ({"video": {"text": ["clips", "clips"]}}, "pool.best.video.text names 'clips' twice"),
     ({"video": {"text": "clips", "he": "clips"}}, "names 'he' beside them: put languages under each input"),
     ({"video": {"image": "chat"}}, "names 'chat' for video in the shared workload, which cannot use it"),
 ])
 def test_a_video_entry_by_input_is_refused_where_its_model_does_not_take_the_input(best, words):
     assert words in video_refusal(best)
+
+
+def test_a_hosted_clip_model_whose_entry_says_image_may_be_chosen_for_reference_pictures():
+    """D388: for a clip, the catalog's `image` covers reference pictures as well as a start picture."""
+    pool = video_config({"video": {"reference_images": "stills"}})
+    assert pool.pool.best["video"] == {"reference_images": {"default": ["stills"]}}
 
 
 def test_only_video_is_chosen_by_input():
