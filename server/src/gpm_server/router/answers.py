@@ -44,15 +44,16 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from ..engines import multipart
-from ..engines.base import EMBED, ENHANCE, IMAGE, RERANK, SPEECH, TRANSCRIBE
+from ..engines.base import CUTOUT, EMBED, ENHANCE, IMAGE, RERANK, SPEECH, TRANSCRIBE
 
 #: The kinds whose answer is the same for the same request, kept without being asked. Not a
 #: predict: what a build makes of its own inputs may be drawn afresh each time, and only the app
 #: knows — it says `X-GPM-Cache: use`.
 SAME_EVERY_TIME = frozenset({TRANSCRIBE, EMBED, RERANK, SPEECH})
 #: Kinds never kept, whatever the app says (`X-GPM-Cache: use` included): a recording made better
-#: is anyone's recording, and nothing of it is kept (D358).
-NEVER_KEPT = frozenset({ENHANCE})
+#: is anyone's recording, and nothing of it is kept (D358); a picture cut out is anyone's
+#: picture, as often of a person, and nothing of it is kept either (D386).
+NEVER_KEPT = frozenset({ENHANCE, CUTOUT})
 #: Request headers that change what is answered, or by what: part of what makes a request the same.
 DECIDING_HEADERS = ("x-gpm-runtime-class", "x-gpm-unsupported", "x-gpm-keep-on", "x-gpm-priority",
                     "anthropic-version", "anthropic-beta")

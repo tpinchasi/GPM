@@ -17,6 +17,7 @@ from typing import Any, Iterable, Optional
 from . import multipart
 from .base import (
     CHAT,
+    CUTOUT,
     EMBED,
     ENHANCE,
     GUIDANCE,
@@ -59,6 +60,9 @@ SOUND_PATHS = frozenset({SOUND_PATH})
 #: A recording made better (S29 (c), D358): the pool's own path, a form as transcription's.
 ENHANCE_PATH = "/v1/audio/enhancements"
 ENHANCE_PATHS = frozenset({ENHANCE_PATH})
+#: A picture's foreground cut out (D386): the pool's own path, a form beside OpenAI's picture paths.
+CUTOUT_PATH = "/v1/images/cutout"
+CUTOUT_PATHS = frozenset({CUTOUT_PATH})
 
 _KIND_BY_PATH = {
     **{path: CHAT for path in STREAMING_PATHS},
@@ -69,6 +73,7 @@ _KIND_BY_PATH = {
     **{path: SPEECH for path in SPEECH_PATHS},
     **{path: SOUND for path in SOUND_PATHS},
     **{path: ENHANCE for path in ENHANCE_PATHS},
+    **{path: CUTOUT for path in CUTOUT_PATHS},
 }
 
 
@@ -600,6 +605,59 @@ def enhance_facts(content_type: str, body: bytes) -> RequestFacts:
     return RequestFacts(model=model, kind=ENHANCE, inputs=frozenset({"audio"}), seconds=heard.seconds)
 
 
+#: The fields of a cutout's form (D386), each once: the picture as a file, the model, and what is
+#: answered. Any other is refused by name, never passed over.
+CUTOUT_FIELDS = ("image", "model", "output")
+#: What a cutout answers: the picture with its mask as the alpha (the default), or the mask alone.
+CUTOUT_OUTPUTS = ("rgba", "mask")
+#: The most bytes a picture to cut out may be — what the engine takes, which carries it as base64
+#: within its body's bound; the pool's `max_request_mb` is held first — and the most pixels its
+#: header may say, the engine's own bound (the pool's `cutouts.max_pixels` is held by the router).
+CUTOUT_MOST_BYTES = 54_000_000
+CUTOUT_MOST_PIXELS = 16_000_000
+#: The longest a picture's side may be to its shortest (D242's, as the engine holds it).
+CUTOUT_SIDES_RATIO = 8
+
+
+def cutout_facts(content_type: str, body: bytes) -> RequestFacts:
+    """A picture to cut out (D386), read from its form strictly (D144): its model, what is answered,
+    and its picture — a file, read from its header and never decoded: PNG, JPEG or WebP by its first
+    bytes, its size said, at most `CUTOUT_MOST_PIXELS`, no side more than `CUTOUT_SIDES_RATIO` times
+    the other, one still picture. Each refused `InvalidField` naming the field — a link sent in the
+    file's place, or any field the form does not take, among them — before any host is chosen."""
+    from .. import video_jobs
+
+    parts = multipart.parse(content_type, body, max_parts=len(CUTOUT_FIELDS))
+    model = multipart.field(parts, "model")
+    for part in parts:
+        if part.name not in CUTOUT_FIELDS:
+            raise InvalidField(part.name if _PLAIN_FIELD.match(part.name) else "(a field not shown)",
+                               f"not a field of a cutout: it takes {', '.join(CUTOUT_FIELDS)}")
+    output = multipart.field(parts, "output")
+    if output is not None and output not in CUTOUT_OUTPUTS:
+        raise InvalidField("output", f"one of {', '.join(CUTOUT_OUTPUTS)}")
+    picture = next((part for part in parts if part.name == "image"), None)
+    if picture is None or picture.filename is None:
+        raise InvalidField("image", "the picture, sent as a file in the form — never a link")
+    data = picture.data
+    if not data or len(data) > CUTOUT_MOST_BYTES:
+        raise InvalidField("image", f"one picture of at most {CUTOUT_MOST_BYTES // 1_000_000} MB")
+    is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if not (is_webp or data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff")):
+        raise InvalidField("image", "a PNG, JPEG or WebP picture")
+    size = video_jobs.picture_size(data)
+    if size is None:
+        raise InvalidField("image", "a PNG, JPEG or WebP picture whose header says its size")
+    width, height = size
+    if width * height > CUTOUT_MOST_PIXELS:
+        raise InvalidField("image", f"a picture of at most {CUTOUT_MOST_PIXELS:,} pixels; it says {width}×{height}")
+    if max(width, height) > CUTOUT_SIDES_RATIO * min(width, height):
+        raise InvalidField("image", f"a picture no more than {CUTOUT_SIDES_RATIO} times as long as it is wide")
+    if video_jobs.moves(data):
+        raise InvalidField("image", "one still picture, not an animated one")
+    return RequestFacts(model=model, kind=CUTOUT, pixels=width * height)
+
+
 def is_form(content_type: str) -> bool:
     return (content_type or "").split(";", 1)[0].strip().lower() == "multipart/form-data"
 
@@ -627,6 +685,8 @@ def facts(path: str, content_type: str, body: bytes) -> RequestFacts:
         return sound_facts(body)
     if path in ENHANCE_PATHS:
         return enhance_facts(content_type, body)
+    if path in CUTOUT_PATHS:
+        return cutout_facts(content_type, body)
     return json_facts(path, body)
 
 
@@ -657,6 +717,8 @@ def is_streaming(path: str, body: bytes) -> bool:
         return False  # a sound comes whole (D346); a stream asked for is refused by its translation
     if path in ENHANCE_PATHS:
         return False  # a cleaned recording comes whole (D358); its form takes no `stream`
+    if path in CUTOUT_PATHS:
+        return False  # a cutout comes whole (D386); its form takes no `stream`
     return path in STREAMING_PATHS and bool(decode(body).get("stream", False))
 
 

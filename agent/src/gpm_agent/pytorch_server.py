@@ -26,6 +26,10 @@ plan again whenever the agent rewrites it, and answers
   better — read from its header, decoded as the kind it says, mixed to one channel, cleaned by a
   network from a package its locked set pins (RE-USE's, `semamba-torch`: D363), and
   encoded in one channel (D359, D360).
+- `POST /v1/cutout` — the same body, for a cutout build alone (D386): a picture's foreground cut
+  out — read and decoded at its own size, its mask made by a network whose code comes from a
+  package of its own (BiRefNet's, `birefnet-torch`), and answered as a PNG: the picture with the
+  mask as its alpha, or the mask alone.
 
 **No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
 only, with the task's concrete pipeline class from the list — never `DiffusionPipeline`, an
@@ -1484,6 +1488,77 @@ def pcm16(samples: Any) -> bytes:
     return (numpy.clip(numpy.asarray(samples, dtype=numpy.float64), -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
 
+#: Pillow's modes for one channel deeper than 8 bits — a 16-bit greyscale PNG among them — which its
+#: own conversion to RGB clips rather than scales (every value past 255 white).
+DEEP_GREY = ("I;16", "I;16B", "I;16L", "I;16N", "I", "F")
+
+
+def eight_bit_grey(picture: Any) -> Any:
+    """A deeper greyscale picture scaled to 8 bits (`L`), never clipped: a 16-bit one from its full
+    range; a 32-bit integer one as 8 bits where its values fit them, else as 16 bits where they fit
+    those, else from its brightest value; a floating-point one from 0–1 where its values fit that,
+    else likewise."""
+    import numpy
+    from PIL import Image
+
+    values = numpy.asarray(picture, dtype=numpy.float32)
+    brightest = float(values.max()) if values.size else 0.0
+    if picture.mode.startswith("I;16"):
+        top = 65535.0
+    elif picture.mode == "F" and brightest <= 1.0:
+        top = 1.0
+    elif brightest <= 255.0:
+        top = 255.0
+    elif brightest <= 65535.0:
+        top = 65535.0
+    else:
+        top = brightest
+    scaled = numpy.clip(numpy.rint(values * (255.0 / top)), 0, 255).astype(numpy.uint8)
+    return Image.fromarray(scaled, "L")
+
+
+def read_photo(data: Any, name: str, most_bytes: int, most_pixels: int) -> Any:
+    """A picture to cut out (D386), from base64 to an RGB image **at its own size**: its length held
+    before it is decoded, its format one of three read by name, its declared size held to
+    `most_pixels` and D242's sides before its pixels are read, one still picture, turned as its
+    camera says, a transparent one laid on white."""
+    if not isinstance(data, str) or not data or len(data) > (most_bytes + 2) // 3 * 4:
+        raise BadInput(f"{name} is a picture as base64, of at most {most_bytes // 1_000_000} MB")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raise BadInput(f"{name} is a picture as base64") from None
+    if len(raw) > most_bytes:
+        raise BadInput(f"{name} is a picture of at most {most_bytes // 1_000_000} MB")
+    from PIL import Image, ImageOps
+
+    try:
+        picture = Image.open(io.BytesIO(raw), formats=PICTURE_FORMATS)
+        width, height = picture.size
+        if width < 1 or height < 1 or width * height > min(most_pixels, PICTURE_DECLARED_PIXELS):
+            raise BadInput(f"{name} is a picture of at most {min(most_pixels, PICTURE_DECLARED_PIXELS):,} pixels")
+        if max(width, height) > PICTURE_SIDES_RATIO * min(width, height):
+            raise BadInput(f"{name} is a picture no more than {PICTURE_SIDES_RATIO} times as long as it is wide")
+        if getattr(picture, "n_frames", 1) != 1 and picture.format != "MPO":
+            raise BadInput(f"{name} is one still picture")
+        picture.load()
+        picture = ImageOps.exif_transpose(picture)
+        if picture.mode in DEEP_GREY:
+            picture = eight_bit_grey(picture)
+        if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
+            picture = picture.convert("RGBA")
+            flat = Image.new("RGB", picture.size, (255, 255, 255))
+            flat.paste(picture, mask=picture.getchannel("A"))
+            picture = flat
+        else:
+            picture = picture.convert("RGB")
+    except BadInput:
+        raise
+    except Exception:  # noqa: BLE001 — whatever a file that is not a picture makes a decoder say
+        raise BadInput(f"{name} is a PNG, JPEG or WebP picture") from None
+    return picture
+
+
 def held_together(pictures: list[Any], most: int) -> list[Any]:
     """A conversation's pictures scaled down alike, so that together they are counted at no more
     than `most` pixels (D249) — counted as the memory check counts them, on the grid a pipeline pads
@@ -1517,12 +1592,13 @@ def reference_pixels(pictures: Any) -> int:
 
 
 def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False,
-                   enhancing: bool = False) -> dict[str, Any]:
+                   enhancing: bool = False, cutting: bool = False) -> dict[str, Any]:
     """`inputs` held to the task's shape: each a declared name, of its type, within its bounds;
     the required ones there; anything else refused. A voice sample (`audio`) is read only for a
     request on the speech path (`speaking`, D268): no predict shape may take one, whatever a plan
     says. A recording to clean (`recording`) is read only on the enhancement path (`enhancing`,
-    D359), from its header, and decoded later."""
+    D359), from its header, and decoded later. A picture to cut out at its own size (`photo`) is
+    read only on the cutout path (`cutting`, D386), decoded once every other input is held."""
     if not isinstance(inputs, dict):
         raise BadInput("`inputs` is an object of the task's input names to their values")
     read: dict[str, Any] = {}
@@ -1563,6 +1639,11 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False,
             later.append((name, value, rule))
         elif kind == "picture":
             later.append((name, value, rule))
+        elif kind == "photo":
+            if not cutting:
+                raise ModelFault(f"the task's shape declares {name!r} as a picture to cut out, which only the cutout "
+                                 "path reads")
+            later.append((name, value, rule))
         elif kind == "track":
             # A speech track a clip follows (D338): read from its header, decoded later.
             read[name] = read_speech_track(value, name, rule)
@@ -1591,7 +1672,9 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False,
         # D284) — each held to D242's bounds, decoded only once every other input has been held to
         # its shape.
         most_bytes, least_side = int(rule.get("max_bytes") or PICTURE_BYTES), int(rule.get("min_side") or 1)
-        if rule.get("type") == "pictures":
+        if rule.get("type") == "photo":
+            read[name] = read_photo(value, name, most_bytes, int(rule.get("max_pixels") or PICTURE_DECLARED_PIXELS))
+        elif rule.get("type") == "pictures":
             read[name] = [read_picture(item, name, most_bytes, least_side=least_side) for item in value]
         else:
             read[name] = read_picture(value, name, most_bytes, one=True, least_side=least_side)
@@ -3050,6 +3133,8 @@ def load_build(entry: dict[str, Any], runtime: Any) -> Any:
         return load_speech(entry, runtime)
     if entry.get("task") == ENHANCE_TASK:
         return load_enhancer(entry, runtime)
+    if entry.get("task") == CUTOUT_TASK:
+        return load_cutter(entry, runtime)
     if entry.get("speech_driven"):
         return load_speech_clip(entry, runtime)
     if entry.get("modular"):
@@ -3527,6 +3612,13 @@ def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
         silence = SpeechTrack(wav_bytes(numpy.zeros(ENHANCE_WINDOW_SAMPLES, dtype=numpy.float32), 16_000), "audio",
                               "wav", ENHANCE_WINDOW_SAMPLES / 16_000, 16_000, 1)
         inputs = {**inputs, "audio": silence}
+    if entry.get("task") == CUTOUT_TASK:
+        # A cutout build (D386): a plain picture of the network's own size, its mask made — the
+        # network runs at that size whatever a picture's, so what it is measured at loading is what
+        # a request takes on the device.
+        from PIL import Image
+
+        inputs = {**inputs, "image": Image.new("RGB", (CUTOUT_SIZE, CUTOUT_SIZE), (255, 255, 255))}
     if entry.get("speech_driven"):
         # A speech-driven build (D338): a second of silence, at the model's own rate, as its
         # track — one chunk drawn, its sound encoded, as every clip of it is.
@@ -4559,12 +4651,13 @@ ENHANCE_NETWORKS: dict[str, tuple[str, str]] = {"SEMamba": ("semamba-torch", "se
 
 
 def network_package(name: str) -> Any:
-    """The package a network's code comes from, imported — refused by name where this engine's Python
-    does not hold it (a set older than the one that pins it, or an owner's own Python)."""
+    """The package a network's code comes from (an enhancement's or a cutout's), imported — refused by
+    name where this engine's Python does not hold it (a set older than the one that pins it, or an
+    owner's own Python)."""
     import importlib
     import importlib.util
 
-    package, module = ENHANCE_NETWORKS[name]
+    package, module = ENHANCE_NETWORKS[name] if name in ENHANCE_NETWORKS else CUTOUT_NETWORKS[name]
     if importlib.util.find_spec(module) is None:
         raise ModelFault(f"the network {name} comes from the package {package}, which this engine's Python does "
                          f"not hold: install a PyTorch set that pins it")
@@ -4690,11 +4783,127 @@ def enhance_audio(enhancer: Any, inputs: dict[str, Any], runtime: Any, step: Cal
             "watermarked": bool(enhancer.marks), "seconds": round(time.monotonic() - started, 3)}
 
 
+# --- a picture's foreground cut out, by a network from a package of its own (D386) ---
+
+#: The task a cutout build is of: served on `CUTOUT_PATH` alone, never on `/v1/predict`.
+CUTOUT_TASK = "image-matting"
+#: Where the pool's router asks a cutout build, by its own translation of the pool's form.
+CUTOUT_PATH = "/v1/cutout"
+#: What a cutout answers, as a PNG: the picture with its mask as the alpha, or the mask alone.
+CUTOUT_OUTPUTS = ("rgba", "mask")
+#: The side the networks admitted run at (BiRefNet's weights were trained at it, and its package
+#: says so as `INPUT_SIZE`): what a build is warmed up with, so what it is measured at is what any
+#: request takes on the device.
+CUTOUT_SIZE = 1024
+#: Each network a cutout build loads by — each a decision (D386) — with the package that carries its
+#: code, as its locked set pins it, and the module it is imported as (D363's rule: GPM carries no
+#: network's code). The task's file names the same package for each (`pytorch_tasks.json`).
+CUTOUT_NETWORKS: dict[str, tuple[str, str]] = {"BiRefNet": ("birefnet-torch", "birefnet_torch")}
+
+
+#: What cutting a picture out holds a pixel of the picture's own size, beside its build: the picture
+#: decoded and turned (RGB, twice while it is turned), its mask as float32 from the package and
+#: scaled to 8 bits on the way (a float32 product and its rounding), the 8-bit mask, the picture with
+#: its alpha (RGBA), and the PNG written of them, counted at that size again.
+CUTOUT_BYTES_A_PIXEL = 28
+
+
+def cutout_beside(picture: Any, sent: int = 0) -> int:
+    """What cutting a picture out holds beside its build's own memory: `CUTOUT_BYTES_A_PIXEL` a
+    pixel of the picture's own size; the request's picture as it came (`sent` characters of base64)
+    and decoded from it; and the network's input made on the processor at its own size, as 8 bits
+    and as float32."""
+    return (picture.width * picture.height * CUTOUT_BYTES_A_PIXEL + sent + sent * 3 // 4
+            + CUTOUT_SIZE * CUTOUT_SIZE * 3 * (1 + 4))
+
+
+class Cutter:
+    """A cutout build, loaded: its network on the device, and the package that made it, whose
+    `preprocess` and `postprocess` are the network's own recipe — the size and normalisation its
+    weights were trained at, and the sigmoid of its logits."""
+
+    def __init__(self, network: Any, package: Any, torch: Any, device: str) -> None:
+        self.network, self.package, self.torch, self.device = network, package, torch, device
+        self.size = int(package.INPUT_SIZE)
+
+    def mask(self, picture: Any, step: Callable[[], None]) -> Any:
+        """The picture's foreground, as one 8-bit channel at the picture's own size: the picture
+        resized to the network's square here (Pillow's bilinear, as BiRefNet's own recipe does), made
+        the network's input by its package, run once on the device, and its mask made by the package
+        at the picture's width and height. `step` before and after the network's one pass."""
+        import numpy
+        from PIL import Image
+
+        torch = self.torch
+        square = numpy.asarray(picture.resize((self.size, self.size), Image.Resampling.BILINEAR))
+        batch = self.package.preprocess(torch.from_numpy(square.copy()).permute(2, 0, 1), self.size)
+        step()
+        with torch.inference_mode():
+            logits = self.network(batch.to(self.device)).float().cpu()
+        step()
+        found = self.package.postprocess(logits, (picture.height, picture.width))[0, 0].numpy()
+        return Image.fromarray(numpy.clip(numpy.rint(found * 255.0), 0, 255).astype(numpy.uint8), "L")
+
+
+def load_birefnet(entry: dict[str, Any], runtime: Any) -> Cutter:
+    """BiRefNet from its build's folder (D386): the network built by its package with no weights in
+    it (on the meta device), made on the device in float32, and filled by this server from
+    `model.safetensors` one tensor at a time — every weight the network's and every one of the
+    network's there (D363: the package builds the network, GPM fills it). Nothing of the build's
+    repository but that file was fetched."""
+    what = "the build's network"
+    weights = os.path.join(entry["path"], "model.safetensors")
+    if not os.path.isfile(weights):
+        raise ModelFault(f"{what} has no model.safetensors")
+    package = network_package("BiRefNet")
+    import torch
+
+    network = package.build(device="meta").to_empty(device=runtime.device)
+    _fill(torch, network, [(weights, "")], strict=True, what=what)
+    return Cutter(network.eval(), package, torch, runtime.device)
+
+
+#: The networks a cutout build loads by, with its loader: one for each of `CUTOUT_NETWORKS`.
+CUTOUT_LOADERS: dict[str, Callable[[dict[str, Any], Any], Any]] = {"BiRefNet": load_birefnet}
+
+
+def load_cutter(entry: dict[str, Any], runtime: Any) -> Any:
+    name = entry["pipeline"]
+    if name not in CUTOUT_LOADERS or name not in entry["classes"].get("pipelines", ()):
+        raise ModelFault(f"the network {name} is not one this server cuts a picture out with")
+    return CUTOUT_LOADERS[name](entry, runtime)
+
+
+def cut_out(cutter: Any, inputs: dict[str, Any], runtime: Any, step: Callable[..., None]) -> dict[str, Any]:
+    """A picture's foreground cut out, as the task's shape says (D386): the picture already read at
+    its own size (`checked_inputs`), its mask made by the build's network, and answered as a PNG —
+    the picture with the mask as its alpha (`rgba`, the default), or the mask alone in one 8-bit
+    channel (`mask`) — at the picture's own width and height."""
+    picture = inputs["image"]
+    output = inputs.get("output") or "rgba"
+    if output not in CUTOUT_OUTPUTS:
+        raise BadInput(f"output is one of {', '.join(CUTOUT_OUTPUTS)}")
+    started = time.monotonic()
+    step()
+    mask = cutter.mask(picture, step)
+    if mask.size != picture.size or mask.mode != "L":
+        raise ModelFault("the network's mask is not one channel at the picture's size")
+    if output == "mask":
+        made = mask
+    else:
+        made = picture.convert("RGBA")
+        made.putalpha(mask)
+    out = io.BytesIO()
+    made.save(out, format="PNG")
+    return {"image": base64.b64encode(out.getvalue()).decode("ascii"), "format": "png", "output": output,
+            "width": picture.width, "height": picture.height, "seconds": round(time.monotonic() - started, 3)}
+
+
 #: Each task's runner. Each further task is a decision (D216 (4)); `text-to-speech` is D268's,
-#: `text-to-audio` D347's, `enhance-audio` D359's.
+#: `text-to-audio` D347's, `enhance-audio` D359's, `image-matting` D386's.
 RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image, TEXT_TO_VIDEO: text_to_video,
                                                     SPEECH_TASK: text_to_speech, SOUND_TASK: text_to_audio,
-                                                    ENHANCE_TASK: enhance_audio}
+                                                    ENHANCE_TASK: enhance_audio, CUTOUT_TASK: cut_out}
 
 #: What a build of each task is loaded for when no request asked: the least work there is. A
 #: speech build's says a Hebrew word too, so its Hebrew step is loaded and measured with it.
@@ -4702,7 +4911,7 @@ WARM_UPS: dict[str, dict[str, Any]] = {"text-to-image": WARM_UP, TEXT_TO_VIDEO: 
                                        SPEECH_TASK: {"text": "Hello, שלום.", "format": "wav"},
                                        SOUND_TASK: {"prompt": "a test", "seconds": 1.0, "steps": 1, "seed": 0,
                                                     "format": "wav"},
-                                       ENHANCE_TASK: {"format": "wav"}}
+                                       ENHANCE_TASK: {"format": "wav"}, CUTOUT_TASK: {"output": "mask"}}
 
 
 def _size(inputs: dict[str, Any]) -> Optional[tuple[int, int]]:
@@ -4883,6 +5092,18 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
                              "true or false")
     elif "enhancements" in entry or "marks" in entry:
         raise ModelFault(f"{tag}: only an enhancement build names an enhancement shape or a mark")
+    if entry["task"] == CUTOUT_TASK:
+        # A cutout build (D386): a network whose code comes from its package, loaded whole in
+        # float32; a cutout shape and no predict shape.
+        classes = entry.get("classes")
+        if name not in CUTOUT_LOADERS or not isinstance(classes, dict) or classes.get("pipelines") != [name] \
+                or entry.get("dtype") != "float32" or any(entry.get(k) for k in (
+                    "modular", "turns", "answers", "reference_pictures", "quantized", "start_picture", "variant")):
+            raise ModelFault(f"{tag}: not a network this server cuts a picture out with")
+        if "inputs" in entry or not isinstance(entry.get("cutouts"), dict) or not entry["cutouts"]:
+            raise ModelFault(f"{tag}: a cutout build has a cutout shape and no predict shape")
+    elif "cutouts" in entry:
+        raise ModelFault(f"{tag}: only a cutout build names a cutout shape")
     modular = entry.get("modular")
     if modular is not None:
         components = modular.get("components") if isinstance(modular, dict) else None
@@ -5834,7 +6055,7 @@ class Server:
     def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool], ask: Any = None,
                 progress: Optional[Callable[[int, Optional[int]], None]] = None,
                 deadline_s: Any = None, speech: bool = False, run_limit: Optional[float] = None,
-                sound: bool = False, enhance: bool = False) -> dict[str, Any]:
+                sound: bool = False, enhance: bool = False, cutout: bool = False) -> dict[str, Any]:
         """One request to a build: what its task does, or — with `ask` saying so — an answer in
         words from the component of it that gives one (D243). `progress(done, total)` is told each
         step a clip's run takes (D262); `deadline_s` shortens its deadline, and `run_limit` — the
@@ -5843,7 +6064,8 @@ class Server:
         sample (D268). `sound` is a request on the sound path, which a sound build answers alone,
         its bounds held on that one path (D347); `enhance` one on the enhancement path, which an
         enhancement build answers alone, the one path that reads a recording to clean
-        (D359)."""
+        (D359); `cutout` one on the cutout path, which a cutout build answers alone, the one path
+        that reads a picture at its own size (D386)."""
         if ask not in (None, ANSWER):
             raise BadInput(f"`ask` is left out, or \"{ANSWER}\"")
         with self._state:
@@ -5855,7 +6077,13 @@ class Server:
             speaks = build.entry.get("task") == SPEECH_TASK
             sounds = build.entry.get("task") == SOUND_TASK
             enhances = build.entry.get("task") == ENHANCE_TASK
+            cuts = build.entry.get("task") == CUTOUT_TASK
             # Each path's own build first, so a build asked on another's path is told whose it is.
+            if cutout and (not cuts or ask is not None or speech or sound or enhance):
+                raise BadInput(f"this build cuts out no picture: only an {CUTOUT_TASK} build is asked on {CUTOUT_PATH}")
+            if cuts and not cutout:
+                raise BadInput(f"a cutout build answers the pool's cutout path alone; {PREDICT_PATH} is refused "
+                               "for it (D386)")
             if enhance and (not enhances or ask is not None or speech or sound):
                 raise BadInput(f"this build cleans no recording: only an {ENHANCE_TASK} build is asked on "
                                f"{ENHANCE_PATH}")
@@ -5879,8 +6107,8 @@ class Server:
                 raise BadInput("this build answers no questions in words")
             shape = (build.entry["answers"]["inputs"] if answering
                      else build.entry.get("speech" if speech else "sounds" if sound
-                                          else "enhancements" if enhance else "inputs"))
-            checked = checked_inputs(inputs, shape or {}, speaking=speech, enhancing=enhance)
+                                          else "enhancements" if enhance else "cutouts" if cutout else "inputs"))
+            checked = checked_inputs(inputs, shape or {}, speaking=speech, enhancing=enhance, cutting=cutout)
             if not answering and build.entry.get("task") == TEXT_TO_VIDEO:
                 return self._clip(build, checked, gone, deadline, progress)
             size = None if answering else _size(checked)
@@ -5934,6 +6162,11 @@ class Server:
                     # one its build could not clean by its deadline is refused before it starts.
                     enhance_fits(build.pipeline, checked["audio"], deadline - self.clock())
                     reader = enhance_beside(checked["audio"])
+                if cutout:
+                    # A picture cut out is decoded, given its alpha and written inside the request,
+                    # beside the build, at its own size (D386).
+                    sent = inputs.get("image") if isinstance(inputs, dict) else None
+                    reader = cutout_beside(checked["image"], len(sent) if isinstance(sent, str) else 0)
                 began, before, answered = self._start_request(build, gone, deadline, size, references,
                                                               pixels if references or answering else None,
                                                               beside=reader), None, False
@@ -6514,7 +6747,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             if self.path == UNLOAD_PATH:
                 self._unload()
                 return
-            if self.path not in (PREDICT_PATH, SPEECH_PATH, SOUND_PATH, ENHANCE_PATH):
+            if self.path not in (PREDICT_PATH, SPEECH_PATH, SOUND_PATH, ENHANCE_PATH, CUTOUT_PATH):
                 self._send(404, {"error": {"message": "not found"}})
                 return
             try:
@@ -6534,6 +6767,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                 self._send(400, {"error": {"message": "send `model` and `inputs`"}})
                 return
             speech, sound, enhance = self.path == SPEECH_PATH, self.path == SOUND_PATH, self.path == ENHANCE_PATH
+            cutout = self.path == CUTOUT_PATH
             inputs = body.get("inputs")
             read_as = False
             if speech and isinstance(inputs, dict) and "read_as" in inputs:
@@ -6548,8 +6782,8 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                     return
                 body = {**body, "inputs": inputs}
             if body.get("progress") is True:
-                if speech or sound or enhance:
-                    which = "speech" if speech else "sound" if sound else "enhancement"
+                if speech or sound or enhance or cutout:
+                    which = "speech" if speech else "sound" if sound else "enhancement" if enhance else "cutout"
                     self._send(400, {"error": {"message": f"the {which} path answers whole: no `progress`",
                                                "type": "bad_input"}})
                     return
@@ -6566,7 +6800,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                     body["model"], lambda: server.predict(body["model"], body.get("inputs"), self.gone,
                                                           body.get("ask"), deadline_s=body.get("deadline_s"),
                                                           speech=speech, run_limit=run_limit_of(said_limit),
-                                                          sound=sound, enhance=enhance))
+                                                          sound=sound, enhance=enhance, cutout=cutout))
             self._send(status, answer)
             del answer
             if ran_and_failed:

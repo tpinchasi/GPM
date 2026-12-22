@@ -252,6 +252,9 @@ VIDEO_TO_AUDIO = "video-to-audio"
 #: alone, by translation (D358) — never on `predict`, so its bounds and switch are held on
 #: one path (D359).
 ENHANCE_AUDIO = "enhance-audio"
+#: The pytorch task that cuts a picture's foreground out (D386): served on the pool's own cutout
+#: path alone, by translation — never on `predict`, so its bounds and switch are held on one path.
+IMAGE_MATTING = "image-matting"
 #: The most a container build's `example` input may be, written out (D331): one small input,
 #: kept in the pool's file and sent once to each rented machine before it serves.
 MOST_EXAMPLE_BYTES = 64 * 1024
@@ -636,9 +639,9 @@ class Variant(BaseModel):
     #: text-to-image build's too, asked in OpenAI's format and translated to its `predict`. `video`
     #: is a hosted API's (D340): a `pytorch` text-to-video build serves it by its task. `sound` is a
     #: `pytorch` text-to-audio build's alone (D346), served by its task; `enhance` a `pytorch`
-    #: enhance-audio build's alone (D358).
+    #: enhance-audio build's alone (D358); `cutout` a `pytorch` image-matting build's alone (D386).
     serves: Optional[list[Literal["chat", "embed", "transcribe", "rerank", "predict", "image", "speech",
-                                  "realtime", "video", "sound", "enhance"]]] = None
+                                  "realtime", "video", "sound", "enhance", "cutout"]]] = None
     #: What it accepts besides text (D143). Three-valued, like `enforces_schema`: unset states
     #: nothing, and the build may still be sent a picture when none that lists one is free; a
     #: list refuses what it leaves out. A build that transcribes takes audio without saying so.
@@ -813,6 +816,16 @@ class Variant(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _cutout_is_a_cutout_builds_to_say(self) -> "Variant":
+        # A picture's foreground cut out is a `pytorch` image-matting build's alone (D386): no
+        # hosted API the pool speaks serves it, and a picture is never sent to one by this path.
+        if self.serves is not None and "cutout" in self.serves and not (
+                self.engine == PYTORCH_ENGINE and self.task == IMAGE_MATTING):
+            raise ValueError(f"{self.tag!r}: `serves: [cutout]` is a pytorch image-matting build's (D386); "
+                             "no hosted API the pool speaks cuts a picture out")
+        return self
+
+    @model_validator(mode="after")
     def _thinking_is_a_chat_builds(self) -> "Variant":
         if self.thinking is not None and "chat" not in self.kinds():
             raise ValueError(f"{self.tag!r}: `thinking` is a chat build's (D187); this one does not serve chat")
@@ -865,6 +878,10 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: a pytorch enhance-audio build serves `[enhance]` alone "
                                  "(D359): never `predict`, so its bounds and its switch are held on its one "
                                  "path")
+        elif self.engine == PYTORCH_ENGINE and self.task == IMAGE_MATTING:
+            if self.serves is not None and set(self.serves) != {"cutout"}:
+                raise ValueError(f"{self.tag!r}: a pytorch image-matting build serves `[cutout]` alone (D386): "
+                                 "never `predict`, so its bounds and its switch are held on its one path")
         elif self.serves is not None and set(self.serves) != {"predict"} and not (
                 self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE
                 and set(self.serves) in ({"predict", "image"}, {"predict", "image", "chat"})):
@@ -939,6 +956,9 @@ class Variant(BaseModel):
         if self.task == ENHANCE_AUDIO and (self.dtype != "float32" or self.variant is not None):
             raise ValueError(f"{self.tag!r}: an enhance-audio build loads in float32 and takes no `variant` "
                              "(D360): its network is GPM's own code, made in float32 from its one weights file")
+        if self.task == IMAGE_MATTING and (self.dtype != "float32" or self.variant is not None):
+            raise ValueError(f"{self.tag!r}: an image-matting build loads in float32 and takes no `variant` "
+                             "(D386): its network is built by its package and filled in float32 from its one weights file")
         given = [k for k in ("spec", "max_batch", "port", "start") if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are not a pytorch build's: the agent's own server prepares "
@@ -1040,6 +1060,9 @@ class Variant(BaseModel):
         if self.engine == PYTORCH_ENGINE and self.task == ENHANCE_AUDIO:
             # Asked on the pool's enhancement path alone, translated to the build's own (D358).
             return frozenset({"enhance"})
+        if self.engine == PYTORCH_ENGINE and self.task == IMAGE_MATTING:
+            # Asked on the pool's cutout path alone, translated to the build's own (D386).
+            return frozenset({"cutout"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
         # Anthropic's Messages format is chat alone (S12); every other build, chat and embeddings.
@@ -2046,6 +2069,36 @@ class EnhancementsConfig(BaseModel):
         return f"pool.enhancements.enabled is on, but {named} does not name this key's workload"
 
 
+class CutoutsConfig(BaseModel):
+    """A picture's foreground cut out (D386): asked on `POST /v1/images/cutout` and served by a
+    `pytorch` image-matting build. **Off unless the operator turns it on**, and then for the keys
+    `shared` and `workloads` name — the scope enhancements have (D358): it hands any key's picture
+    to the engine's picture decoder at the picture's own size. Nothing of a picture is kept or cached."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Whether a picture may be cut out at all.
+    enabled: bool = False
+    #: Whether the shared workload's keys — the app key and every named app key — may.
+    shared: bool = False
+    #: The workloads whose keys may, by name.
+    workloads: list[str] = Field(default_factory=list)
+    #: The most pixels a picture may say it has; one larger is refused `invalid_field`. The engine's
+    #: own bound (16 megapixels) still holds; the body's, `pool.max_request_mb`, is read first.
+    max_pixels: int = Field(default=16_000_000, ge=1, le=16_000_000)
+
+    def allows(self, workload: Optional[str]) -> bool:
+        """Whether a key of this workload (None: the shared one) may cut a picture out now."""
+        return self.enabled and (self.shared if workload is None else workload in self.workloads)
+
+    def why_off(self, workload: Optional[str]) -> str:
+        """The setting that keeps a key of this workload from it: said in the refusal."""
+        if not self.enabled:
+            return "pool.cutouts.enabled is off"
+        named = "pool.cutouts.shared" if workload is None else "pool.cutouts.workloads"
+        return f"pool.cutouts.enabled is on, but {named} does not name this key's workload"
+
+
 class VideoJobsConfig(BaseModel):
     """Video as a job (S25, D256, D257): accepted on `POST /v1/videos`, run off the request
     path by the router's job runner, its clip sealed to the app key that asked (D258) and kept
@@ -2155,6 +2208,8 @@ class PoolSettings(BaseModel):
     sounds: SoundsConfig = Field(default_factory=SoundsConfig)
     #: A recording made better (S29 (c), D358): off by default; who may, and how long a recording.
     enhancements: EnhancementsConfig = Field(default_factory=EnhancementsConfig)
+    #: A picture's foreground cut out (D386): off by default; who may, and how large a picture.
+    cutouts: CutoutsConfig = Field(default_factory=CutoutsConfig)
     #: Video as a job (S25): its limits per key, its runner and the store its clips are kept in.
     videos: VideoJobsConfig = Field(default_factory=VideoJobsConfig)
     #: How long one run of each of the shared workload's models may take on its engine (D314):

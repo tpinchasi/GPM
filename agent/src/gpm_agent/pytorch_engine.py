@@ -847,6 +847,9 @@ class PytorchFacts:
                 header = await modelhub.safetensors_header(spec["hub"], path, client=hub, revision=spec["revision"])
             except (httpx.HTTPError, httpx.InvalidURL, modelhub.HubRefused):
                 header = None
+            # A network's weights held to its own tensors before they move (D386): a variant of
+            # another layout is refused by name. A header the hub does not give is held on the machine.
+            pytorch_builds.check_layout(checked.task, checked.class_name, path, header, every_read=False)
             if path not in known:
                 known[path] = (pytorch_builds.loaded_bytes(header, spec["dtype"]) if header is not None else None, False)
             layouts[path] = pytorch_builds.int8_layout(header) if header is not None else None
@@ -1118,11 +1121,19 @@ class PytorchFacts:
         if sum(sizes[p] for p in texts_wanted) > pytorch_builds.MAX_JSON_TOTAL_BYTES:
             raise pytorch_builds.Refused(f"the repository's JSON files hold more than the check reads "
                                          f"({pytorch_builds.MAX_JSON_TOTAL_BYTES:,} bytes)")
-        if texts_wanted:
-            async for progress in modelhub.fetch(spec["hub"], self._models_dir, client=hub, only=texts_wanted,
-                                                 into=directory.name, revision=spec["revision"], mark_complete=False):
-                yield progress
-        texts = {p: (directory / p).read_bytes() for p in texts_wanted}
+        if pytorch_builds.texts_in_memory(spec["task"]):
+            # A task whose builds are their weights alone (D386): the JSON files the check reads —
+            # config.json, its `auto_map` among it — are read into memory and never written to the
+            # build's folder, which only ever holds the weights.
+            texts = {p: await modelhub.small_file(spec["hub"], p, client=hub, revision=spec["revision"],
+                                                  most=pytorch_builds.MAX_JSON_BYTES) for p in texts_wanted}
+        else:
+            if texts_wanted:
+                async for progress in modelhub.fetch(spec["hub"], self._models_dir, client=hub, only=texts_wanted,
+                                                     into=directory.name, revision=spec["revision"],
+                                                     mark_complete=False):
+                    yield progress
+            texts = {p: (directory / p).read_bytes() for p in texts_wanted}
         checked = pytorch_builds.check_repository(spec["task"], sizes, texts, variant=spec["variant"],
                                                   include=spec["include"], repository=spec["hub"])
         for path in set(texts_wanted) - set(checked.files):
@@ -1184,6 +1195,7 @@ class PytorchFacts:
                 for path in found.files:
                     if path.endswith(".safetensors"):
                         header = _local_header(directory / path)
+                        pytorch_builds.check_layout(found.task, found.class_name, path, header, every_read=True)
                         layouts[path] = pytorch_builds.int8_layout(header) if header is not None else None
                 pytorch_builds.check_quantized(spec.get("quantized"), layouts, every_read=True,
                                                modular=found.modular is not None)
@@ -1346,6 +1358,10 @@ class PytorchFacts:
                 builds[tag].update({"enhancements": task["enhancements"]["inputs"],
                                     "deadline_s": task["enhancements"]["deadline_s"],
                                     "marks": pytorch_builds.network_marks(spec["task"], checked.class_name)})
+            elif "cutouts" in task:
+                # A cutout build (D386): its cutout shape and no predict shape, so the server's
+                # /v1/predict has nothing to take — it is asked on its cutout path alone.
+                builds[tag].update({"cutouts": task["cutouts"]["inputs"], "deadline_s": task["cutouts"]["deadline_s"]})
             else:
                 builds[tag]["inputs"] = task["predict"]["inputs"]
             if task.get("deadline_s"):
@@ -1669,7 +1685,10 @@ class InstalledServer:
                                           "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')"
                                           "; importlib.util.find_spec('torchsde') and __import__('torchsde')"
                                           "; importlib.util.find_spec('semamba_torch')"
-                                          " and __import__('semamba_torch.inference')"],
+                                          " and __import__('semamba_torch.inference')"
+                                          "; importlib.util.find_spec('birefnet_torch')"
+                                          " and __import__('birefnet_torch.network')"
+                                          " and __import__('birefnet_torch.inference')"],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"

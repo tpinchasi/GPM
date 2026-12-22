@@ -349,6 +349,9 @@ _SPEECH_PATH = "/v1/audio/speech"
 _SOUND_PATH = "/v1/audio/generations"
 #: A recording made cleaner (S29): the pool's own path, a form as transcription's.
 _ENHANCE_PATH = "/v1/audio/enhancements"
+_CUTOUT_PATH = "/v1/images/cutout"
+#: What a cutout may answer: the picture with its mask as the alpha, or the mask alone.
+_CUTOUT_OUTPUTS = ("rgba", "mask")
 _REALTIME_PATH = "/v1/realtime"
 
 #: Transcription formats answered as plain text rather than JSON.
@@ -738,6 +741,21 @@ def _enhanced_from_response(response: httpx.Response) -> Enhanced:
                     seconds=_said(response, "X-GPM-Seconds", float),
                     sample_rate=_said(response, "X-GPM-Sample-Rate", int),
                     channels=_said(response, "X-GPM-Channels", int), **_facts(response))
+
+
+def _cutout_upload(model: str, image: bytes, output: str) -> dict[str, Any]:
+    """The form a cutout is posted as: `model` and `output` as fields, and the picture as a file —
+    held in memory, so a retry sends it again intact."""
+    if not isinstance(image, (bytes, bytearray)):
+        raise TypeError("cutout() takes the picture's own bytes (PNG, JPEG or WebP)")
+    if output not in _CUTOUT_OUTPUTS:
+        raise ValueError(f"output is one of {', '.join(_CUTOUT_OUTPUTS)}")
+    return {"data": {"model": model, "output": output}, "files": {"image": ("picture", bytes(image))}}
+
+
+def _cutout_from_response(response: httpx.Response) -> bytes:
+    response.raise_for_status()
+    return response.content
 
 
 def _named(data: bytes, name: Optional[str]) -> BinaryIO:
@@ -1349,6 +1367,19 @@ class PoolClient:
                                read_timeout_s=read_timeout_s, priority=priority, keep_on=keep_on,
                                substitute=substitute, cache=cache)
 
+    def cutout(self, image: bytes, *, model: str, output: str = "rgba", session_id: Optional[str] = None,
+               tag: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
+               substitute: Optional[bool] = None) -> bytes:
+        """A picture's foreground cut out (D386): `image` — the bytes of a PNG, JPEG or WebP, up to the
+        pool's `cutouts.max_pixels` — answered as PNG bytes at the picture's own size: the picture
+        with its background made transparent (`output="rgba"`, the default), or the mask alone in
+        one 8-bit channel (`output="mask"`). The pool must have `cutouts` on for this key. Nothing
+        is kept: no cache option is taken, and the pool keeps neither the picture nor the answer."""
+        upload = _cutout_upload(model, image, output)
+        headers = self._headers(session_id, priority, keep_on, substitute, tag=tag)
+        response = self._client.post(_CUTOUT_PATH, headers=headers, timeout=self._whole(model), **upload)
+        return _cutout_from_response(response)
+
     # --- video, as a job (S25, D256 to D259) ---
 
     def create_video(self, model: str, prompt: Optional[str] = None, *, seconds: Optional[int] = None,
@@ -1801,6 +1832,15 @@ class AsyncPoolClient:
                                      prompt=prompt, response_format=response_format, temperature=temperature,
                                      session_id=session_id, tag=tag, read_timeout_s=read_timeout_s, priority=priority,
                                      keep_on=keep_on, substitute=substitute, cache=cache)
+
+    async def cutout(self, image: bytes, *, model: str, output: str = "rgba", session_id: Optional[str] = None,
+                     tag: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
+                     substitute: Optional[bool] = None) -> bytes:
+        """See `PoolClient.cutout`."""
+        upload = _cutout_upload(model, image, output)
+        headers = await self._headers(session_id, priority, keep_on, substitute, tag=tag)
+        response = await self._client.post(_CUTOUT_PATH, headers=headers, timeout=await self._whole(model), **upload)
+        return _cutout_from_response(response)
 
     # --- video, as a job (S25, D256 to D259) ---
 

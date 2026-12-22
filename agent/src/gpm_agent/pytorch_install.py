@@ -117,6 +117,11 @@ IMPORTS_TORCHVISION += "; importlib.util.find_spec('torchsde') and __import__('t
 #: `enhance-audio`): imported with the modules a build loads from, so one that does not load beside
 #: its PyTorch is refused at its install, not at an enhancement build's load.
 IMPORTS_TORCHVISION += ("; importlib.util.find_spec('semamba_torch') and __import__('semamba_torch.inference')")
+#: And birefnet-torch (D386), BiRefNet's network for `image-matting`: its network and its picture
+#: helpers imported, so one whose torchvision operators do not load beside its PyTorch is refused at
+#: its install, not at a cutout build's load.
+IMPORTS_TORCHVISION += ("; importlib.util.find_spec('birefnet_torch') and __import__('birefnet_torch.network')"
+                        " and __import__('birefnet_torch.inference')")
 
 
 #: A pin's name, at the start of its line in a set's requirements (`name==version \`).

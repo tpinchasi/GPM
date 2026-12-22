@@ -895,7 +895,7 @@ async def test_a_linux_machine_takes_the_carried_cuda_set_where_its_glibc_card_a
     linux = on_linux(sets=None)
     release = await linux.latest(None)
     locked = await linux.choose(release.version)
-    assert (release.version, locked.system, locked.accelerator) == ("2.15.0.5", "linux", "cuda")
+    assert (release.version, locked.system, locked.accelerator) == ("2.15.0.6", "linux", "cuda")
     assert (locked.glibc, locked.driver_floor) == ("2.28", "580.65.06")
     assert (await on_linux(sets=None, arch="aarch64").choose("2.15.0.3")).platform == "aarch64"
     assert await on_linux(cards=(TURING,)).reasons_against(LINUX_SET) == [], "Turing, x86_64's floor, is taken"
@@ -1180,6 +1180,7 @@ def stand_ins(extra=()):
         ("voxcpm", "2.0.3"): "voxcpm-2.0.3-py3-none-any.whl",
         ("audioseal", "0.2.1"): "audioseal-0.2.1-py3-none-any.whl",
         ("semamba-torch", "0.1.0"): "semamba_torch-0.1.0-py3-none-any.whl",
+        ("birefnet-torch", "0.1.0"): "birefnet_torch-0.1.0-py3-none-any.whl",
         **{(name, "1.0"): f"{name.replace('-', '_')}-1.0-py3-none-any.whl" for name in extra},
     }
     asked = []
@@ -1199,7 +1200,7 @@ def test_the_tool_locks_one_set_from_one_index_and_writes_what_it_resolved():
     compile, files, asked = stand_ins()
     locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
     assert asked[0][0][0] == "torch==2.15.0" and asked[0][1:5] == ("macos", "aarch64", "14.0", "https://pypi.org/simple")
-    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 15 and locked["size_bytes"] == 15 * 10**8
+    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 16 and locked["size_bytes"] == 16 * 10**8
     assert locked["versions"]["torchvision"] == "0.29.2" and locked["release"] == "2.15.0"
     assert locked["versions"]["av"] == "19.0.2", "D264: PyAV, a clip's encoder, is asked for with the rest"
     assert "av" in asked[0][0]
@@ -1220,7 +1221,7 @@ LINUX_WHEELS = {
 MAC_PINS = {"torch": "2.15.0", "diffusers": "0.43.0", "transformers": "5.24.1", "safetensors": "0.8.0",
             "accelerate": "1.16.0", "scipy": "1.18.1", "sentencepiece": "0.2.3", "protobuf": "7.36.2", "pillow": "13.0.0",
             "torchvision": "0.29.2", "av": "19.0.2", "torchsde": "0.2.6", "voxcpm": "2.0.3", "audioseal": "0.2.1",
-            "semamba-torch": "0.1.0", "regex": "2026.11.25"}
+            "semamba-torch": "0.1.0", "birefnet-torch": "0.1.0", "regex": "2026.11.25"}
 
 
 def linux_stand_ins(runtime=("nvidia-cuda-runtime", "13.2.86"), *, resolves_from="2.31", moved=None, mac_only=()):
@@ -1544,15 +1545,41 @@ def test_the_network_package_set_adds_semamba_torch_by_digest_on_every_target_an
             assert locked["wheels"] == before["wheels"] + 1
             assert locked.get("devices") == before.get("devices"), "AMD's per-card wheels unchanged"
     assert TOOL.PACKAGES["semamba-torch"] == ("0.1.0", ()), "every dependency it declares is imported: none left out"
+
+
+#: birefnet-torch 0.1.0's one wheel on PyPI, as PyPI gives its digest (D386).
+BIREFNET_WHEEL = "9284c336b82e214110ec0e32661dd6f7e53d1bffc200e835884b5041f15cbeb6"
+
+
+def test_the_cutout_network_package_set_adds_birefnet_torch_by_digest_on_every_target_and_moves_nothing():
+    """D386, by D240's rule: 2.15.0.6 is 2.15.0.5 with birefnet-torch 0.1.0 — BiRefNet's network,
+    outside GPM (D363's rule) — pinned to its published wheel's digest; on the Mac's, CUDA's and
+    ROCm's sets alike, nothing that was there moved and nothing else added (what it declares, torch
+    and torchvision, the sets held already). The newest set is chosen like any other."""
+    sets = ROOT / "agent/src/gpm_agent/pytorch_sets"
+    for target in ("macos-aarch64-mps", "linux-x86_64-cuda", "linux-aarch64-cuda", "linux-x86_64-rocm"):
+        for python in ("3.11", "3.12", "3.13", "3.14"):
+            before = json.loads((sets / f"pytorch-2.15.0.5-py{python}-{target}.json").read_text())
+            locked = json.loads((sets / f"pytorch-2.15.0.6-py{python}-{target}.json").read_text())
+            old, new = (TOOL.V.parse_compiled(s["requirements"]) for s in (before, locked))
+            assert {k: new.get(k) for k in old} == old, (target, python)
+            assert set(new) - set(old) == {"birefnet-torch"}, (target, python)
+            assert new["birefnet-torch"] == ("0.1.0", {BIREFNET_WHEEL}), (target, python)
+            assert locked["release"] == "2.15.0.6" and locked["versions"]["birefnet-torch"] == "0.1.0"
+            assert locked["wheels"] == before["wheels"] + 1
+            assert locked.get("devices") == before.get("devices"), "AMD's per-card wheels unchanged"
+    assert TOOL.PACKAGES["birefnet-torch"] == ("0.1.0", ()), "every dependency it declares is imported: none left out"
     mac = pytorch_install.PytorchSource(Target(MACOS, "arm64"), python="3.12", macos=lambda: "15.1")
-    assert mac.latest_here() == "2.15.0.5"
+    assert mac.latest_here() == "2.15.0.6"
 
 
 def test_an_install_is_refused_where_the_network_package_does_not_import():
     argv = pytorch_install.check_argv(pathlib.Path("/v"))[-1]
-    assert "__import__('semamba_torch.inference')" in argv
     source = (ROOT / "agent/src/gpm_agent/pytorch_engine.py").read_text()
-    assert "__import__('semamba_torch.inference')" in source, "checked again before the server starts"
+    for imported in ("__import__('semamba_torch.inference')", "__import__('birefnet_torch.network')",
+                     "__import__('birefnet_torch.inference')"):
+        assert imported in argv, imported
+        assert imported in source, f"{imported}: checked again before the server starts"
 
 
 def test_an_install_is_refused_where_torchsde_does_not_import():

@@ -549,6 +549,25 @@ async def _first_bytes(client: httpx.AsyncClient, url: str, start: int, count: i
     return found if len(found) == count else None
 
 
+async def small_file(repo: str, path: str, *, client: httpx.AsyncClient, revision: str, most: int) -> bytes:
+    """One small file of a repository at a commit, read into memory and never written to disk — a
+    JSON file a check reads and the build never holds (D386). Read no further than `most` bytes:
+    one longer is refused, as is any answer but the file."""
+    url = f"{_endpoint()}/{repo}/resolve/{checked_revision(revision)}/{path}"
+    response = await _send(client, url, stream=True, timeout=60)
+    async with contextlib.aclosing(response):
+        if response.status_code in (401, 403) and _same_host(str(response.url), _endpoint()):
+            raise HubRefused(f"the hub refused {path} of {repo} ({response.status_code}); {_refused_for(response)}")
+        if response.status_code != 200:
+            raise HubRefused(f"fetching {path} from {repo} returned {response.status_code}")
+        found = bytearray()
+        async for chunk in response.aiter_bytes(_CHUNK):
+            found += chunk
+            if len(found) > most:
+                raise HubRefused(f"{path} of {repo} is larger than the {most:,} bytes the check reads")
+    return bytes(found)
+
+
 async def safetensors_header(repo: str, path: str, *, client: httpx.AsyncClient, revision: str) -> Optional[bytes]:
     """The JSON header a safetensors file starts with, at a commit — what its tensors are, never
     the tensors (D238): its first eight bytes say the header's length, and a second range reads

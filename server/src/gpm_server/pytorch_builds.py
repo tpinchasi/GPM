@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import dataclasses
 import fnmatch
+import hashlib
 import json
 import re
 from functools import lru_cache
@@ -165,9 +166,70 @@ def _networks(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def tolerates_code(task: str) -> bool:
     """Whether a repository holding Python files may still be a build of `task`: only a task of
-    networks (D360), whose builds fetch their config and weights alone, never a
-    `.py` file, and whose server reads no code from a build's folder."""
+    networks (D360, D386), whose builds fetch their config and weights alone — or their weights
+    alone — never a `.py` file, and whose server reads no code from a build's folder."""
     return bool(_networks(tasks().get(task) or {}))
+
+
+def weights_only(network: Mapping[str, Any]) -> bool:
+    """Whether a network's build is its weights alone (D386): its package builds it with fixed
+    settings, so no config is fetched. Its repository's config.json is read by the
+    check as data, to tell the network by its `architectures`, and never fetched."""
+    return "config" in network and network["config"] is None
+
+
+def texts_in_memory(task: str) -> bool:
+    """Whether the JSON files a build's check reads are read into memory alone, never written to the
+    build's folder (D386): for a task whose networks are their weights alone, whose folder holds
+    nothing but the weights — its repository's config.json, `auto_map` and all, never on the machine."""
+    networks = _networks(tasks().get(task) or {})
+    return bool(networks) and all(weights_only(network) for network in networks.values())
+
+
+def tensor_layout(header: bytes | str) -> Optional[tuple[int, str]]:
+    """A safetensors file's tensors, by name and shape alone (their types aside: a network's weights
+    may be published in float16 or float32): how many, and the sha256 of their sorted list as JSON
+    (`[["name", [shape]], …]`, no spaces) — what a network's `layout` on the task says (D386). None
+    where the header is not one this reads."""
+    try:
+        parsed = json.loads(header)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    if not isinstance(parsed, dict) or len(parsed) > MAX_TENSORS + 1:
+        return None
+    tensors = []
+    for name, entry in parsed.items():
+        if name == "__metadata__":
+            continue
+        shape = entry.get("shape") if isinstance(entry, dict) else None
+        if not isinstance(shape, list) or not all(isinstance(n, int) and not isinstance(n, bool) for n in shape):
+            return None
+        tensors.append((name, shape))
+    listed = json.dumps(sorted(tensors), separators=(",", ":"))
+    return len(tensors), hashlib.sha256(listed.encode()).hexdigest()
+
+
+def check_layout(task: str, class_name: str, path: str, header: Optional[bytes | str], *, every_read: bool) -> None:
+    """A network's weights file held to the tensors the network has (D386), where its task says
+    them (`layout`: their count and `tensor_layout`'s digest): a file of another layout — a variant
+    of the network built otherwise — is refused by name. Before the weights move, a header the hub
+    did not give is let through; on the machine (`every_read`) it refuses the build. Nothing for a
+    file or a network the task says no layout of."""
+    network = _networks(tasks().get(task) or {}).get(class_name)
+    expected = network.get("layout") if isinstance(network, dict) else None
+    if not isinstance(expected, dict) or path not in (network.get("weights") or ()):
+        return
+    if header is None:
+        if every_read:
+            raise Refused(f"{shown(path, _PLAIN_PATH)}'s header could not be read, so its tensors could not be held "
+                          f"to the network {class_name}'s")
+        return
+    found = tensor_layout(header)
+    if found != (expected["tensors"], expected["sha256"]):
+        held = f"it holds {found[0]}" if found is not None else "its header is not one the check reads"
+        raise Refused(f"{shown(path, _PLAIN_PATH)} is not the network {class_name}'s: its tensors are not the "
+                      f"{expected['tensors']} the network has, by name and shape ({held}) — a variant of another "
+                      "layout is another network")
 
 
 def network_marks(task: str, class_name: str) -> bool:
@@ -501,11 +563,31 @@ def check_tree(task: str, root: Path, *, variant: Optional[str] = None,
             if sum(len(text) for text in texts.values()) + size > MAX_JSON_TOTAL_BYTES:
                 raise Refused(f"the build's JSON files hold more than the check reads ({MAX_JSON_TOTAL_BYTES:,} bytes)")
             texts[relative] = path.read_bytes()
-    checked = check_repository(task, files, texts, variant=variant, include=include, repository=repository)
+    alone = _weights_alone(task, files)
+    if alone is not None:
+        # A network's weights alone (D386): the hub's listing was told by its config.json, which
+        # was never fetched; on the machine the tree is held to be exactly that network's weights.
+        checked = _check_network(task, tasks()[task], alone, files, texts, variant, include)
+    else:
+        checked = check_repository(task, files, texts, variant=variant, include=include, repository=repository)
     extra = sorted(set(files) - set(checked.files))
     if extra:
         raise Refused(f"{shown(extra[0], _PLAIN_PATH)} is not one of the files the task fetches")
     return checked
+
+
+def _weights_alone(task: str, files: Mapping[str, int]) -> Optional[str]:
+    """The network a build's fetched tree is of where that network's build is its weights alone
+    (D386) — the tree holds no config.json or index, and exactly one such network of the task has
+    its every weights file there — else None, and the tree is checked as any other."""
+    spec = tasks().get(task) or {}
+    if "config.json" in files or "model_index.json" in files or MODULAR_INDEX in files:
+        return None
+    found = [name for name, network in _networks(spec).items()
+             if weights_only(network) and set(network["weights"]) <= set(files)]
+    if len(found) > 1:
+        raise Refused("the build's files are the weights of more than one of the task's networks")
+    return found[0] if found else None
 
 
 def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> tuple[str, str]:
@@ -542,11 +624,16 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
                 if isinstance(package, dict):
                     return task, package["model"]
         # A network of the task's (D360): its config.json names no class,
-        # and is told by the settings objects the task says it holds.
+        # and is told by the settings objects the task says it holds — or, for a network whose
+        # build is its weights alone (D386), by its `architectures` naming it, read as data.
+        named = config.get("architectures") if isinstance(config, dict) else None
         for task, spec in tasks().items():
             for name, network in _networks(spec).items():
-                if isinstance(config, dict) and all(isinstance(config.get(key), dict)
-                                                    for key in network.get("recognised_by") or ("",)):
+                if weights_only(network):
+                    if isinstance(named, list) and network.get("architecture") in named:
+                        return task, name
+                elif isinstance(config, dict) and all(isinstance(config.get(key), dict)
+                                                      for key in network.get("recognised_by") or ("",)):
                     return task, name
         names = config.get("architectures") if isinstance(config, dict) else None
         for name in names if isinstance(names, list) else []:
@@ -785,7 +872,9 @@ def _check_network(task: str, spec: dict[str, Any], class_name: str, files: Mapp
     network = _networks(spec)[class_name]
     if variant is not None:
         raise Refused("a network's build takes no variant")
-    needed = [network["config"], *network["weights"]]
+    # A network whose build is its weights alone (D386) fetches no config: its repository's
+    # config.json — its `auto_map` among it — was read only to tell the network, and nothing reads it.
+    needed = [*network["weights"]] if weights_only(network) else [network["config"], *network["weights"]]
     if network.get("resynthesises"):
         needed += WATERMARK_FILES
     for path in needed:
@@ -800,9 +889,10 @@ def _check_network(task: str, spec: dict[str, Any], class_name: str, files: Mapp
     for path in needed:
         if path.endswith(".json"):
             _check_classes(_read(json_texts, path), path)
-    config = _read(json_texts, network["config"])
-    if not isinstance(config, dict) or not set(config) <= set(network.get("config_keys") or ()):
-        raise Refused(f"the network's {shown(network['config'], _PLAIN_PATH)} holds settings it is not built from")
+    if not weights_only(network):
+        config = _read(json_texts, network["config"])
+        if not isinstance(config, dict) or not set(config) <= set(network.get("config_keys") or ()):
+            raise Refused(f"the network's {shown(network['config'], _PLAIN_PATH)} holds settings it is not built from")
     chosen = {path: int(files[path]) for path in needed}
     return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()),
                    components=(), file_sizes=tuple(sorted(chosen.items())))
