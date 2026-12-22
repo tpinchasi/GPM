@@ -168,7 +168,7 @@ error with nothing sent; a client that cannot ask is refused. The model has no `
 ## 8. The operator's best model, by operation and language (stage 3, built)
 
 - **What the pool says** (app contract §3): `GET /pool/status` names each of the key's models with
-  what it does (`models: {name: {kinds, inputs, languages?, ready, best_for?}}`) and the operator's
+  what it does (`models: {name: {kinds, inputs, outputs, languages?, ready, best_for?}}`, D389) and the operator's
   choice per operation (`best_for: {kind: [language or "default"]}` on each chosen model; `best:
   {kind: {default, by_language}}`, naming none). For a workload's key, the workload's models and its
   best; for an app key, the pool's (`pool.best`, hosts-routing-capacity.md §3.2). Of an operator's

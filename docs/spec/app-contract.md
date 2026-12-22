@@ -757,36 +757,58 @@ response headers are never relayed, to anyone: the router alone says which brows
 - Off loopback the listener additionally requires TLS — a bearer key over plain HTTP is a
   published key. Its certificate may be a private CA's: the SDK trusts one it is given (§4).
 
-**What each model does, and which the operator chose** (D345, D350, D351, D362; an
+**What each model does, and which the operator chose** (D345, D350, D351, D362, D389; an
 addition — the contract version is unchanged). `GET /pool/status`, with an app key or a workload's,
 says of the key's own models — the pool's set, or the workload's — and never which host holds one:
 
 ```json
 "models": {
-  "picture-model": {"kinds": ["image"], "inputs": [], "languages": ["en"], "ready": true,
-                    "best_for": {"image": ["default"]}},
-  "listener-he":   {"kinds": ["transcribe"], "inputs": ["audio"], "languages": ["he"], "ready": false,
-                    "best_for": {"transcribe": ["he"]}}
+  "picture-model": {"kinds": ["image"], "inputs": ["text"], "outputs": ["image"], "languages": ["en"],
+                    "ready": true, "best_for": {"image": ["default"]}},
+  "listener-he":   {"kinds": ["transcribe"], "inputs": ["audio"], "outputs": ["text"], "languages": ["he"],
+                    "ready": false, "best_for": {"transcribe": ["he"]}},
+  "clip-model":    {"kinds": ["predict", "video"], "inputs": ["image", "text"],
+                    "outputs": ["prediction", "video_with_sound"], "ready": true}
 },
 "best": {
-  "image":      {"default": {"inputs": [], "input_languages": ["en"], "ready": true, "choice": 2, "choices": 2},
+  "image":      {"default": {"inputs": ["text"], "input_languages": ["en"], "ready": true, "choice": 2,
+                             "choices": 2},
                  "by_language": {}},
   "transcribe": {"default": null,
                  "by_language": {"he": {"inputs": ["audio"], "input_languages": ["he"], "ready": false,
                                         "choice": 1, "choices": 1}}},
   "video":      {"default": null, "by_language": {},
-                 "by_input": {"text":  {"default": {"inputs": [], "input_languages": null, "ready": true,
+                 "by_input": {"text":  {"default": {"inputs": ["text"], "input_languages": null, "ready": true,
                                                     "choice": 1, "choices": 1}, "by_language": {}},
-                              "image": {"default": {"inputs": ["image"], "input_languages": null, "ready": false,
-                                                    "choice": 1, "choices": 2}, "by_language": {}}}}
+                              "image": {"default": {"inputs": ["image", "text"], "input_languages": null,
+                                                    "ready": false, "choice": 1, "choices": 2},
+                                        "by_language": {}}}}
 }
 ```
 
-- `kinds`: what the model's builds that this pool could hold serve (`serves`); `inputs`: what they
-  take besides text, by the catalog's word (a build that transcribes takes `audio`; for a model that
-  makes clips, `image` says it makes one from a picture — to start from, or reference pictures to
-  draw from where its engine takes them, D388; a job with what it cannot take is `400
-  input_not_accepted`); `languages`: the languages their input
+- `kinds`: what the model's builds that this pool could hold serve (`serves`).
+- `inputs`: what they take (D389), of `text`, `image`, `audio`, `video`: `text` where a build takes
+  words (it serves chat, embeddings, ranking, pictures, speech, sound, clips or a live session); what
+  its catalog entry says it takes (`inputs`, D143 — for a model that makes clips, `image` says it
+  makes one from a picture, to start from or reference pictures to draw from where its engine takes
+  them, D388); and what its kind takes by itself — `audio` to transcription, enhancement and a live
+  session, `image` to a cutout, `video` to a build that gives a finished clip sound (its source), and
+  to a prediction what its build declares (an ONNX build's `as: image` inputs; a `pytorch` build's
+  prompt, `text`). A job with what a model cannot take is `400 input_not_accepted`, judged by the
+  catalog's `inputs` as ever: `text` here never makes a build take a picture or a recording its
+  entry leaves out. Never a word only a job carries (`reference_images`, `speech_track`,
+  `source_video`, `no_sound`).
+- `outputs`: what they give back (D389), by the kinds they serve — `text` (chat, transcription, a
+  live session), `embedding` (embeddings), `ranking` (ranking), `image` (pictures, cutouts), `speech`
+  (speech, a live session, and an enhancement: a recording of speech, cleaned), `sound` (sound),
+  `prediction` (prediction), and for clips `video` or `video_with_sound`. A clip is said
+  `video_with_sound` where its build's catalog entry says `makes_sound: true`, and always for a
+  build that gives a finished clip sound; else `video`. A model whose clips carry sound is said
+  `video_with_sound` alone even where a job may ask its build for a clip without sound (`sound:
+  false`, D376): whether a build takes that only its engine can say, and the status speaks from the
+  catalog. Builds of one model that differ are each said: a model with a silent build and one that
+  makes sound says both.
+- `languages`: the languages their input
   is in, only where every build says (`languages` in the catalog); `ready`: whether a ready machine
   or hosted API the key may use holds it now — a hosted API its
   provider said is out of money does not count until that mark is cleared (**Money is back**, or — a
@@ -798,7 +820,7 @@ says of the key's own models — the pool's set, or the workload's — and never
   `source_video`). Only on a model the key may use. Where the operator wrote an ordered list, only
   the list's answer now carries it: its first ready model, or its first where none is ready.
 - `best`: the same choice, said by operation and language **without a model's name**, each entry
-  with what its model takes and whether it is ready: what an app that knows only what it wants done
+  with what its model takes (its `inputs`, as `models` says them) and whether it is ready: what an app that knows only what it wants done
   reads — "write the prompt in English" where `input_languages` says so — and its place in the
   operator's list (`choice` of `choices`: 2 of 2 is the second choice, the first not being ready).
   Video chosen by input says the same per input under `by_input`, its `default` null and

@@ -210,12 +210,15 @@ def status(pool, key=APP_KEY):
 def test_the_status_says_what_each_model_does_and_never_which_host_holds_it(pool):
     models = status(pool)["models"]
     assert set(models) == set(CATALOG)
-    assert models["vision"]["kinds"] == ["chat", "embed"] and models["vision"]["inputs"] == ["image"]
-    assert models["chat"]["inputs"] == [] and "languages" not in models["chat"]
+    assert models["vision"]["kinds"] == ["chat", "embed"] and models["vision"]["inputs"] == ["image", "text"]
+    assert models["vision"]["outputs"] == ["embedding", "text"]
+    assert models["chat"]["inputs"] == ["text"] and "languages" not in models["chat"]
     assert models["listener"]["kinds"] == ["transcribe"] and models["listener"]["inputs"] == ["audio"]
+    assert models["listener"]["outputs"] == ["text"]
     assert models["listener-he"]["languages"] == ["he"]
     # The hosted API here answers nothing, so its model is not ready.
-    assert models["picture"] == {"kinds": ["image"], "inputs": [], "languages": ["en"], "ready": False,
+    assert models["picture"] == {"kinds": ["image"], "inputs": ["text"], "outputs": ["image"], "languages": ["en"],
+                                 "ready": False,
                                  "best_for": {"image": ["default"]}}
     assert models["chat"]["ready"] is True and models["listener"]["ready"] is True
     assert models["listener"]["best_for"] == {"transcribe": ["default"]}
@@ -231,9 +234,11 @@ FIRST = {"choice": 1, "choices": 1}
 def test_the_best_per_operation_is_said_by_language_without_a_models_name(pool):
     best = status(pool)["best"]
     assert best == {
-        "chat": {"default": {"inputs": [], "input_languages": None, "ready": True, **FIRST},
-                 "by_language": {"ar": {"inputs": ["image"], "input_languages": None, "ready": True, **FIRST}}},
-        "image": {"default": {"inputs": [], "input_languages": ["en"], "ready": False, **FIRST}, "by_language": {}},
+        "chat": {"default": {"inputs": ["text"], "input_languages": None, "ready": True, **FIRST},
+                 "by_language": {"ar": {"inputs": ["image", "text"], "input_languages": None, "ready": True,
+                                        **FIRST}}},
+        "image": {"default": {"inputs": ["text"], "input_languages": ["en"], "ready": False, **FIRST},
+                  "by_language": {}},
         "transcribe": {"default": {"inputs": ["audio"], "input_languages": None, "ready": True, **FIRST},
                        "by_language": {"he": {"inputs": ["audio"], "input_languages": ["he"], "ready": True,
                                               **FIRST}}},
@@ -266,7 +271,7 @@ def test_a_workloads_key_sees_its_own_models_and_best(pool):
     assert said["models"]["vision"]["best_for"] == {"chat": ["default"]}
     # Its own chat entry over the pool's; the pool's others name models it does not serve.
     assert set(said["best"]) == {"chat"} and said["best"]["chat"]["by_language"] == {}
-    assert said["best"]["chat"]["default"]["inputs"] == ["image"]
+    assert said["best"]["chat"]["default"]["inputs"] == ["image", "text"]
     # No machine of its own yet, and not borrowing: the shared workload's ready Mac is not its.
     assert said["models"]["vision"]["ready"] is False and said["best"]["chat"]["default"]["ready"] is False
     pool.database.execute("UPDATE hosts SET workload = 'research', updated_at = ? WHERE host_id = 'mac'",
@@ -397,7 +402,7 @@ def down(pool, *hosts):
 def test_the_first_ready_model_of_a_list_is_the_answer(ranked):
     said = status(ranked)
     best, models = said["best"]["chat"], said["models"]
-    assert best["default"] == {"inputs": [], "input_languages": None, "ready": True, "choice": 1, "choices": 2}
+    assert best["default"] == {"inputs": ["text"], "input_languages": None, "ready": True, "choice": 1, "choices": 2}
     assert best["by_language"]["he"]["choice"] == 1
     assert models["big"]["best_for"] == {"chat": ["default"]} and models["tiny"]["best_for"] == {"chat": ["he"]}
     assert "best_for" not in models["small"], "a model behind a ready one is no answer now"
@@ -407,13 +412,13 @@ def test_the_first_ready_model_of_a_list_is_the_answer(ranked):
 def test_with_the_first_not_ready_the_next_ready_one_is(ranked):
     down(ranked, "rig")
     said = status(ranked)
-    assert said["best"]["chat"]["default"] == {"inputs": [], "input_languages": None, "ready": True,
+    assert said["best"]["chat"]["default"] == {"inputs": ["text"], "input_languages": None, "ready": True,
                                                "choice": 2, "choices": 2}
     assert said["models"]["small"]["best_for"] == {"chat": ["default"]} and "best_for" not in said["models"]["big"]
     down(ranked, "pi")
     said = status(ranked)
     # Hebrew's list: tiny is down, and so is big behind it: none ready, so the first.
-    assert said["best"]["chat"]["by_language"]["he"] == {"inputs": [], "input_languages": None, "ready": False,
+    assert said["best"]["chat"]["by_language"]["he"] == {"inputs": ["text"], "input_languages": None, "ready": False,
                                                          "choice": 1, "choices": 2}
     assert said["models"]["tiny"]["best_for"] == {"chat": ["he"]}
 
@@ -436,7 +441,7 @@ def test_a_workloads_key_reads_its_list_kept_to_its_models_without_a_name(ranked
                             (time.time() + 1,))
     ranked.loop.run(ranked.state.registry.refresh())
     said = status(ranked, key)
-    assert said["best"] == {"chat": {"default": {"inputs": [], "input_languages": None, "ready": True,
+    assert said["best"] == {"chat": {"default": {"inputs": ["text"], "input_languages": None, "ready": True,
                                                  "choice": 1, "choices": 1}, "by_language": {}}}
     assert said["models"]["small"]["best_for"] == {"chat": ["default"]}
     assert not any(name in json.dumps(said["best"]) for name in ("big", "small", "tiny"))
@@ -556,11 +561,11 @@ def clips(monkeypatch):
 
 def test_the_status_says_video_by_input_without_a_models_name(clips):
     said = status(clips)
-    unready = {"inputs": [], "input_languages": None, "ready": False}
+    unready = {"inputs": ["text"], "input_languages": None, "ready": False}
     assert said["best"]["video"] == {
         "default": None, "by_language": {},
         "by_input": {"text": {"default": {**unready, "choice": 1, "choices": 1}, "by_language": {}},
-                     "image": {"default": {**unready, "inputs": ["image"], "choice": 1, "choices": 2},
+                     "image": {"default": {**unready, "inputs": ["image", "text"], "choice": 1, "choices": 2},
                                "by_language": {}}}}
     assert said["models"]["stills"]["best_for"] == {"video": {"image": ["default"]}}
     assert said["models"]["words"]["best_for"] == {"video": {"text": ["default"]}}

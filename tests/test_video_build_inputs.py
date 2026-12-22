@@ -103,9 +103,9 @@ def test_a_speech_track_and_no_sound_stay_the_engines_to_say():
 
 def test_the_status_says_a_clip_build_takes_pictures_where_its_entry_says(monkeypatch):
     with clip_pool(monkeypatch, clipper=SAYS_PICTURES) as pool:
-        assert status_models(pool)["clips"]["inputs"] == ["image"]
+        assert status_models(pool)["clips"]["inputs"] == ["image", "text"]
     with clip_pool(monkeypatch) as pool:
-        assert status_models(pool)["clips"]["inputs"] == [], "unset says nothing"
+        assert status_models(pool)["clips"]["inputs"] == ["text"], "unset says nothing of pictures (D389: words)"
 
 
 def test_a_build_saying_pictures_takes_a_start_picture_and_references(monkeypatch):
@@ -158,7 +158,7 @@ def test_a_hosted_clip_build_saying_pictures_takes_a_start_picture_and_reference
     monkeypatch.setattr(test_hosted_video, "CATALOG", catalog)
     picture = data_url(png_header())
     with hosted_pool(monkeypatch, url) as pool:
-        assert status_models(pool)["gem-clip"]["inputs"] == ["image"]
+        assert status_models(pool)["gem-clip"]["inputs"] == ["image", "text"]
         for fields in ({"input_reference": picture}, {"reference_images": [picture, picture]}):
             started = hosted_start(pool, **fields)
             assert started.status_code == 202, (fields, started.text)

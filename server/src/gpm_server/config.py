@@ -729,6 +729,38 @@ class Variant(BaseModel):
     #: build; a hosted model that takes no `reasoning_effort` refuses it, and `on` is refused by a
     #: build that cannot think — set it only where the build is known to take it.
     thinking: Optional[Literal["on", "off"]] = None
+    #: Whether the clips a build makes carry sound (D389): a description, said in `GET /pool/status`
+    #: as what the model gives back (`video_with_sound`, else `video`), and read by nothing that
+    #: routes. Only on a build that makes clips — a `pytorch` text-to-video build, a hosted build
+    #: that serves `video` — and on a container video-to-audio build, whose clips always carry
+    #: sound, as `true` alone. Unset: `video`, as `false`.
+    makes_sound: Optional[bool] = None
+
+    @field_validator("makes_sound", mode="before")
+    @classmethod
+    def _makes_sound_as_a_yes_or_no(cls, value: Any) -> Any:
+        # JSON's `true` or `false` (D389): a quoted `"true"` is a mistake, not a clip's sound.
+        if value is not None and not isinstance(value, bool):
+            raise ValueError("makes_sound is true or false, written as one")
+        return value
+
+    @model_validator(mode="after")
+    def _makes_sound_is_a_clip_builds(self) -> "Variant":
+        # Said only of a build that makes clips (D389); every other build's output is its kind's.
+        if self.makes_sound is None:
+            return self
+        if self.video_to_audio:
+            if self.makes_sound is not True:
+                raise ValueError(f"{self.tag!r}: a container build of `task: video-to-audio` gives a clip sound by its "
+                                 "task (D355): its clips always carry sound, so `makes_sound` is true or left out (D389)")
+            return self
+        clips = ((self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_VIDEO)
+                 or (self.engine in HOSTED_ENGINES and self.serves is not None and "video" in self.serves))
+        if not clips:
+            raise ValueError(f"{self.tag!r}: `makes_sound` says whether a build's clips carry sound (D389), and only "
+                             "a pytorch text-to-video build, a hosted build that serves `video` or a container "
+                             "video-to-audio build makes clips")
+        return self
 
     @field_validator("memory_in_turns_gb", mode="before")
     @classmethod
@@ -1094,6 +1126,80 @@ class Variant(BaseModel):
         if self.inputs is None:
             return hears or None
         return frozenset(self.inputs) | hears
+
+    def status_inputs(self) -> frozenset[str]:
+        """What it takes, as `GET /pool/status` says it (D389), in the status's words (`STATUS_INPUTS`):
+        what `accepts()` says, a source clip said as `video`; `text` where it takes words; and what
+        its kinds take by themselves — a recording to a transcription, an enhancement or a live voice
+        session, a picture to a cutout, and to a prediction what its declared inputs say. A
+        description only: what a request is routed by stays `accepts()` (D143)."""
+        said = {"video" if word == "source_video" else word for word in self.accepts() or ()}
+        kinds = self.kinds()
+        if kinds & _KINDS_THAT_TAKE_WORDS:
+            said.add("text")
+        if kinds & {"transcribe", "enhance", "realtime"}:
+            said.add("audio")
+        if "cutout" in kinds:
+            said.add("image")
+        if "predict" in kinds:
+            said |= self._predict_inputs()
+        return frozenset(said) & STATUS_INPUTS
+
+    def _predict_inputs(self) -> frozenset[str]:
+        """What a prediction takes, in the status's words, where its build declares it: an ONNX
+        build's pictures (`as: image`, D179); a `pytorch` build's words, where its task's predict
+        takes text (D216). A container build prepares its own inputs, and says nothing of them."""
+        if self.spec is not None:
+            return frozenset({"image"}) if any(i.as_ == "image" for i in self.spec.inputs.values()) else frozenset()
+        if self.engine == PYTORCH_ENGINE and self.task is not None:
+            from . import pytorch_builds
+
+            shape = pytorch_builds.tasks().get(self.task, {}).get("predict") or {}
+            fields = shape.get("inputs") or {}
+            if any(isinstance(f, dict) and f.get("type") == "text" for f in fields.values()):
+                return frozenset({"text"})
+        return frozenset()
+
+    def status_outputs(self) -> frozenset[str]:
+        """What it gives back, as `GET /pool/status` says it (D389), by the kinds it serves
+        (`OUTPUTS_BY_KIND`) — a clip as `video_with_sound` where it carries sound: a container
+        build's that gives a clip sound, always (D355), and one whose entry says `makes_sound: true`.
+        A description only: nothing routes by it."""
+        said: set[str] = set()
+        for kind in self.kinds():
+            if kind == "video":
+                said.add("video_with_sound" if self.video_to_audio or self.makes_sound is True else "video")
+            else:
+                said |= OUTPUTS_BY_KIND[kind]
+        return frozenset(said)
+
+
+#: The kinds whose requests are words, or carry them (D389): a prompt, a question, a text to read.
+_KINDS_THAT_TAKE_WORDS = frozenset({"chat", "embed", "rerank", "image", "speech", "sound", "video", "realtime"})
+
+#: What `GET /pool/status` may say a model takes (D345, D389): the catalog's words (`image`,
+#: `audio`, `video`, D143) and `text`. Never a word a job alone carries (`reference_images`,
+#: `speech_track`, `source_video`, `no_sound`).
+STATUS_INPUTS = frozenset({"text", "image", "audio", "video"})
+
+#: What each kind gives back, as `GET /pool/status` says it (D389). `video` is said by the build:
+#: `video`, or `video_with_sound` (`Variant.status_outputs`).
+OUTPUTS_BY_KIND: dict[str, frozenset[str]] = {
+    "chat": frozenset({"text"}),
+    "transcribe": frozenset({"text"}),
+    "embed": frozenset({"embedding"}),
+    "rerank": frozenset({"ranking"}),
+    "image": frozenset({"image"}),
+    "cutout": frozenset({"image"}),
+    "speech": frozenset({"speech"}),
+    "sound": frozenset({"sound"}),
+    # A recording of speech, cleaned (D358).
+    "enhance": frozenset({"speech"}),
+    "predict": frozenset({"prediction"}),
+    # A live voice session answers in words and in speech (S21, D227).
+    "realtime": frozenset({"text", "speech"}),
+    "video": frozenset({"video"}),
+}
 
 
 def _kinds_a_build_may_serve() -> tuple[str, ...]:
@@ -3512,6 +3618,8 @@ class PoolConfig(BaseModel):
     #: What each model does, worked out once a config (model_traits): the status page asks on every
     #: call, and finding the engines' kinds is not free.
     _traits: dict = PrivateAttr(default_factory=dict)
+    #: What each model takes and gives back as the status says it (model_io, D389), likewise.
+    _io: dict = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="after")
     def _coherent(self) -> "PoolConfig":
@@ -3588,6 +3696,20 @@ class PoolConfig(BaseModel):
                      else frozenset(code for codes in said for code in codes or ()))
         self._traits[name] = (kinds, inputs, languages)
         return kinds, inputs, languages
+
+    def model_io(self, name: str) -> tuple[frozenset[str], frozenset[str]]:
+        """What a model takes and what it gives back, as `GET /pool/status` says it (D389): over
+        its builds that some host this pool has or rents could hold, as `model_traits`, each build's
+        `status_inputs()` and `status_outputs()`. Said, never routed by: `model_traits`' inputs,
+        and `accepts()`, stay what the best-model checks and every route read (D143)."""
+        known = self._io.get(name)
+        if known is not None:
+            return known
+        builds = self.builds_reachable(name)
+        said = (frozenset().union(*(b.status_inputs() for b in builds)),
+                frozenset().union(*(b.status_outputs() for b in builds)))
+        self._io[name] = said
+        return said
 
     def best_for(self, workload: Optional[str], models: Sequence[str]) -> BestModels:
         """The best models per operation, input and language for a key (D350, D362): the shared
