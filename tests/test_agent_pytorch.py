@@ -1007,8 +1007,6 @@ async def test_a_linux_version_is_kept_only_where_its_pytorch_is_a_cuda_build_th
         "and a kernel run on the card the server will run on (from review)"
     assert pytorch_install.IMPORTS_TORCHVISION in check, "and everything the server imports, as on a Mac"
     assert (into / pytorch_install.SERVER).read_bytes() == pytorch_install.server_source()
-    for name, source in pytorch_install.companion_sources().items():
-        assert (into / name).read_bytes() == source, "the network code it loads beside itself, copied with it"
     assert commands.environments[-1]["CUDA_VISIBLE_DEVICES"] == "0"
     assert commands.environments[-1]["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
 
@@ -1552,9 +1550,11 @@ def test_the_network_package_set_adds_semamba_torch_by_digest_on_every_target_an
 
 def test_an_install_is_refused_where_the_network_package_does_not_import():
     argv = pytorch_install.check_argv(pathlib.Path("/v"))[-1]
-    assert "__import__('semamba_torch.inference')" in argv
     source = (ROOT / "agent/src/gpm_agent/pytorch_engine.py").read_text()
-    assert "__import__('semamba_torch.inference')" in source, "checked again before the server starts"
+    for imported in ("__import__('semamba_torch.inference')", "__import__('birefnet_torch.network')",
+                     "__import__('birefnet_torch.inference')"):
+        assert imported in argv, imported
+        assert imported in source, f"{imported}: checked again before the server starts"
 
 
 def test_an_install_is_refused_where_torchsde_does_not_import():
@@ -1811,13 +1811,10 @@ def test_a_versions_stale_copy_of_the_server_is_rewritten_before_it_starts(tmp_p
     version_dir.mkdir(parents=True)
     copy = pytorch_install.server_in(version_dir)
     copy.write_text("raise SystemExit('an older agent server')")
-    copy.with_name("birefnet_network.py").write_text("# an older copy")
     record = engine._start(sys.executable, str(copy), [], "2.15.0")
     try:
         assert copy.read_bytes() == pytorch_install.server_source(), "made this agent's own before it started"
-        for name, source in pytorch_install.companion_sources().items():
-            assert copy.with_name(name).read_bytes() == source, "and the files it loads beside itself"
-        assert record["server"] == pytorch_install.server_digest()
+        assert record["server"] == hashlib.sha256(pytorch_install.server_source()).hexdigest()
     finally:
         import asyncio
 

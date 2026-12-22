@@ -1134,8 +1134,9 @@ catalog:
     weights: { hub: owner/enhance-model, revision: 0123456789abcdef0123456789abcdef01234567 }
   ```
 - **`image-matting`** (D3XX) cuts a picture's foreground out. **Its networks are named on the task,
-  each a decision, each with the file of gpm-agent its code is in** — GPM's own reviewed copy, where
-  no package carries the network (D3XX: BiRefNet, ZhengPeng7's, MIT, on a Swin-L backbone). A build
+  each a decision, each from a package of its own that the locked PyTorch set pins** — GPM carries
+  no network's code (D363; D3XX: BiRefNet, ZhengPeng7's, MIT, on a Swin-L backbone, from
+  `birefnet-torch`, which PyTorch 2.15.0.6 and later pin). A build
   is one repository at one commit whose `config.json` names the network among its `architectures`
   — read by the check as data, never fetched — and **whose safetensors weights at the root are the
   only file fetched**; for this task too a repository holding its makers' `.py` scripts is a build,

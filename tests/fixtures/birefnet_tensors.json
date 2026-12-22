@@ -1,5 +1,5 @@
 {
- "about": "The tensors of ZhengPeng7/BiRefNet model.safetensors at commit ee8863f3d5a45cee9a24359528309b5b8b8ced06 (444,473,596 bytes), read from its header alone: each name with its dtype and shape. gpm-agent birefnet_network.py must name exactly these (D3XX).",
+ "about": "The tensors of ZhengPeng7/BiRefNet model.safetensors at commit ee8863f3d5a45cee9a24359528309b5b8b8ced06 (444,473,596 bytes), read from its header alone: each name with its dtype and shape. The network birefnet-torch builds must name exactly these (D3XX).",
  "tensors": {
   "bb.layers.0.blocks.0.attn.proj.bias": ["F16", [192]],
   "bb.layers.0.blocks.0.attn.proj.weight": ["F16", [192, 192]],

@@ -27,9 +27,9 @@ plan again whenever the agent rewrites it, and answers
   network from a package its locked set pins (RE-USE's, `semamba-torch`: D363), and
   encoded in one channel (D359, D360).
 - `POST /v1/cutout` — the same body, for a cutout build alone (D3XX): a picture's foreground cut
-  out — read and decoded at its own size, its mask made by a network whose code is gpm-agent's own
-  copy, loaded from the file the agent copies beside this server (BiRefNet's), and answered as a
-  PNG: the picture with the mask as its alpha, or the mask alone.
+  out — read and decoded at its own size, its mask made by a network whose code comes from a
+  package of its own (BiRefNet's, `birefnet-torch`), and answered as a PNG: the picture with the
+  mask as its alpha, or the mask alone.
 
 **No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
 only, with the task's concrete pipeline class from the list — never `DiffusionPipeline`, an
@@ -4620,12 +4620,13 @@ ENHANCE_NETWORKS: dict[str, tuple[str, str]] = {"SEMamba": ("semamba-torch", "se
 
 
 def network_package(name: str) -> Any:
-    """The package a network's code comes from, imported — refused by name where this engine's Python
-    does not hold it (a set older than the one that pins it, or an owner's own Python)."""
+    """The package a network's code comes from (an enhancement's or a cutout's), imported — refused by
+    name where this engine's Python does not hold it (a set older than the one that pins it, or an
+    owner's own Python)."""
     import importlib
     import importlib.util
 
-    package, module = ENHANCE_NETWORKS[name]
+    package, module = ENHANCE_NETWORKS[name] if name in ENHANCE_NETWORKS else CUTOUT_NETWORKS[name]
     if importlib.util.find_spec(module) is None:
         raise ModelFault(f"the network {name} comes from the package {package}, which this engine's Python does "
                          f"not hold: install a PyTorch set that pins it")
@@ -4751,7 +4752,7 @@ def enhance_audio(enhancer: Any, inputs: dict[str, Any], runtime: Any, step: Cal
             "watermarked": bool(enhancer.marks), "seconds": round(time.monotonic() - started, 3)}
 
 
-# --- a picture's foreground cut out, by a network whose code is gpm-agent's own copy (D3XX) ---
+# --- a picture's foreground cut out, by a network from a package of its own (D3XX) ---
 
 #: The task a cutout build is of: served on `CUTOUT_PATH` alone, never on `/v1/predict`.
 CUTOUT_TASK = "image-matting"
@@ -4759,85 +4760,68 @@ CUTOUT_TASK = "image-matting"
 CUTOUT_PATH = "/v1/cutout"
 #: What a cutout answers, as a PNG: the picture with its mask as the alpha, or the mask alone.
 CUTOUT_OUTPUTS = ("rgba", "mask")
-#: The side the networks admitted run at (BiRefNet's weights were trained at it): what a build is
-#: warmed up with, so what it is measured at is what any request takes on the device.
+#: The side the networks admitted run at (BiRefNet's weights were trained at it, and its package
+#: says so as `INPUT_SIZE`): what a build is warmed up with, so what it is measured at is what any
+#: request takes on the device.
 CUTOUT_SIZE = 1024
-#: Each network a cutout build loads by — each a decision (D3XX) — with the file its code is in:
-#: gpm-agent's own reviewed copy, which the agent copies beside this server
-#: (`pytorch_install.COMPANIONS`). Never a module a plan, a build or the hub names.
-CUTOUT_NETWORKS: dict[str, str] = {"BiRefNet": "birefnet_network.py"}
-
-
-def network_copy(name: str) -> Any:
-    """A network's code, from GPM's own copy beside this server file (D3XX) — never from a build's
-    folder or the hub — refused by name where the file is not there."""
-    import importlib.util
-
-    filename = CUTOUT_NETWORKS[name]
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
-    if not os.path.isfile(path):
-        raise ModelFault(f"the network {name}'s code ({filename}) is not beside this server: the agent copies it "
-                         "with the server; start the engine again from the agent")
-    spec = importlib.util.spec_from_file_location(f"gpm_network_{filename.rsplit('.', 1)[0]}", path)
-    if spec is None or spec.loader is None:
-        raise ModelFault(f"the network {name}'s code ({filename}) could not be read")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+#: Each network a cutout build loads by — each a decision (D3XX) — with the package that carries its
+#: code, as its locked set pins it, and the module it is imported as (D363's rule: GPM carries no
+#: network's code). The task's file names the same package for each (`pytorch_tasks.json`).
+CUTOUT_NETWORKS: dict[str, tuple[str, str]] = {"BiRefNet": ("birefnet-torch", "birefnet_torch")}
 
 
 def cutout_beside(picture: Any) -> int:
-    """What cutting a picture out holds beside its build's own memory: the picture decoded (RGB),
-    the picture with its alpha (RGBA), its mask at its own size, the PNG written of them — counted
-    at the picture's own size again — and the network's input made on the processor."""
-    return picture.width * picture.height * (3 + 4 + 1 + 4) + 2 * CUTOUT_SIZE * CUTOUT_SIZE * 3 * 4
+    """What cutting a picture out holds beside its build's own memory, at the picture's own size: the
+    picture decoded (RGB), its mask as float32 and as 8 bits, the picture with its alpha (RGBA) and
+    the PNG written of them, counted at that size again — and the network's input made on the
+    processor, at its own size, as 8 bits and as float32."""
+    return picture.width * picture.height * (3 + 4 + 1 + 4 + 4) + CUTOUT_SIZE * CUTOUT_SIZE * 3 * (1 + 4)
 
 
 class Cutter:
-    """A cutout build, loaded: its network on the device, and the size and normalisation its weights
-    were trained at."""
+    """A cutout build, loaded: its network on the device, and the package that made it, whose
+    `preprocess` and `postprocess` are the network's own recipe — the size and normalisation its
+    weights were trained at, and the sigmoid of its logits."""
 
-    def __init__(self, network: Any, torch: Any, device: str, size: int, mean: Any, std: Any) -> None:
-        self.network, self.torch, self.device = network, torch, device
-        self.size, self.mean, self.std = size, tuple(mean), tuple(std)
+    def __init__(self, network: Any, package: Any, torch: Any, device: str) -> None:
+        self.network, self.package, self.torch, self.device = network, package, torch, device
+        self.size = int(package.INPUT_SIZE)
 
     def mask(self, picture: Any, step: Callable[[], None]) -> Any:
         """The picture's foreground, as one 8-bit channel at the picture's own size: the picture
-        resized to the network's square, normalised, its logits' sigmoid resized back to the
-        picture's width and height. `step` before and after the network's one pass."""
+        resized to the network's square here (Pillow's bilinear, as BiRefNet's own recipe does), made
+        the network's input by its package, run once on the device, and its mask made by the package
+        at the picture's width and height. `step` before and after the network's one pass."""
         import numpy
         from PIL import Image
 
         torch = self.torch
-        square = numpy.asarray(picture.resize((self.size, self.size), Image.Resampling.BILINEAR), dtype=numpy.float32)
-        tensor = torch.from_numpy((square / 255.0 - numpy.asarray(self.mean, dtype=numpy.float32))
-                                  / numpy.asarray(self.std, dtype=numpy.float32))
-        tensor = tensor.permute(2, 0, 1).unsqueeze(0).contiguous()
+        square = numpy.asarray(picture.resize((self.size, self.size), Image.Resampling.BILINEAR))
+        batch = self.package.preprocess(torch.from_numpy(square.copy()).permute(2, 0, 1), self.size)
         step()
         with torch.inference_mode():
-            found = self.network(tensor.to(self.device)).sigmoid()[0, 0].float().cpu().numpy()
+            logits = self.network(batch.to(self.device)).float().cpu()
         step()
-        small = Image.fromarray(numpy.clip(numpy.rint(found * 255.0), 0, 255).astype(numpy.uint8), "L")
-        return small.resize(picture.size, Image.Resampling.BILINEAR)
+        found = self.package.postprocess(logits, (picture.height, picture.width))[0, 0].numpy()
+        return Image.fromarray(numpy.clip(numpy.rint(found * 255.0), 0, 255).astype(numpy.uint8), "L")
 
 
 def load_birefnet(entry: dict[str, Any], runtime: Any) -> Cutter:
-    """BiRefNet from its build's folder (D3XX): the network built from gpm-agent's own copy of its
-    code with no weights in it, on the device in float32, and filled by this server from
+    """BiRefNet from its build's folder (D3XX): the network built by its package with no weights in
+    it (on the meta device), made on the device in float32, and filled by this server from
     `model.safetensors` one tensor at a time — every weight the network's and every one of the
-    network's there. Nothing of the build's repository but that file was fetched."""
+    network's there (D363: the package builds the network, GPM fills it). Nothing of the build's
+    repository but that file was fetched."""
     what = "the build's network"
     weights = os.path.join(entry["path"], "model.safetensors")
     if not os.path.isfile(weights):
         raise ModelFault(f"{what} has no model.safetensors")
-    code = network_copy("BiRefNet")
+    package = network_package("BiRefNet")
     import torch
 
-    with torch.device("meta"):
-        network = code.build()
-    network = network.to_empty(device=runtime.device)
+    network = package.build(device="meta").to_empty(device=runtime.device)
     _fill(torch, network, [(weights, "")], strict=True, what=what)
-    return Cutter(network.eval(), torch, runtime.device, code.SIZE, code.MEAN, code.STD)
+    return Cutter(network.eval(), package, torch, runtime.device)
 
 
 #: The networks a cutout build loads by, with its loader: one for each of `CUTOUT_NETWORKS`.

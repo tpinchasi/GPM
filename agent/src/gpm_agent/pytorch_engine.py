@@ -56,10 +56,8 @@ from .pytorch_install import (
     SERVER,
     program_in,
     server_argv,
-    server_digest,
     server_in,
     server_source,
-    write_companions,
 )
 from .settings import loopback_engine_url_problem
 from .vllm_install import capability, this_python
@@ -133,14 +131,13 @@ NO_CARDS_KEPT_S = 60.0
 
 def _server_digest(server: Optional[str]) -> Optional[str]:
     """The digest of the server file this agent would start now (D221): for a version's copy — named
-    as the server is — the server this agent carries with the files it loads beside itself (D3XX),
-    which the copies are made before it starts; otherwise the file as it is. None where nothing is
-    known: a running server is then kept."""
+    as the server is — the server this agent carries, which the copy is made before it starts;
+    otherwise the file as it is. None where nothing is known: a running server is then kept."""
     if server is None:
         return None
     path = Path(server)
     try:
-        return server_digest() if path.name == SERVER else hashlib.sha256(path.read_bytes()).hexdigest()
+        return hashlib.sha256(server_source() if path.name == SERVER else path.read_bytes()).hexdigest()
     except OSError:
         return None
 
@@ -1485,13 +1482,8 @@ class PytorchFacts:
         state = self._prepare_state()
         # A version's copy of the server made this agent's own first: an upgrade reaches it (D221).
         with _refusing(f"could not make {server} this agent's own {PROGRAM}"):
-            if Path(server).name == SERVER:
-                # The files it loads beside itself too (D3XX): a network's code no package carries.
-                made_current(Path(server), server_source())
-                write_companions(Path(server))
-                served = server_digest()
-            else:
-                served = hashlib.sha256(Path(server).read_bytes()).hexdigest()
+            served = (made_current(Path(server), server_source()) if Path(server).name == SERVER
+                      else hashlib.sha256(Path(server).read_bytes()).hexdigest())
         with _refusing(f"could not prepare {PROGRAM}'s logs in {state}"):
             logs = state / "logs"
             host_platform.private_dir(logs, exist_ok=True)
@@ -1681,7 +1673,10 @@ class InstalledServer:
                                           "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')"
                                           "; importlib.util.find_spec('torchsde') and __import__('torchsde')"
                                           "; importlib.util.find_spec('semamba_torch')"
-                                          " and __import__('semamba_torch.inference')"],
+                                          " and __import__('semamba_torch.inference')"
+                                          "; importlib.util.find_spec('birefnet_torch')"
+                                          " and __import__('birefnet_torch.network')"
+                                          " and __import__('birefnet_torch.inference')"],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"

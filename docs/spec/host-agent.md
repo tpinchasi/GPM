@@ -1083,25 +1083,25 @@ recording decoded and three copies of its length are counted beside the build. A
 
 **A cutout build (D3XX) is asked on `POST /v1/cutout` alone** and refused on every other path
 before it is loaded; a build of another task asked there is `400`. Its task names its networks, each
-a decision, each with **the file of gpm-agent its code is in** — GPM's own reviewed copy of a network
-no package carries (D3XX: BiRefNet's, MIT, in `birefnet_network.py`, importing PyTorch and
-torchvision alone). The agent copies each such file beside the server whenever it copies the server
-(`COMPANIONS`), and the server's digest (D221) covers them, so a changed copy starts the server
-again. The server loads a network's code from beside itself alone, by its own closed table held
-equal to the task's — never from a build's folder, the hub or the plan. The build is one repository
+from a package of its own that the locked set pins, named on the task with the module it is imported
+as (D3XX: BiRefNet's from `birefnet-torch`, MIT, which depends on PyTorch and torchvision alone) —
+GPM carries no network's code (D363); the server imports a network's package by its own closed table
+(`CUTOUT_NETWORKS`), held equal to the task's, and an engine whose Python does not hold it refuses the
+build at its load, by name — unless the agent holds the build back while the engine moves to a set
+that pins it (§2.3, D367). The build is one repository
 at one commit whose `config.json` names the network among its `architectures`; that file is read
 by the check as data and never fetched — its `auto_map` names code nothing imports — and **its
 safetensors weights at the root are the only file fetched**; the repository's scripts are never
-fetched, and only for this task (and `enhance-audio`) is a repository holding `.py` files a build.
-On the machine the build's folder is held to exactly those weights. Float32, no variant. The network
-is built with no memory (PyTorch's meta device), made on the device, and filled from the weights by
-name — every tensor its own and every one of its own there, nothing else allowed. Its plan entry
+fetched, and only for a task of networks (this one and `enhance-audio`) is a repository holding
+`.py` files a build. On the machine the build's folder is held to exactly those weights. Float32, no
+variant. The package builds the network with no memory (PyTorch's meta device); the server makes it
+on the device and fills it from the weights with its own filler, by name — every tensor its own and every one of its own there, nothing else allowed. Its plan entry
 carries a `cutouts` shape and `deadline_s`, and no predict shape. `image` is a PNG, JPEG or WebP
 file as base64 — at most 54 MB, its declared size at most 16 megapixels and no side more than eight
 times the other, read before its pixels are, one still picture — turned as its camera says, laid on
-white where transparent, resized to the network's square (1024 by 1024), normalised as the network
-was trained, and its mask — the logits' sigmoid — resized back to the picture's own width and
-height. `output` is `rgba` (the default: the picture with the mask as its alpha) or `mask` (one
+white where transparent, resized to the network's square (1024 by 1024, Pillow's bilinear),
+normalised by the package as the network was trained, and its mask — the logits' sigmoid, by the
+package — resized back to the picture's own width and height. `output` is `rgba` (the default: the picture with the mask as its alpha) or `mask` (one
 8-bit channel); both are answered as PNG. It answers `image` (base64), `format` (`png`), `output`,
 `width`, `height` and `seconds`; it is warmed up by a white picture of the network's size, so what
 it is measured at loading is what any request takes on the device. The picture decoded, with its
@@ -1401,7 +1401,8 @@ torchvision (transformers' video processors, which some text processors hold, D2
 (without which diffusers does not export its SDE schedulers, `CosineDPMSolverMultistepScheduler`
 among them: from 2.15.0.4, D356), and PyAV (`av`, a clip's encoder, D264) — with what those
 depend on — and the **model packages** admitted each by its own decision (D265, D266: `voxcpm` from PyTorch 2.15.0.2, `audioseal` and PyAV from 2.15.0.3;
-D363: `semamba-torch`, the `enhance-audio` task's network, from 2.15.0.5), each without the
+D363: `semamba-torch`, the `enhance-audio` task's network, from 2.15.0.5; D3XX: `birefnet-torch`, the
+`image-matting` task's network, from 2.15.0.6), each without the
 dependencies it declares and never imports (left out of the resolution; installed `--no-deps`);
 **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
 refuses a resolution that pulls one in. Sets are made for Linux on x86_64 and aarch64 too, with

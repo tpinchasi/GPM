@@ -171,8 +171,8 @@ def tolerates_code(task: str) -> bool:
 
 
 def weights_only(network: Mapping[str, Any]) -> bool:
-    """Whether a network's build is its weights alone (D3XX): its code is gpm-agent's own copy,
-    built with fixed settings, so no config is fetched. Its repository's config.json is read by the
+    """Whether a network's build is its weights alone (D3XX): its package builds it with fixed
+    settings, so no config is fetched. Its repository's config.json is read by the
     check as data, to tell the network by its `architectures`, and never fetched."""
     return network.get("config") is None
 

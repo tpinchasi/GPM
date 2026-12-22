@@ -1,29 +1,32 @@
 """A picture's foreground cut out on the `pytorch` engine's server (D3XX).
 
 No PyTorch, no weights: the build's network is a stand-in whose mask is the left half of whatever
-picture it is handed. The pictures are real, read by Pillow as the server reads them. The network's
-own code, gpm-agent's copy, is held against its published weights' names and shapes by
-`test_cutout_network`, where PyTorch is installed.
+picture it is handed, and its package (`birefnet-torch`, which carries the network's code outside
+GPM) a stand-in module. The pictures are real, read by Pillow as the server reads them. The server
+with the real package, and the package's network against its published weights' names and shapes,
+are held by `test_cutout_network` where PyTorch and the package are installed.
 """
 
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 import json
+import pathlib
+import types
 
 import httpx
 import pytest
 from fakes.serving import serve_in_thread
 from fakes.speech import Runtime, speech_entry
-from gpm_agent import pytorch_builds, pytorch_install, pytorch_server
+from gpm_agent import pytorch_builds, pytorch_server
 from gpm_agent.pytorch_server import BadInput, Server
 from PIL import Image
 
 GB = 10**9
 TASK = "image-matting"
 SHAPE = pytorch_builds.tasks()[TASK]["cutouts"]["inputs"]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class Network:
@@ -128,7 +131,7 @@ def test_a_transparent_picture_is_laid_on_white_before_it_is_cut_out():
 def test_what_cutting_holds_beside_the_build_is_the_picture_at_its_own_size_and_the_networks_input():
     read = pytorch_server.checked_inputs({"image": b64(picture(100, 50))}, SHAPE, cutting=True)["image"]
     assert read.size == (100, 50)
-    assert pytorch_server.cutout_beside(read) == 100 * 50 * 12 + 2 * 1024 * 1024 * 3 * 4
+    assert pytorch_server.cutout_beside(read) == 100 * 50 * 16 + 1024 * 1024 * 3 * 5
 
 
 # --- the path and the shape: refused before the build is loaded ---
@@ -223,37 +226,101 @@ def test_the_http_server_answers_on_its_own_path_and_refuses_predict_and_progres
         http.server_close()
 
 
-# --- the network's code: gpm-agent's own copy, beside the server ---
+# --- the network's package (D3XX, D363's rule): GPM carries none of its code ---
 
 
-def test_each_network_the_task_names_is_loaded_from_the_file_it_names():
+class StandInPackage(types.ModuleType):
+    """`birefnet-torch`, as the server uses it: its size, and its recipe around the network."""
+
+    INPUT_SIZE = 8
+
+    def __init__(self):
+        super().__init__("stand_in_birefnet_torch")
+        self.asked = []
+
+    def preprocess(self, pixels, size):
+        self.asked.append(("preprocess", tuple(pixels.shape), size))
+        return pixels
+
+    def postprocess(self, logits, size):
+        self.asked.append(("postprocess", size))
+        return logits
+
+
+def test_the_server_masks_a_picture_by_the_packages_recipe():
+    numpy = pytest.importorskip("numpy")
+
+    class Torch:
+        """PyTorch as far as the cutter reaches it here: arrays carried through as they are."""
+
+        @staticmethod
+        def from_numpy(array):
+            return Tensor(array)
+
+        @staticmethod
+        def inference_mode():
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    class Tensor:
+        def __init__(self, array):
+            self.array = array
+            self.shape = array.shape
+
+        def permute(self, *order):
+            return Tensor(self.array.transpose(order))
+
+        def to(self, device):
+            return self
+
+        def float(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def __getitem__(self, index):
+            return Tensor(self.array[index])
+
+        def numpy(self):
+            return self.array
+
+    def network(batch):
+        return Tensor(numpy.full((1, 1, 30, 40), 0.25))
+
+    package = StandInPackage()
+    steps = []
+    cutter = pytorch_server.Cutter(network, package, Torch, "mps")
+    made = cutter.mask(Image.new("RGB", (40, 30)), lambda: steps.append(1))
+    assert package.asked == [("preprocess", (3, 8, 8), 8), ("postprocess", (30, 40))]
+    assert made.mode == "L" and made.size == (40, 30) and made.getpixel((0, 0)) == 64 and steps == [1, 1]
+
+
+def test_each_network_the_task_names_comes_from_the_package_the_server_imports_it_from():
     networks = pytorch_builds.tasks()[TASK]["networks"]
-    assert {name: n["code"] for name, n in networks.items()} == pytorch_server.CUTOUT_NETWORKS
+    assert {name: (n["package"], n["module"]) for name, n in networks.items()} == pytorch_server.CUTOUT_NETWORKS
     assert set(pytorch_server.CUTOUT_LOADERS) == set(networks)
-    assert set(pytorch_server.CUTOUT_NETWORKS.values()) <= set(pytorch_install.COMPANIONS)
 
 
-def test_a_networks_code_is_read_from_beside_the_server_alone(monkeypatch, tmp_path):
-    monkeypatch.setattr(pytorch_server, "__file__", str(tmp_path / "pytorch_server.py"))
-    with pytest.raises(pytorch_server.ModelFault, match="is not beside this server"):
-        pytorch_server.network_copy("BiRefNet")
-    (tmp_path / "birefnet_network.py").write_text("SIZE = 1024\n")
-    assert pytorch_server.network_copy("BiRefNet").SIZE == 1024
+def test_a_network_whose_package_this_engine_does_not_hold_is_refused_by_name(monkeypatch, tmp_path):
+    monkeypatch.setitem(pytorch_server.CUTOUT_NETWORKS, "BiRefNet", ("birefnet-torch", "no_such_package_here"))
+    (tmp_path / "model.safetensors").write_bytes(b"w")
+    with pytest.raises(pytorch_server.ModelFault, match="package birefnet-torch, which this engine's Python does not"):
+        pytorch_server.load_birefnet({"path": str(tmp_path)}, types.SimpleNamespace(device="cpu"))
 
 
-def test_a_build_without_its_weights_is_refused_before_its_code_is_read(tmp_path):
+def test_a_build_without_its_weights_is_refused_before_its_package_is_imported(monkeypatch, tmp_path):
+    monkeypatch.setitem(pytorch_server.CUTOUT_NETWORKS, "BiRefNet", ("birefnet-torch", "no_such_package_here"))
     with pytest.raises(pytorch_server.ModelFault, match="no model.safetensors"):
-        pytorch_server.load_birefnet({"path": str(tmp_path)}, None)
+        pytorch_server.load_birefnet({"path": str(tmp_path)}, types.SimpleNamespace(device="cpu"))
 
 
-def test_the_agent_copies_the_networks_code_beside_the_server_and_its_digest_counts_it(tmp_path, monkeypatch):
-    server = tmp_path / pytorch_install.SERVER
-    server.write_bytes(pytorch_install.server_source())
-    pytorch_install.write_companions(server)
-    for name, source in pytorch_install.companion_sources().items():
-        assert (tmp_path / name).read_bytes() == source
-    assert pytorch_install.server_digest() != hashlib.sha256(pytorch_install.server_source()).hexdigest()
-    before = pytorch_install.server_digest()
-    changed = {**pytorch_install.companion_sources(), "birefnet_network.py": b"# another copy\n"}
-    monkeypatch.setattr(pytorch_install, "companion_sources", lambda: changed)
-    assert pytorch_install.server_digest() != before, "a change to the network's code starts the server again"
+def test_gpm_carries_no_cutout_networks_code_and_no_licence_of_one():
+    """D363's rule, kept for BiRefNet (D3XX): a model's network code lives outside GPM."""
+    agent = ROOT / "agent/src/gpm_agent"
+    for path in agent.glob("*.py"):
+        source = path.read_text()
+        for carried in ("class SwinTransformer", "class ASPPDeformable", "deform_conv2d", "Copyright (c) 2024 ZhengPeng"):
+            assert carried not in source, (path.name, carried)
+    assert "BiRefNet" not in (ROOT / "NOTICE").read_text()
