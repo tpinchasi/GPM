@@ -166,7 +166,8 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
         return _error(refused.status, _REFUSED_AS.get(refused.status, "bad_request"), refused.reason, refused.detail)
     if asked.client_ref is not None:
         # The app's own reference (D387), in use by a job of this key's the pool still keeps: that
-        # job is said before anything else is done for this one — an app that lost the answer to its
+        # job is said once the request's fields are read and bounded, before the model, the key's
+        # limits, the hosted budget or the store are looked at — an app that lost the answer to its
         # start, and sends it again, finds the job it started. `create` holds it again as it writes.
         held = await asyncio.to_thread(video_jobs.VideoJobs(state.db).holding, owner, asked.client_ref)
         if held is not None:

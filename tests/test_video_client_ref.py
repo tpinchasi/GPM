@@ -311,3 +311,49 @@ def test_the_sdk_sends_the_reference_in_the_body_and_the_filter_as_a_query():
 
     assert json.loads(sent[0].content)["client_ref"] == "r"
     assert sent[1].url.params["client_ref"] == "r" and "client_ref" not in sent[2].url.params
+
+
+def test_a_database_from_before_the_reference_is_given_it_and_keeps_its_jobs(tmp_path):
+    path = tmp_path / "gpm.sqlite3"
+    database = Database(path)
+    before = [make(VideoJobs(database)) for _ in range(2)]
+    database.close()
+    # The file as a pool older than 0.163.0 left it: no column, no index, jobs in the table.
+    with sqlite3.connect(path) as raw:
+        raw.execute("DROP INDEX video_jobs_client_ref")
+        raw.execute("ALTER TABLE video_jobs DROP COLUMN client_ref")
+    for _ in range(2):  # opened again, and again: the second changes nothing
+        database = Database(path)
+        try:
+            with sqlite3.connect(path) as raw:
+                assert "client_ref" in {r[1] for r in raw.execute("PRAGMA table_info(video_jobs)")}
+                index = raw.execute("SELECT sql FROM sqlite_master WHERE name = 'video_jobs_client_ref'").fetchone()
+            assert "UNIQUE" in index[0] and "client_ref IS NOT NULL" in index[0]
+            jobs_ = VideoJobs(database)
+            owner = video_jobs.owner_of(KEY)
+            assert {r["id"] for r in jobs_.list_for(owner, 10)} >= set(before)
+            assert all(r["client_ref"] is None for r in jobs_.list_for(owner, 10) if r["id"] in before)
+            make(jobs_, ref=f"after-{len(jobs_.list_for(owner, 10))}")
+        finally:
+            database.close()
+
+
+def test_the_sdk_keeps_to_the_reference_against_a_pool_that_reads_no_filter():
+    every = [{"id": "video_1", "status": "queued", "client_ref": None},
+             {"id": "video_2", "status": "queued", "client_ref": "r"},
+             {"id": "video_3", "status": "queued"}]
+
+    def answer(request):  # a pool older than 0.163.0: the query string is not read
+        return httpx.Response(200, json={"object": "list", "data": every})
+
+    with PoolClient(base_url="http://pool.test", api_key="k", transport=httpx.MockTransport(answer)) as client:
+        assert [j.id for j in client.list_videos(client_ref="r")] == ["video_2"]
+        assert client.list_videos(client_ref="other") == []
+        assert len(client.list_videos()) == 3
+
+    async def run():
+        async with AsyncPoolClient(base_url="http://pool.test", api_key="k",
+                                   transport=httpx.MockTransport(answer)) as client:
+            return [j.id for j in await client.list_videos(client_ref="r")]
+
+    assert asyncio.run(run()) == ["video_2"]

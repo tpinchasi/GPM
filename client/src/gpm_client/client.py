@@ -624,6 +624,12 @@ def _list_params(client_ref: Optional[str]) -> dict[str, Any]:
     return {} if _client_ref(client_ref) is None else {"params": {"client_ref": client_ref}}
 
 
+def _carrying(jobs: list[VideoJob], client_ref: Optional[str]) -> list[VideoJob]:
+    """`list_videos(client_ref=)`'s jobs, kept to those carrying it here as well: a pool older than
+    gpm-server 0.163.0 reads no filter and would list every job of the key."""
+    return jobs if client_ref is None else [job for job in jobs if job.client_ref == client_ref]
+
+
 def _one_or_many(images: Any) -> list:
     """`images` as a list of pictures: one picture given alone — bytes of any kind, a path, an
     open file — is a list of one, never read as a list of its own bytes or characters."""
@@ -1449,7 +1455,9 @@ class PoolClient:
         carries starts nothing and raises `ClientRefInUse`, whose `.video_id` is that job. So an app
         whose start ended in `connection_lost` or a timeout sends it again with the same reference,
         or asks `list_videos(client_ref=...)`, and never starts the clip twice. A job removed, or
-        past its time, frees its reference."""
+        past its time, frees its reference. It needs gpm-server 0.163.0 or later: an older pool
+        refuses the field (`400`), or — where unsupported fields are dropped — starts the job without
+        it, so `job.client_ref` is None."""
         _job_options_honoured(self._options)
         headers = _tag_header(tag)
         body = _video_body(model, prompt, seconds=seconds, size=size, input_reference=input_reference,
@@ -1466,7 +1474,7 @@ class PoolClient:
     def list_videos(self, *, client_ref: Optional[str] = None) -> list[VideoJob]:
         """This key's jobs, newest first, those past their time left out; with `client_ref`
         (D387), only the job carrying it — an empty list where none does."""
-        return jobs_from_response(self._client.get(VIDEOS_PATH, **_list_params(client_ref)))
+        return _carrying(jobs_from_response(self._client.get(VIDEOS_PATH, **_list_params(client_ref))), client_ref)
 
     def wait_for_video(self, video: VideoRef, *, timeout_s: Optional[float] = None, poll_s: float = POLL_S,
                        max_poll_s: float = MAX_POLL_S, on_progress: Any = None) -> VideoJob:
@@ -1891,7 +1899,8 @@ class AsyncPoolClient:
 
     async def list_videos(self, *, client_ref: Optional[str] = None) -> list[VideoJob]:
         """See `PoolClient.list_videos`."""
-        return jobs_from_response(await self._client.get(VIDEOS_PATH, **_list_params(client_ref)))
+        return _carrying(jobs_from_response(await self._client.get(VIDEOS_PATH, **_list_params(client_ref))),
+                         client_ref)
 
     async def wait_for_video(self, video: VideoRef, *, timeout_s: Optional[float] = None, poll_s: float = POLL_S,
                              max_poll_s: float = MAX_POLL_S, on_progress: Any = None) -> VideoJob:
