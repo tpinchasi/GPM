@@ -165,9 +165,16 @@ def _networks(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def tolerates_code(task: str) -> bool:
     """Whether a repository holding Python files may still be a build of `task`: only a task of
-    networks (D360), whose builds fetch their config and weights alone, never a
-    `.py` file, and whose server reads no code from a build's folder."""
+    networks (D360, D3XX), whose builds fetch their config and weights alone — or their weights
+    alone — never a `.py` file, and whose server reads no code from a build's folder."""
     return bool(_networks(tasks().get(task) or {}))
+
+
+def weights_only(network: Mapping[str, Any]) -> bool:
+    """Whether a network's build is its weights alone (D3XX): its code is gpm-agent's own copy,
+    built with fixed settings, so no config is fetched. Its repository's config.json is read by the
+    check as data, to tell the network by its `architectures`, and never fetched."""
+    return network.get("config") is None
 
 
 def network_marks(task: str, class_name: str) -> bool:
@@ -501,11 +508,31 @@ def check_tree(task: str, root: Path, *, variant: Optional[str] = None,
             if sum(len(text) for text in texts.values()) + size > MAX_JSON_TOTAL_BYTES:
                 raise Refused(f"the build's JSON files hold more than the check reads ({MAX_JSON_TOTAL_BYTES:,} bytes)")
             texts[relative] = path.read_bytes()
-    checked = check_repository(task, files, texts, variant=variant, include=include, repository=repository)
+    alone = _weights_alone(task, files)
+    if alone is not None:
+        # A network's weights alone (D3XX): the hub's listing was told by its config.json, which
+        # was never fetched; on the machine the tree is held to be exactly that network's weights.
+        checked = _check_network(task, tasks()[task], alone, files, texts, variant, include)
+    else:
+        checked = check_repository(task, files, texts, variant=variant, include=include, repository=repository)
     extra = sorted(set(files) - set(checked.files))
     if extra:
         raise Refused(f"{shown(extra[0], _PLAIN_PATH)} is not one of the files the task fetches")
     return checked
+
+
+def _weights_alone(task: str, files: Mapping[str, int]) -> Optional[str]:
+    """The network a build's fetched tree is of where that network's build is its weights alone
+    (D3XX) — the tree holds no config.json or index, and exactly one such network of the task has
+    its every weights file there — else None, and the tree is checked as any other."""
+    spec = tasks().get(task) or {}
+    if "config.json" in files or "model_index.json" in files or MODULAR_INDEX in files:
+        return None
+    found = [name for name, network in _networks(spec).items()
+             if weights_only(network) and set(network["weights"]) <= set(files)]
+    if len(found) > 1:
+        raise Refused("the build's files are the weights of more than one of the task's networks")
+    return found[0] if found else None
 
 
 def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> tuple[str, str]:
@@ -542,11 +569,16 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
                 if isinstance(package, dict):
                     return task, package["model"]
         # A network of the task's (D360): its config.json names no class,
-        # and is told by the settings objects the task says it holds.
+        # and is told by the settings objects the task says it holds — or, for a network whose
+        # build is its weights alone (D3XX), by its `architectures` naming it, read as data.
+        named = config.get("architectures") if isinstance(config, dict) else None
         for task, spec in tasks().items():
             for name, network in _networks(spec).items():
-                if isinstance(config, dict) and all(isinstance(config.get(key), dict)
-                                                    for key in network.get("recognised_by") or ("",)):
+                if weights_only(network):
+                    if isinstance(named, list) and network.get("architecture") in named:
+                        return task, name
+                elif isinstance(config, dict) and all(isinstance(config.get(key), dict)
+                                                      for key in network.get("recognised_by") or ("",)):
                     return task, name
         names = config.get("architectures") if isinstance(config, dict) else None
         for name in names if isinstance(names, list) else []:
@@ -785,7 +817,9 @@ def _check_network(task: str, spec: dict[str, Any], class_name: str, files: Mapp
     network = _networks(spec)[class_name]
     if variant is not None:
         raise Refused("a network's build takes no variant")
-    needed = [network["config"], *network["weights"]]
+    # A network whose build is its weights alone (D3XX) fetches no config: its repository's
+    # config.json — its `auto_map` among it — was read only to tell the network, and nothing reads it.
+    needed = [*network["weights"]] if weights_only(network) else [network["config"], *network["weights"]]
     if network.get("resynthesises"):
         needed += WATERMARK_FILES
     for path in needed:
@@ -800,9 +834,10 @@ def _check_network(task: str, spec: dict[str, Any], class_name: str, files: Mapp
     for path in needed:
         if path.endswith(".json"):
             _check_classes(_read(json_texts, path), path)
-    config = _read(json_texts, network["config"])
-    if not isinstance(config, dict) or not set(config) <= set(network.get("config_keys") or ()):
-        raise Refused(f"the network's {shown(network['config'], _PLAIN_PATH)} holds settings it is not built from")
+    if not weights_only(network):
+        config = _read(json_texts, network["config"])
+        if not isinstance(config, dict) or not set(config) <= set(network.get("config_keys") or ()):
+            raise Refused(f"the network's {shown(network['config'], _PLAIN_PATH)} holds settings it is not built from")
     chosen = {path: int(files[path]) for path in needed}
     return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()),
                    components=(), file_sizes=tuple(sorted(chosen.items())))

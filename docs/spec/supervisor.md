@@ -1156,6 +1156,11 @@ router:
     shared: false                              # the shared workload's app keys may
     workloads: []                              # and these workloads' keys
     max_seconds: 120                           # the longest recording a request may send (0.5–600); nothing of one is kept
+  cutouts:                                     # D3XX: a picture's foreground cut out, on /v1/images/cutout; off unless enabled
+    enabled: false                             # it hands the picture to the engine's picture decoder at its own size
+    shared: false                              # the shared workload's app keys may
+    workloads: []                              # and these workloads' keys
+    max_pixels: 16000000                       # the most pixels a picture may say it has (1–16,000,000); nothing of one is kept
   session_build_consistency: off               # post-v1
 
 limits: { max_rented_hosts: 2, max_hourly_burn: 1.50 }

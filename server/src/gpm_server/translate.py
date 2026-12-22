@@ -1369,6 +1369,91 @@ class EnhanceTranslation(SoundTranslation):
 
 
 # ====================================================================================
+# The pool's cutout form -> an image-matting build's path (D3XX)
+# ====================================================================================
+
+#: The pool's own cutout path, and the path a pytorch cutout build is asked on: its own, never
+#: `/v1/predict`, which a cutout build refuses.
+CUTOUT_PATH = "/v1/images/cutout"
+BUILD_CUTOUT_PATH = "/v1/cutout"
+#: What a cutout answers where its form names nothing: the picture with its mask as the alpha.
+CUTOUT_DEFAULT_OUTPUT = "rgba"
+#: What a cutout build's answer says of the picture, said to the app in headers.
+CUTOUT_SAID = (("width", "X-GPM-Width"), ("height", "X-GPM-Height"))
+
+
+def cutout_to_build_request(content_type: str, body: bytes) -> bytes:
+    """The pool's form — `image`, `model`, `output` — as a cutout build's
+    `{"model", "inputs": {"image", "output"}}` (D3XX): the picture's own bytes, untouched, as
+    base64, and what is answered (`rgba` where it names nothing). Its fields were held as the request
+    was read (`openai_api.cutout_facts`); this reads the same form again, as strictly."""
+    from .engines import multipart, openai_api
+
+    parts = multipart.parse(content_type, body, max_parts=len(openai_api.CUTOUT_FIELDS))
+    picture = next((part for part in parts if part.name == "image" and part.filename is not None), None)
+    if picture is None or any(part.name not in openai_api.CUTOUT_FIELDS for part in parts):
+        raise ValueError("the form is not a cutout's: image, model and output")
+    output = multipart.field(parts, "output") or CUTOUT_DEFAULT_OUTPUT
+    if output not in openai_api.CUTOUT_OUTPUTS:
+        raise ValueError(f"`output` is one of {', '.join(openai_api.CUTOUT_OUTPUTS)}")
+    return _dumps({"model": multipart.field(parts, "model"),
+                   "inputs": {"image": base64.b64encode(picture.data).decode("ascii"), "output": output}})
+
+
+class CutoutTranslation:
+    """One request on the pool's cutout path carried to a cutout build, and back (D3XX). The
+    router sets the form's own `content_type` before the request is carried; the answer is the PNG's
+    own bytes, and what the build says of it — the picture's width and height — is said in
+    `headers`."""
+
+    source_path = CUTOUT_PATH
+    target_path = BUILD_CUTOUT_PATH
+
+    def __init__(self, *, lenient: bool) -> None:
+        self.lenient = lenient
+        self.dropped: list[str] = []
+        self.include_usage = False
+        self.media_type: Optional[str] = "image/png"
+        #: The form's own Content-Type, its boundary in it: set by the router.
+        self.content_type: Optional[str] = None
+        #: What the answer says of the picture, as headers to the app; filled as it is read.
+        self.headers: dict[str, str] = {}
+        self._output: Optional[str] = None
+
+    def request(self, body: bytes) -> bytes:
+        if not self.content_type:
+            raise ValueError("a cutout's form is carried with its own Content-Type")
+        out = cutout_to_build_request(self.content_type, body)
+        self._output = json.loads(out)["inputs"]["output"]
+        return out
+
+    def response(self, body: bytes) -> bytes:
+        answer = json.loads(body)
+        outputs = answer.get("outputs") if isinstance(answer, dict) else None
+        if not isinstance(outputs, dict) or not isinstance(outputs.get("image"), str) or outputs.get("format") != "png":
+            raise ValueError("the build's answer holds no PNG")
+        if outputs.get("output") != self._output:
+            raise ValueError("the build answered another output than the one asked for")
+        try:
+            picture = base64.b64decode(outputs["image"], validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("the build's picture is not base64") from None
+        if not picture.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("the build's picture is not a PNG")
+        for field, header in CUTOUT_SAID:
+            value = _said_number(outputs.get(field))
+            if value is not None:
+                self.headers[header] = value
+        return picture
+
+    def stream(self) -> Any:
+        return _Whole()  # never reached: a cutout's form takes no `stream`
+
+    def error(self, body: bytes) -> bytes:
+        return error_into(CUTOUT_PATH, body)
+
+
+# ====================================================================================
 # Errors, in the app's format
 # ====================================================================================
 
@@ -1391,7 +1476,7 @@ def error_into(source_path: str, body: bytes) -> bytes:
         return body
     error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {"message": str(parsed)}
     if source_path == CHAT_PATH or source_path in PICTURE_PATHS or source_path in (SPEECH_PATH, SOUND_PATH,
-                                                                                    ENHANCE_PATH):
+                                                                                    ENHANCE_PATH, CUTOUT_PATH):
         return _dumps({"error": _openai_error_of(error)})
     return _dumps({"type": "error", "error": _anthropic_error_of(error)})
 

@@ -1081,6 +1081,33 @@ deadline, its windows counted at what a whole window last took, is refused befor
 recording decoded and three copies of its length are counted beside the build. A marked answer says
 `watermarked: true`, which the pool says as `X-GPM-Watermarked`. `progress` is refused on `/v1/enhance`.
 
+**A cutout build (D3XX) is asked on `POST /v1/cutout` alone** and refused on every other path
+before it is loaded; a build of another task asked there is `400`. Its task names its networks, each
+a decision, each with **the file of gpm-agent its code is in** — GPM's own reviewed copy of a network
+no package carries (D3XX: BiRefNet's, MIT, in `birefnet_network.py`, importing PyTorch and
+torchvision alone). The agent copies each such file beside the server whenever it copies the server
+(`COMPANIONS`), and the server's digest (D221) covers them, so a changed copy starts the server
+again. The server loads a network's code from beside itself alone, by its own closed table held
+equal to the task's — never from a build's folder, the hub or the plan. The build is one repository
+at one commit whose `config.json` names the network among its `architectures`; that file is read
+by the check as data and never fetched — its `auto_map` names code nothing imports — and **its
+safetensors weights at the root are the only file fetched**; the repository's scripts are never
+fetched, and only for this task (and `enhance-audio`) is a repository holding `.py` files a build.
+On the machine the build's folder is held to exactly those weights. Float32, no variant. The network
+is built with no memory (PyTorch's meta device), made on the device, and filled from the weights by
+name — every tensor its own and every one of its own there, nothing else allowed. Its plan entry
+carries a `cutouts` shape and `deadline_s`, and no predict shape. `image` is a PNG, JPEG or WebP
+file as base64 — at most 54 MB, its declared size at most 16 megapixels and no side more than eight
+times the other, read before its pixels are, one still picture — turned as its camera says, laid on
+white where transparent, resized to the network's square (1024 by 1024), normalised as the network
+was trained, and its mask — the logits' sigmoid — resized back to the picture's own width and
+height. `output` is `rgba` (the default: the picture with the mask as its alpha) or `mask` (one
+8-bit channel); both are answered as PNG. It answers `image` (base64), `format` (`png`), `output`,
+`width`, `height` and `seconds`; it is warmed up by a white picture of the network's size, so what
+it is measured at loading is what any request takes on the device. The picture decoded, with its
+alpha, its mask and its PNG at its own size, and the network's input, are counted beside the build.
+`progress` is refused on `/v1/cutout`.
+
 **A load started by a request naming its picture's size** needs, of the machine's
 available memory, the larger of the load's own peak and what the build holds plus what that size
 takes, where both load figures were measured (kept in the sizes file); else, and always against the

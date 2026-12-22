@@ -1,6 +1,7 @@
 from .base import (
     CATALOG_SAID_INPUTS,
     CHAT,
+    CUTOUT,
     DECLARED_INPUTS,
     EMBED,
     ENGINE_SAID_INPUTS,
@@ -46,6 +47,7 @@ from .vllm import VllmEngine
 __all__ = [
     "CATALOG_SAID_INPUTS",
     "CHAT",
+    "CUTOUT",
     "DECLARED_INPUTS",
     "EMBED",
     "ENHANCE",

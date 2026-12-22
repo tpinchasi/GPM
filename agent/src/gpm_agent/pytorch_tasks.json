@@ -249,6 +249,38 @@
           "seconds": "number"
         }
       }
+    },
+    "image-matting": {
+      "about": "A picture's foreground told from its background — a mask, and the picture with it as its transparency — by a network whose code is GPM's own reviewed copy, carried in gpm-agent beside the server (no package of it exists), never anything from a repository (D3XX). Its networks are named here, each a decision with the file of gpm-agent its code is in. A build is one repository at one commit whose config.json names the network among its `architectures`; its safetensors weights at the root are the only file ever fetched — config.json is read as data by the check alone, to tell the network, and never fetched, so its `auto_map` names code nothing imports; the repository's scripts beside them are never fetched, and a .py file among them is tolerated for this task alone. Float32, no variant. Served on the pool's cutout path alone (`cutouts`): no predict shape. Each request runs to `deadline_s` where the pool says no limit of its own (D324).",
+      "library": "gpm",
+      "roles": ["main"],
+      "models": [],
+      "pipelines": [],
+      "networks": {
+        "BiRefNet": {
+          "about": "BiRefNet (ZhengPeng7, MIT; its Swin-L backbone Microsoft's, MIT): bilateral reference segmentation of a picture's foreground at 1024 by 1024, its sigmoid the mask. Its code is gpm-agent's copy of the repository's birefnet.py at commit ee8863f3d5a45cee9a24359528309b5b8b8ced06, reduced to inference with the published weights.",
+          "code": "birefnet_network.py",
+          "architecture": "BiRefNet",
+          "config": null,
+          "weights": ["model.safetensors"]
+        }
+      },
+      "files": ["model.safetensors"],
+      "cutouts": {
+        "deadline_s": 300,
+        "inputs": {
+          "image": {"type": "photo", "required": true, "max_bytes": 54000000, "max_pixels": 16000000},
+          "output": {"type": "choice", "of": ["rgba", "mask"]}
+        },
+        "outputs": {
+          "image": "base64 PNG: the picture with the mask as its alpha (`rgba`, the default), or the mask alone in one 8-bit channel (`mask`)",
+          "format": "png",
+          "output": "rgba or mask, as asked",
+          "width": "integer: the picture's own, as its camera turned it",
+          "height": "integer: the picture's own, as its camera turned it",
+          "seconds": "number"
+        }
+      }
     }
   }
 }

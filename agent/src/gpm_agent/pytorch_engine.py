@@ -56,8 +56,10 @@ from .pytorch_install import (
     SERVER,
     program_in,
     server_argv,
+    server_digest,
     server_in,
     server_source,
+    write_companions,
 )
 from .settings import loopback_engine_url_problem
 from .vllm_install import capability, this_python
@@ -131,13 +133,14 @@ NO_CARDS_KEPT_S = 60.0
 
 def _server_digest(server: Optional[str]) -> Optional[str]:
     """The digest of the server file this agent would start now (D221): for a version's copy — named
-    as the server is — the server this agent carries, which the copy is made before it starts;
-    otherwise the file as it is. None where nothing is known: a running server is then kept."""
+    as the server is — the server this agent carries with the files it loads beside itself (D3XX),
+    which the copies are made before it starts; otherwise the file as it is. None where nothing is
+    known: a running server is then kept."""
     if server is None:
         return None
     path = Path(server)
     try:
-        return hashlib.sha256(server_source() if path.name == SERVER else path.read_bytes()).hexdigest()
+        return server_digest() if path.name == SERVER else hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
         return None
 
@@ -1346,6 +1349,10 @@ class PytorchFacts:
                 builds[tag].update({"enhancements": task["enhancements"]["inputs"],
                                     "deadline_s": task["enhancements"]["deadline_s"],
                                     "marks": pytorch_builds.network_marks(spec["task"], checked.class_name)})
+            elif "cutouts" in task:
+                # A cutout build (D3XX): its cutout shape and no predict shape, so the server's
+                # /v1/predict has nothing to take — it is asked on its cutout path alone.
+                builds[tag].update({"cutouts": task["cutouts"]["inputs"], "deadline_s": task["cutouts"]["deadline_s"]})
             else:
                 builds[tag]["inputs"] = task["predict"]["inputs"]
             if task.get("deadline_s"):
@@ -1478,8 +1485,13 @@ class PytorchFacts:
         state = self._prepare_state()
         # A version's copy of the server made this agent's own first: an upgrade reaches it (D221).
         with _refusing(f"could not make {server} this agent's own {PROGRAM}"):
-            served = (made_current(Path(server), server_source()) if Path(server).name == SERVER
-                      else hashlib.sha256(Path(server).read_bytes()).hexdigest())
+            if Path(server).name == SERVER:
+                # The files it loads beside itself too (D3XX): a network's code no package carries.
+                made_current(Path(server), server_source())
+                write_companions(Path(server))
+                served = server_digest()
+            else:
+                served = hashlib.sha256(Path(server).read_bytes()).hexdigest()
         with _refusing(f"could not prepare {PROGRAM}'s logs in {state}"):
             logs = state / "logs"
             host_platform.private_dir(logs, exist_ok=True)

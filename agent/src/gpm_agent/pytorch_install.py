@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -91,6 +92,10 @@ BY_CUDA_ORDER = ("CUDA_VISIBLE_DEVICES numbers cards in CUDA's own order, as CUD
                  "server is not pinned, and runs on the card CUDA puts first")
 #: The server, as copied into each version: run by that version's interpreter, isolated.
 SERVER = "pytorch_server.py"
+#: The files the server loads beside itself, copied with it: GPM's own reviewed copies of the
+#: networks whose code no package carries (D3XX) — loaded by the server from its own folder by these
+#: fixed names, never from a build's folder, the hub or the pool.
+COMPANIONS = ("birefnet_network.py",)
 #: The file in each installed version saying which set it was made from — `cuda`, `rocm` or `mps` —
 #: so the engine reads its cards the set's way (D335). A version installed before it
 #: was written is a Linux one's CUDA, a Mac one's MPS.
@@ -251,6 +256,31 @@ def server_source() -> bytes:
     from importlib import resources
 
     return resources.files("gpm_agent").joinpath(SERVER).read_bytes()
+
+
+def companion_sources() -> dict[str, bytes]:
+    """The files the server loads beside itself (`COMPANIONS`), as this package carries them."""
+    from importlib import resources
+
+    return {name: resources.files("gpm_agent").joinpath(name).read_bytes() for name in COMPANIONS}
+
+
+def server_digest() -> str:
+    """The digest of the server this agent carries with the files it loads beside itself: what a
+    running server is told apart by, so a change to either starts it again (D221, D3XX)."""
+    digest = hashlib.sha256(server_source())
+    for name, source in sorted(companion_sources().items()):
+        digest.update(b"\0" + name.encode() + b"\0" + hashlib.sha256(source).digest())
+    return digest.hexdigest()
+
+
+def write_companions(server: Path) -> None:
+    """The files the server loads beside itself, made this agent's own beside `server` — each
+    rewritten whole where it differs, as the server's copy is (D221)."""
+    from .onnx_install import made_current
+
+    for name, source in companion_sources().items():
+        made_current(Path(server).with_name(name), source)
 
 
 def program_in(version_dir: Path) -> Path:
@@ -744,6 +774,7 @@ class PytorchSource:
 
         progress("verifying", 0, None)
         await asyncio.to_thread(server_in(into).write_bytes, server_source())
+        await asyncio.to_thread(write_companions, server_in(into))
         await asyncio.to_thread((into / ACCELERATOR_FILE).write_text, locked.accelerator + "\n")
         await asyncio.to_thread(move_environment, venv, final / VENV)
         cuda = locked.accelerator == "cuda"
