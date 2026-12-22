@@ -144,7 +144,8 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
     False; with it, the rest is judged as ever.
 
     A catalog entry's `image` covers a clip's reference pictures (`REFERENCE_IMAGES`) as well
-    as its start picture (D388); its engine's word, where read, still tells the two apart."""
+    as its start picture (D388); its engine's word, where read, still tells the two apart. Only a
+    video job carries `REFERENCE_IMAGES`, so for any other request this changes nothing."""
     catalog_only = inputs & CATALOG_SAID_INPUTS
     if catalog_only:
         if accepts is None or not catalog_only <= accepts:

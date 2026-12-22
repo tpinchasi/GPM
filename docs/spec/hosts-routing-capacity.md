@@ -873,6 +873,12 @@ two apart, so a host whose engine says its build takes a start picture alone is 
 pictures. A list that leaves `image` out refuses a job carrying either, as any list refuses what it
 leaves out. What a job carries that an engine alone may say — a speech track, no sound — is never
 judged by the list: a build listing `[image]` takes them wherever its engine says it does, as before.
+Two limits follow. The catalog cannot keep a hosted clip model to a start picture without references:
+the hosted API's own limits (`takes`, `most_references`) say what every model of it takes, and a
+model narrower than them is refused by the provider, not the pool. And where a host's engine says
+nothing of a build (an agent too old to report its builds' inputs), a build listing `[image]` counts
+as taking reference pictures, ahead of a build that says nothing; agents that report every build
+they load (0.47.0 on) are not affected.
 Unset says nothing, as ever. `GET /pool/status` then says `image` among the model's `inputs` (D345):
 what the catalog says the pool could serve, never what a host's engine reported.
 

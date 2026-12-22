@@ -785,7 +785,8 @@ says of the key's own models — the pool's set, or the workload's — and never
 - `kinds`: what the model's builds that this pool could hold serve (`serves`); `inputs`: what they
   take besides text, by the catalog's word (a build that transcribes takes `audio`; for a model that
   makes clips, `image` says it makes one from a picture — to start from, or reference pictures to
-  draw from, D388); `languages`: the languages their input
+  draw from where its engine takes them, D388; a job with what it cannot take is `400
+  input_not_accepted`); `languages`: the languages their input
   is in, only where every build says (`languages` in the catalog); `ready`: whether a ready machine
   or hosted API the key may use holds it now — a hosted API its
   provider said is out of money does not count until that mark is cleared (**Money is back**, or — a
