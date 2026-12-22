@@ -44,8 +44,12 @@ MAX_PICTURE_BYTES = 4 * 2**20
 MAX_PICTURE_PIXELS = 16_000_000
 PICTURE_SIDES_RATIO = 8
 #: Reference pictures a job may send (D284): at most this many, each at least this many pixels on
-#: its shorter side — what the `text-to-video` task's shape takes (held by a test).
-MAX_REFERENCE_IMAGES = 3
+#: its shorter side. The most is the most any engine takes — a hosted API's (`Limits.most_references`,
+#: 6 for Gemini's clips) — read before the job's model is known to its engine (D385); each model is
+#: then held to its own: `MACHINE_MOST_REFERENCES` for the pool's own builds, what the `text-to-video`
+#: task's shape takes (held by a test), and a hosted API's limits for its clips.
+MAX_REFERENCE_IMAGES = 6
+MACHINE_MOST_REFERENCES = 3
 REFERENCE_LEAST_SIDE = 16
 #: How each picture format starts: read by its bytes, never by what the request calls it (D242).
 _PICTURE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"))
@@ -91,7 +95,7 @@ _SHOWN = ("id, owner, app, model, status, progress, seconds, size, public_key, c
           "clip_bytes, media_type, error_code, error_message")
 #: Failures whose words are the engine's, which may repeat what the app sent: the operator sees
 #: only their code.
-ENGINE_WORDS = frozenset({"engine_refused", "engine_failed"})
+ENGINE_WORDS = frozenset({"engine_refused", "engine_failed", "content_refused"})
 #: A hosted API's clip whose start is being sent (D340): its `provider_job` until the
 #: provider's name for the operation is written — no name a provider gives, which never has a `/`.
 STARTING = "/starting"
@@ -566,6 +570,10 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
             raise VideoRefused(400, "input_not_accepted", f"{model!r}'s clips are made by a hosted API, which takes no "
                                                           "speech track (D337)")
         unknown = unknown + _beyond(model, fields, limits, lenient)
+    elif len(fields.get("reference_images") or []) > MACHINE_MOST_REFERENCES:
+        # The pool's own builds take fewer than the most any engine does (D385): said with the limit.
+        raise VideoRefused(400, "invalid_field", f"`reference_images`: {model!r} takes at most "
+                                                 f"{MACHINE_MOST_REFERENCES} reference pictures")
     if fields.get("source_video") is not None:
         return _giving_sound(model, fields, settings, tuple(unknown), source_of, time.time() if now is None else now)
     speech = settings.speech_driven

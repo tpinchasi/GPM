@@ -18,9 +18,10 @@ What is different about such a host, and why the adapter looks the way it does:
 - **Cost comes from the answer's own counts** (`counts`): input, cached input and output tokens,
   times the catalog's prices.
 - **A refusal is read for what it means** (`refusal`): *busy* (try another host after its
-  `retry-after`), *out of money* (the host is taken out: retrying would be refused for ever), or
-  the request's own (returned as the provider said it). Each provider says "out of money"
-  differently.
+  `retry-after`), *out of money* (the host is taken out: retrying would be refused for ever),
+  *content refused* (the provider's safety system would not make it, D383: a picture request is
+  answered `422 content_refused`, never tried elsewhere), or the request's own (returned as the
+  provider said it). Each provider says "out of money" differently.
 - **OpenAI's own API is sent `max_completion_tokens`** (`prepare`, D381): its newer and reasoning
   models refuse `max_tokens`, and it takes the newer name on every chat model, so a chat request
   to a host at OpenAI's base URL has the field renamed. No other provider's is touched: many take
@@ -37,6 +38,7 @@ from typing import Any, ClassVar, Optional
 
 import httpx
 
+from ..content_refusal import OPENAI_CODES as CONTENT_REFUSED_CODES
 from ..hosted_presets import preset_for
 from . import openai_api
 from .base import (
@@ -281,10 +283,13 @@ class HostedOpenAIEngine:
     @staticmethod
     def refusal(status: int, body: bytes) -> str:
         """What a provider's error answer means for the pool: `out_of_funds`, `busy`, `no_quota`
-        (this key may never use this model as it stands: tried on another host, D229), or `request`
-        (the request's own; returned to the app as the provider said it)."""
+        (this key may never use this model as it stands: tried on another host, D229),
+        `content_refused` (its safety system refused what the request asks or would make, D383:
+        final, never tried elsewhere nor held against the host), or `request` (the request's own;
+        returned to the app as the provider said it)."""
         text = body[:4096].decode("utf-8", "replace")
         code = state = ""
+        error_type: Any = None
         try:
             parsed = json.loads(text)
             # Some providers wrap the error in a list: `[{"error": {...}}]`.
@@ -293,12 +298,15 @@ class HostedOpenAIEngine:
             error = parsed.get("error") if isinstance(parsed, dict) else None
             if isinstance(error, dict):
                 code = str(error.get("code") or error.get("type") or "")
+                error_type = error.get("type")
                 state = str(error.get("status") or "")
                 text = str(error.get("message") or "") + " " + code
         except ValueError:
             pass
         if status == 402 or code in OUT_OF_FUNDS_CODES:
             return "out_of_funds"
+        if code in CONTENT_REFUSED_CODES or (isinstance(error_type, str) and error_type in CONTENT_REFUSED_CODES):
+            return "content_refused"
         # A rate limit in Google's API convention says "quota" and "billing" of itself (D223):
         # read as out of money, it would take the host out until an operator put it back. Its
         # status is looked for in the raw bytes too, where its details make it too long to parse.

@@ -151,7 +151,9 @@ and words (`structuredContent`: `status`, `reason`, `detail`, and `limit` or `re
 the pool said them). A `503` that waiting can help — the pool busy, a machine starting — is waited
 for, as the SDK waits, but at most `GPM_MCP_MAX_WAIT_S` (600 s), each wait's reason sent to the client
 as progress; then a tool error naming the last reason. `503 no_lease` and `no_allowed_source` are
-not waited for: an operator must act. A `504` is never sent again.
+not waited for: an operator must act. A `504` is never sent again. A `422 content_refused` — the provider's safety system refused the
+prompt or a picture — is never sent again either: the tool error tells the model to change the prompt or
+the pictures, not to try it as it is or on another model, with the refusal's `stage` and `categories`.
 
 ## Settings
 

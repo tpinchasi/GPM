@@ -36,8 +36,10 @@ cancelled there first.
 What the provider refuses or fails says what happens next (`video_refusal`, `video_failure`): busy
 (a `429`) or out of money — the job goes back to the queue untried; no access — the key may not use
 the model, said on the job and, once, as an event; an operation the provider failed by its own fault
-— started again, as a lost host's job is; anything else — the job's own, failed with the provider's
-words to its app (the operator sees only `engine_refused` or `engine_failed`, D259 (4)). Everywhere
+— started again, as a lost host's job is; a block for what the clip asks or shows — failed
+`content_refused`, never started again (D383); anything else — the job's own, failed with the provider's
+words to its app (the operator sees only `engine_refused`, `engine_failed` or `content_refused`, D259
+(4)). Everywhere
 else the pool says it in its own words, naming at most the provider's error code.
 """
 
@@ -481,6 +483,12 @@ class HostedRun:
             raise _Ended("redispatched", reason, status)
         if meaning == hosted_video.NO_ACCESS:
             await self._no_access(said, status)
+        if meaning == hosted_video.CONTENT_REFUSED:
+            # Its safety system would not make it (D383): final — never started again, here or on
+            # another host — and nothing held against the host. Charged nothing: nothing was started.
+            words = provider_words(answer) or f"it answered {status}"
+            await self._fail("content_refused", f"its provider refused it on content grounds ({said}): {words}",
+                             0.0, status)
         # The job's own: its app is told in the provider's words; the operator sees only the code.
         words = provider_words(answer) or f"it answered {status}"
         await self._fail("engine_refused", f"its provider refused it ({status}): {words}", 0.0, status)
@@ -667,6 +675,11 @@ class HostedRun:
         # The job's own: its app is told in the provider's words; the operator sees only the code.
         words = "; ".join(f"{code}: {message}" if code else message for code, message in operation.errors)[:500] \
             or "it said no more"
+        if meaning == hosted_video.CONTENT_REFUSED:
+            # Its safety system would not make it (D383): final — never started again, here or on
+            # another host — and nothing held against the host; charged as any failed operation is.
+            await self._fail("content_refused", f"its provider refused it on content grounds: {words}",
+                             self._cost(operation, made=False))
         await self._fail("engine_failed", f"its provider could not make it: {words}", self._cost(operation, made=False))
 
     # --- what it costs, and what is said ---

@@ -18,7 +18,13 @@ from typing import Any, Optional
 
 import httpx
 
-from .errors import PoolAuthError, PoolRequestError, PoolStreamInterrupted, PoolUnavailable
+from .errors import (
+    ContentRefused,
+    PoolAuthError,
+    PoolRequestError,
+    PoolStreamInterrupted,
+    PoolUnavailable,
+)
 from .localcache import STREAMED, LocalAnswers
 from .retry import RetryPolicy
 
@@ -144,6 +150,21 @@ def _parse_error(response: httpx.Response) -> tuple[Optional[str], Optional[str]
         return (body.get("reason") or (said.get("type") if isinstance(said.get("type"), str) else None),
                 body.get("detail") or (said.get("message") if isinstance(said.get("message"), str) else None))
     return body.get("reason"), body.get("detail") or said
+
+
+def _request_error(response: httpx.Response) -> PoolRequestError:
+    """The error a 4xx (but 401) or 504 answer is raised as: `ContentRefused` for a refusal on
+    content grounds (D383), else `PoolRequestError`."""
+    reason, detail = _parse_error(response)
+    body = _json_object(response)
+    if response.status_code == 422 and reason == "content_refused":
+        cost = response.headers.get("X-GPM-Cost-USD")
+        try:
+            cost_usd = float(cost) if cost is not None else None
+        except ValueError:
+            cost_usd = None
+        return ContentRefused(response.status_code, reason=reason, detail=detail, body=body, cost_usd=cost_usd)
+    return PoolRequestError(response.status_code, reason=reason, detail=detail, body=body)
 
 
 def _json_object(response: httpx.Response) -> Optional[dict]:
@@ -376,8 +397,7 @@ class PoolTransport(httpx.BaseTransport):
 
             if response.status_code >= 400:
                 response.read()
-                reason, detail = _parse_error(response)
-                raise PoolRequestError(response.status_code, reason=reason, detail=detail, body=_json_object(response))
+                raise _request_error(response)
 
             response.stream = _StreamInterruptWrapper(response.stream, response)
             return response
@@ -439,8 +459,7 @@ class AsyncPoolTransport(httpx.AsyncBaseTransport):
 
             if response.status_code >= 400:
                 await response.aread()
-                reason, detail = _parse_error(response)
-                raise PoolRequestError(response.status_code, reason=reason, detail=detail, body=_json_object(response))
+                raise _request_error(response)
 
             response.stream = _AsyncStreamInterruptWrapper(response.stream, response)
             return response

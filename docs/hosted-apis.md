@@ -126,6 +126,28 @@ The model's name goes in `pool.model_set` too; no machine is ever asked to hold 
 hosted API serves. A hosted build needs a price, or `price: { plan: true }`. Prices are per million tokens; a
 transcription model's is per minute.
 
+**Pictures** are priced by `per_image`, the price of the model's dearest picture, which is what a
+request is held at before it goes. Where the provider prices sizes apart, say so with
+`per_image_by_size`, keyed by the picture's longest side — `1K` up to 1024 pixels, `2K` up to 2048,
+`4K` longer — each figure the price of the dearest quality at that size (OpenAI prices quality within
+a size; its tiers do not say it), and a request asking a size in a listed tier is held at that figure
+instead, never under what the tier's most image tokens cost at `image_output`; a request naming no
+size, or a tier not listed, is held at `per_image` (on Gemini, a request naming no size is drawn at 1K
+and held so). The console's price screen neither shows nor keeps `per_image_by_size`: a price saved
+there drops it, and requests are held at `per_image` again, as a clip model's `video_per_second` is
+dropped:
+
+```yaml
+  picture:
+    variants:
+      - tag: models/<provider's picture model id>
+        engine: gemini-api
+        serves: [image]
+        # USD, from the provider's price page. These figures are only an example.
+        price: { per_image: 0.31, per_image_by_size: { 1K: 0.135, 2K: 0.202, 4K: 0.31 },
+                 input: 2.00, output: 12.00, image_output: 120.00 }
+```
+
 **Clips** (`POST /v1/videos`) can come from a Gemini host: give the clip model a build that says
 `serves: [video]`, priced by the second at each size it makes, keyed by the clip's shorter side in
 pixels, beside its token prices:
@@ -161,6 +183,10 @@ account's to say: the first job tells you, in its error and in the console's eve
   anything else using the same key is not counted, so type it again after topping up. At $0 the
   pool stops sending there, as for a refusal; **Money is back** or a new balance sends there again.
   `gpm balance` lists, reads and sets them.
+- **Refused for its content**: a picture or clip the provider's safety system will not make is
+  answered `422 content_refused` (a video job fails with that code), with the provider's own words
+  beside it. It is not tried elsewhere and nothing is held against the provider; the app changes the
+  prompt. What the provider bills for it (Gemini bills a blocked prompt's tokens) is charged.
 - **Anything else**, such as a request too long for the model, goes back to the app as the
   provider said it, and costs nothing.
 

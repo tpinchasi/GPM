@@ -353,6 +353,9 @@ class RequestFacts:
     #: pool's `sounds.default_seconds` then. A recording's to clean, as its header says
     #: (D358).
     seconds: Optional[float] = None
+    #: A picture's `size` as the request names it (`1024x1024`, `auto`), where it is text: the size
+    #: tier a build that prices its sizes apart is held at (D384). None where unsaid.
+    size: Optional[str] = None
 
 
 class InvalidField(ValueError):

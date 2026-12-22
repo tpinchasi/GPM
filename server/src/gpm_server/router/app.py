@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from .. import (
+    content_refusal,
     media,
     picture_links,
     plan_assistant,
@@ -328,6 +329,19 @@ def _error(status_code: int, error: str, reason: Optional[str] = None, detail: O
     )
 
 
+def _content_refused(refused: content_refusal.ContentRefusal, assignment: Assignment, provider_status: int,
+                     cost: Optional[float] = None) -> JSONResponse:
+    """`422 content_refused` (D383): the provider's safety system would not make the picture asked
+    for. Final — never tried on another host or model — and in the router's own envelope, with the
+    stage and categories where the provider said them, and its own words under `provider`."""
+    headers = {"X-GPM-Contract": CONTRACT_VERSION, "X-GPM-Host": assignment.host.host_id,
+               "X-GPM-Served-Model": assignment.variant.tag}
+    if cost is not None:
+        headers["X-GPM-Cost-USD"] = f"{cost:.6f}"
+    return JSONResponse(status_code=content_refusal.STATUS, headers=headers,
+                        content=content_refusal.envelope(refused, assignment.host.host_id, provider_status))
+
+
 def _parse_deadline(raw: Optional[str]) -> Optional[float]:
     """`X-GPM-Deadline` as epoch seconds or an ISO-8601 instant, returned on the monotonic
     clock. An unparseable value is ignored rather than failing the request."""
@@ -388,9 +402,11 @@ def _worst_case(price: Any, request_bytes: int, most_out: int, facts: Optional[R
     """What a hosted request could cost at most: its whole body as input, and all it may generate —
     or, for a picture or speech, what its kind is priced by (S21)."""
     if facts is not None and facts.kind == IMAGE:
-        # An engine whose picture models think before they draw holds their thinking too (D231).
+        # An engine whose picture models think before they draw holds their thinking too (D231);
+        # a build that prices its sizes apart is held at the size asked (D384).
         return media.most_for_pictures(price, facts.pictures, facts.characters, facts.pictures_in, facts.partials,
-                                       thinks=bool(getattr(engine, "pictures_think", False)))
+                                       thinks=bool(getattr(engine, "pictures_think", False)),
+                                       tier=_picture_tier(facts, engine))
     if facts is not None and facts.kind == SPEECH:
         return media.speech_cost(price, facts.characters, facts.speed)
     if price.per_minute is not None:
@@ -400,8 +416,18 @@ def _worst_case(price: Any, request_bytes: int, most_out: int, facts: Optional[R
     return price.most_for_input(request_bytes // _BYTES_PER_TOKEN + 1 + sent) + price.of(0, 0, most_out)
 
 
+def _picture_tier(facts: RequestFacts, engine: Any) -> Optional[str]:
+    """The size tier a picture request asks for (D384): its `size`'s, by the longest side — or,
+    where it names none (or `auto`), the tier its engine makes when sent none, where the engine
+    says one (`picture_default_tier`: Gemini's 1K, which its translation sends no size for); else
+    None, held at the dearest."""
+    if facts.size is None or facts.size.strip().lower() == "auto":
+        return getattr(engine, "picture_default_tier", None)
+    return media.picture_size_tier(facts.size)
+
+
 def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str = "",
-            facts: Optional[RequestFacts] = None) -> dict[str, Any]:
+            facts: Optional[RequestFacts] = None, refused: bool = False) -> dict[str, Any]:
     """What a hosted answer cost, from its own counts at its build's price — or its whole hold
     where it said none (D166): `tokens_in` and `cost_usd` for the request log. Counting a
     prompt's tokens costs nothing anywhere. A picture is charged by `media.picture_cost`, and
@@ -414,8 +440,14 @@ def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str =
         # tail: it is charged its hold.
         counted = facts.kind == IMAGE and not (facts.stream and facts.pictures > 1)
         # An engine that translates reads its provider's own counts (D231).
-        read_usage = getattr(state.engine_of(assignment.host), "picture_usage", None)
-        cost = media.picture_cost(price, tail, facts.pictures_in, usage=read_usage(tail) if read_usage else None) \
+        host_engine = state.engine_of(assignment.host)
+        read_usage = getattr(host_engine, "picture_usage", None)
+        if refused and facts.kind == IMAGE and price is not None:
+            # Refused for its content (D383): nothing drawn, so only its own counts — never a picture.
+            return {"cost_usd": media.refused_picture_cost(
+                price, read_usage(tail) if read_usage else media.last_usage(tail)), "tokens_in": None}
+        cost = media.picture_cost(price, tail, facts.pictures_in, usage=read_usage(tail) if read_usage else None,
+                                  tier=_picture_tier(facts, host_engine)) \
             if (price is not None and counted) else None
         return {"cost_usd": assignment.hold.amount if cost is None else cost, "tokens_in": None}
     engine = state.engine_of(assignment.host)
@@ -3097,6 +3129,18 @@ def create_app(
                                  status_code=upstream.status_code, reason=f"provider_{meaning}",
                                  queue_wait_ms=wait_s * 1000, cost_usd=0.0)
                     continue
+                if meaning == "content_refused" and facts.kind == IMAGE:
+                    # Its safety system would not make it (D383): the request's own, and final — not
+                    # tried on another host or model, and nothing held against this one. Said in the
+                    # pool's words, the provider's beside them. Nothing was made, nothing charged.
+                    moderated = content_refusal.from_openai(said) or content_refusal.ContentRefusal(
+                        code=content_refusal.REASON, message=provider_words(said))
+                    await free(assignment, cost=0.0)
+                    await record("rejected", host_id=assignment.host.host_id, model_served=assignment.variant.tag,
+                                 status_code=content_refusal.STATUS, reason=content_refusal.REASON,
+                                 queue_wait_ms=wait_s * 1000, latency_ms=(time.monotonic() - dispatched_at) * 1000,
+                                 cost_usd=0.0)
+                    return _content_refused(moderated, assignment, upstream.status_code, 0.0)
                 await free(assignment, cost=0.0)
                 await record("failed", host_id=assignment.host.host_id, model_served=assignment.variant.tag,
                              status_code=upstream.status_code, reason="provider_refused",
@@ -3229,6 +3273,13 @@ def create_app(
         if delivery == "buffered":
             # Whole, and byte-identical to what the engine sent: the frames are the engine's
             # own, in order, so a client that asked for a stream still parses a stream.
+            blocked: Optional[content_refusal.ContentRefusal] = None
+            read_refusal = getattr(translation, "content_refusal", None) if facts.kind == IMAGE else None
+            if read_refusal is not None and upstream.status_code < 400:
+                # A picture answer with none in it, for what was asked or made (D383): answered as
+                # the pool's `422`, charged what the provider says it cost, as any answer is.
+                blocked = (await asyncio.to_thread(read_refusal, prefix) if len(prefix) > _READ_OFF_LOOP_BYTES
+                           else read_refusal(prefix))
             held.host.requests_served += 1
             cost_header: Optional[str] = None
             charged: dict[str, Any] = {}
@@ -3239,26 +3290,37 @@ def create_app(
                 tokens_out, generate_ms = reader.usage(read_path, prefix[-_USAGE_TAIL_BYTES:])
                 if held.hold is not None:
                     # A picture answer may be tens of megabytes: read in a worker thread (D144).
-                    charged = (await asyncio.to_thread(_charge, state, held, prefix, send_path, facts)
-                               if len(prefix) > _READ_OFF_LOOP_BYTES else _charge(state, held, prefix, send_path, facts))
+                    charged = (await asyncio.to_thread(_charge, state, held, prefix, send_path, facts, blocked is not None)
+                               if len(prefix) > _READ_OFF_LOOP_BYTES
+                               else _charge(state, held, prefix, send_path, facts, blocked is not None))
                     cost_header = f"X-GPM-Cost-USD={charged['cost_usd']:.6f}"
                 await free(held, cost=charged.get("cost_usd") if held.hold is not None else 0.0)
-                await record(
-                    "ok",
-                    host_id=held.host.host_id,
-                    worker_id=held.worker.worker_id,
-                    model_served=held.variant.tag,
-                    runtime_class=held.variant.runtime_class,
-                    queue_wait_ms=wait_s * 1000,
-                    latency_ms=(time.monotonic() - dispatched_at) * 1000,
-                    status_code=upstream.status_code,
-                    tokens_out=tokens_out,
-                    generate_ms=generate_ms,
-                    borrowed=held.borrowed,
-                    concurrency=concurrency,
-                    model_concurrency=model_concurrency,
-                    **charged,
-                )
+                if blocked is not None:
+                    await record("rejected", host_id=held.host.host_id, worker_id=held.worker.worker_id,
+                                 model_served=held.variant.tag, runtime_class=held.variant.runtime_class,
+                                 queue_wait_ms=wait_s * 1000, latency_ms=(time.monotonic() - dispatched_at) * 1000,
+                                 status_code=content_refusal.STATUS, reason=content_refusal.REASON,
+                                 borrowed=held.borrowed, **charged)
+                else:
+                    await record(
+                        "ok",
+                        host_id=held.host.host_id,
+                        worker_id=held.worker.worker_id,
+                        model_served=held.variant.tag,
+                        runtime_class=held.variant.runtime_class,
+                        queue_wait_ms=wait_s * 1000,
+                        latency_ms=(time.monotonic() - dispatched_at) * 1000,
+                        status_code=upstream.status_code,
+                        tokens_out=tokens_out,
+                        generate_ms=generate_ms,
+                        borrowed=held.borrowed,
+                        concurrency=concurrency,
+                        model_concurrency=model_concurrency,
+                        **charged,
+                    )
+            if blocked is not None:
+                return _content_refused(blocked, held, upstream.status_code,
+                                        charged.get("cost_usd") if held.hold is not None else 0.0)
             content = prefix
             links_left: Optional[str] = None
             if translation is not None:

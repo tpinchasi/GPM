@@ -20,6 +20,9 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 KEY = "test-hosted-key"
+#: The words of OpenAI's picture refusal for what was asked (D383), its request id made up.
+MODERATED_MESSAGE = ("Your request was rejected by the safety system. If you believe this is an error, contact us at "
+                     "help.openai.com and include the request ID req_test0001.")
 
 
 class FakeHostedApi:
@@ -28,7 +31,8 @@ class FakeHostedApi:
         #: What its `/models` says each costs, as a provider that lists prices does (D176).
         self.pricing: dict[str, dict[str, Any]] = {}
         self.seen: list[dict[str, Any]] = []
-        #: The next answers: "ok", "busy", "out_of_funds", "refused" — the last one repeats.
+        #: The next answers: "ok", "busy", "out_of_funds", "refused" — the last one repeats. Pictures
+        #: also "moderated" and "policy": refused for what was asked (D383).
         self.behaviour: list[str] = ["ok"]
         self.usage = {"prompt_tokens": 1000, "completion_tokens": 500, "cached": 200}
         self.app = Starlette(routes=[
@@ -112,6 +116,22 @@ class FakeHostedApi:
         what = self._next()
         if what == "busy":
             return JSONResponse({"error": {"message": "Rate limit reached"}}, status_code=429, headers={"retry-after": "1"})
+        if what == "moderated":
+            # OpenAI's picture refusal for what was asked (D383), as its picture API answered one
+            # through the pool (2026-12-22), the request id made up.
+            return JSONResponse({"error": {
+                "message": MODERATED_MESSAGE, "type": "image_generation_user_error", "param": None,
+                "code": "moderation_blocked",
+                "moderation_details": {"moderation_stage": "input", "categories": ["other"]}}}, status_code=400)
+        if what == "policy":
+            # The older picture API's word for the same.
+            return JSONResponse({"error": {"message": "Your request was rejected as a result of our safety system.",
+                                           "type": "invalid_request_error", "code": "content_policy_violation"}},
+                                status_code=400)
+        if what == "refused":
+            return JSONResponse({"error": {"message": "Invalid size '999x999'. Supported sizes are 1024x1024.",
+                                           "type": "invalid_request_error", "param": "size",
+                                           "code": "invalid_value"}}, status_code=400)
         n = 1
         if not form:
             asked = json.loads(body)

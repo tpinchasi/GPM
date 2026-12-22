@@ -452,6 +452,7 @@ def image_facts(path: str, body: bytes) -> RequestFacts:
         inputs=frozenset(({"image"} if pictures_in else set()) | ({GUIDANCE} if guided else set())),
         stream=fields.get("stream") is True, pictures=pictures, pictures_in=pictures_in, partials=partials,
         characters=len(prompt) if isinstance(prompt, str) else 0,
+        size=fields.get("size") if isinstance(fields.get("size"), str) else None,
     )
 
 
@@ -488,7 +489,8 @@ def edit_upload_facts(content_type: str, body: bytes) -> RequestFacts:
     prompt = multipart.field(parts, "prompt") or ""
     return RequestFacts(model=multipart.field(parts, "model"), kind=IMAGE,
                         inputs=frozenset({"image"}) if pictures_in else frozenset(), stream=stream,
-                        pictures=pictures, pictures_in=pictures_in, partials=partials, characters=len(prompt))
+                        pictures=pictures, pictures_in=pictures_in, partials=partials, characters=len(prompt),
+                        size=multipart.field(parts, "size"))
 
 
 def speech_facts(body: bytes) -> RequestFacts:

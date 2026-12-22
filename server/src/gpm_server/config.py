@@ -76,6 +76,14 @@ class Price(BaseModel):
     #: offers** — what a request is held at; and for one picture sent in to be edited, where the
     #: provider charges for that apart.
     per_image: Optional[float] = Field(default=None, ge=0)
+    #: Pictures priced by size (D384): dollars for one picture made in each size tier the provider
+    #: prices apart, by the picture's longest side — `1K` up to 1024 pixels, `2K` up to 2048, `4K`
+    #: longer (`{"1K": 0.135, "2K": 0.202}`) — each the dearest quality at that size. A request whose
+    #: `size` falls in a tier listed is held (and, where its answer counts nothing, charged) at that
+    #: figure, never under the tier's most image tokens at `image_output`; one naming no size, `auto`,
+    #: or a tier not listed at `per_image`, which stays required and the dearest. Set in the file: a
+    #: price saved from the console names no sizes, and is held at `per_image`.
+    per_image_by_size: Optional[dict[str, float]] = None
     per_image_in: Optional[float] = Field(default=None, ge=0)
     #: Pictures priced by their tokens, dollars per million, where the answer counts them (S21).
     image_input: Optional[float] = Field(default=None, ge=0)
@@ -117,8 +125,35 @@ class Price(BaseModel):
                 raise ValueError(f"video_per_second: {side}'s rate is dollars a second, not negative")
         return dict(sorted(value.items()))
 
+    @field_validator("per_image_by_size")
+    @classmethod
+    def _a_figure_for_each_tier(cls, value: Optional[dict[str, float]]) -> Optional[dict[str, float]]:
+        from .media import SIZE_TIERS
+
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("per_image_by_size names at least one size tier: `{1K: <dollars>, 2K: …, 4K: …}`")
+        for tier, figure in value.items():
+            if tier not in SIZE_TIERS:
+                raise ValueError(f"per_image_by_size: {tier!r} is no size tier; the tiers are {', '.join(SIZE_TIERS)} "
+                                 "(by the picture's longest side: up to 1024 pixels, up to 2048, longer)")
+            if isinstance(figure, bool) or not figure > 0:
+                raise ValueError(f"per_image_by_size: {tier}'s figure is dollars for one picture, more than 0")
+        return {tier: value[tier] for tier in SIZE_TIERS if tier in value}
+
     @model_validator(mode="after")
     def _says_something(self) -> "Price":
+        if self.per_image_by_size is not None:
+            if self.plan:
+                raise ValueError("a price paid by `plan` names no other price")
+            if self.per_image is None:
+                raise ValueError("per_image_by_size goes with `per_image`, the dearest picture: what a request "
+                                 "naming no size, or a size not listed, is held at")
+            dearer = [t for t, figure in self.per_image_by_size.items() if figure > self.per_image]
+            if dearer:
+                raise ValueError(f"per_image_by_size: {', '.join(dearer)} is dearer than `per_image` "
+                                 f"({self.per_image:g}), which is the dearest picture the model makes")
         if self.plan:
             if any(getattr(self, f) is not None for f in (*self.FIGURES, "video_per_second")):
                 raise ValueError("a price paid by `plan` names no other price")

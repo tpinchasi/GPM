@@ -29,13 +29,17 @@ class FakeGeminiApi:
     def __init__(self, models: tuple[str, ...] = ("models/gemini-chat", "models/gemini-picture", "models/gemini-embed")):
         self.models = models
         self.seen: list[dict[str, Any]] = []
-        #: The next answers: "ok", "tool", "out_of_funds", "bad", "busy" — the last one repeats.
+        #: The next answers: "ok", "tool", "out_of_funds", "bad", "busy" — the last one repeats. A
+        #: picture may also be refused for what it shows (D383): "prohibited" (a candidate finished
+        #: `PROHIBITED_CONTENT`, no picture — as the provider answered a refused prompt, seen live),
+        #: "image_safety" (finished `IMAGE_SAFETY`, its blocking rating said), "prompt_blocked"
+        #: (`promptFeedback.blockReason`, no candidate), or drawn nothing for no such reason: "no_image".
         self.behaviour: list[str] = ["ok"]
         #: Models a page of the list holds, so a list of three is read across pages.
         self.page = 2
         #: Clips (D340): what the next start does — "ok" (made after `reads_to_make` reads),
         #: "never" (still being made), "busy", "no_access", "free_tier" (a rate limit of 0), "out_of_funds",
-        #: "bad", "server" (a 500 to the start), "later_busy" / "later_free_tier" / "later_unsafe" /
+        #: "bad", "unsafe" (a start refused `content_blocked`), "server" (a 500 to the start), "later_busy" / "later_free_tier" / "later_unsafe" /
         #: "later_server" (started, then failed so), "addressed" (made, named by an address alone),
         #: "long" (made, its file saying it lasts for ever), "gateway" (a proxy's 502), "unavailable" (a 503),
         #: "server_made" (started, and answered 500 all the same), "odd" (ends in a status no clip's
@@ -96,6 +100,8 @@ class FakeGeminiApi:
             return JSONResponse({"embeddings": [{"values": [0.1 * (i + 1), 0.2]} for i, _ in enumerate(body["requests"])],
                                  "usageMetadata": {"promptTokenCount": 8}})
         config = body.get("generationConfig") or {}
+        if config.get("responseModalities") == ["IMAGE"] and what in _PICTURE_REFUSALS:
+            return JSONResponse({**_PICTURE_REFUSALS[what], "modelVersion": model, "responseId": "r-blocked"})
         if config.get("responseModalities") == ["IMAGE"]:
             return JSONResponse({"candidates": [{"content": {"role": "model", "parts": [
                 {"inlineData": {"mimeType": "image/png", "data": "VEhPVUdIVA=="}, "thought": True},
@@ -161,6 +167,8 @@ class FakeGeminiApi:
             return self._interactions_error(402, "payment_required", "Your Prepay credit balance is depleted.")
         if what == "bad":
             return self._interactions_error(400, "invalid_request", "The prompt is not one this model takes.")
+        if what == "unsafe":
+            return self._interactions_error(400, "content_blocked", "The request was blocked by a content policy.")
         if what == "server":
             return self._interactions_error(500, "api_error", "An internal error has occurred.")
         if what == "gateway":
@@ -234,6 +242,25 @@ class FakeGeminiApi:
         operation["status"] = "cancelled"
         return JSONResponse({"id": name, "status": "cancelled"})
 
+
+#: A picture answer that holds none, by what the next request was told to meet (D383).
+_PROMPT_USAGE = {"promptTokenCount": 19, "totalTokenCount": 19,
+                 "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 19}]}
+_PICTURE_REFUSALS: dict[str, dict[str, Any]] = {
+    "prohibited": {"candidates": [{"finishReason": "PROHIBITED_CONTENT", "index": 0}], "usageMetadata": _PROMPT_USAGE},
+    "image_safety": {"candidates": [{"content": {"role": "model", "parts": []}, "finishReason": "IMAGE_SAFETY",
+                                     "finishMessage": "Unable to show the generated image.", "index": 0,
+                                     "safetyRatings": [
+                                         {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "probability": "HIGH",
+                                          "blocked": True},
+                                         {"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE"}]}],
+                     "usageMetadata": {**_PROMPT_USAGE, "thoughtsTokenCount": 200, "totalTokenCount": 219}},
+    "prompt_blocked": {"promptFeedback": {"blockReason": "SAFETY", "safetyRatings": [
+        {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "probability": "HIGH", "blocked": True}]},
+        "usageMetadata": _PROMPT_USAGE},
+    "no_image": {"candidates": [{"content": {"role": "model", "parts": [{"text": "I drew nothing."}]},
+                                 "finishReason": "NO_IMAGE", "index": 0}], "usageMetadata": _PROMPT_USAGE},
+}
 
 #: What the provider says a second of 720p clip is, in tokens.
 CLIP_TOKENS_A_SECOND = 5792

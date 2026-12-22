@@ -38,6 +38,7 @@ import time
 import uuid
 from typing import Any, Optional
 
+from . import content_refusal, media
 from .translate import Unsupported, _dumps, _Missing
 
 CHAT_PATH = "/v1/chat/completions"
@@ -509,7 +510,8 @@ _IMAGE_HARMLESS = frozenset({"model", "prompt", "user", "images"})
 
 def _size(value: str, missing: _Missing) -> dict[str, Any]:
     """OpenAI's `WxH` as Gemini's aspect ratio — exactly one of its own, or refused — and, past
-    1024 pixels on the longer side, its larger sizes."""
+    1024 pixels on the longer side, its larger sizes: the tier `media.size_tier` says, the same rule
+    a build priced by size is held by (D384). Up to 1024, no size is sent: Gemini's own is 1K."""
     width, _, height = value.lower().partition("x")
     try:
         w, h = int(width), int(height)
@@ -525,11 +527,9 @@ def _size(value: str, missing: _Missing) -> dict[str, Any]:
         missing.add(f"size {value!r} (Gemini draws {', '.join(_RATIOS)})")
         return {}
     config: dict[str, Any] = {"aspectRatio": ratio}
-    longest = max(w, h)
-    if longest > 2048:
-        config["imageSize"] = "4K"
-    elif longest > 1024:
-        config["imageSize"] = "2K"
+    tier = media.size_tier(w, h)
+    if tier != "1K":
+        config["imageSize"] = tier
     return config
 
 
@@ -714,6 +714,20 @@ class Translation:
 
     def error(self, body: bytes) -> bytes:
         return error_into(body)
+
+    def content_refusal(self, body: bytes) -> Optional[content_refusal.ContentRefusal]:
+        """A picture answer that holds no picture because of what was asked or made (D383) — None
+        for any other answer, and for every answer that is not a picture's. Read only where the
+        answer names a block or a refusing finish: a picture's base64 is not parsed twice."""
+        if self.source_path in (CHAT_PATH, EMBED_PATH):
+            return None
+        if b'"blockReason"' not in body and not any(
+                b'"' + word.encode() + b'"' in body for word in content_refusal.GEMINI_FINISH):
+            return None
+        try:
+            return content_refusal.from_gemini_picture(json.loads(body))
+        except (ValueError, RecursionError):
+            return None
 
 
 def unsupported(source_path: str, body: bytes) -> list[str]:

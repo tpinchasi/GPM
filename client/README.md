@@ -390,7 +390,8 @@ with PoolClient() as pool:
 - **What you can send:** `seconds` and `size` (left out: the pool's defaults), `steps`,
   `guidance`, `negative_prompt` and `seed` (left out: the model's own), `input_reference=` — one
   picture to bring to life — and `reference_images=` — up to three pictures of the people, objects or
-  places to draw into the scene. A picture is a path, bytes, an open binary file or a `data:`
+  places to draw into the scene (up to six for a model whose clips a hosted API makes, where it takes
+  six; more than a model takes is `400 invalid_field`, naming its limit). A picture is a path, bytes, an open binary file or a `data:`
   address, PNG, JPEG or WebP, and goes inside the request; a model none of whose builds takes it
   is refused `400 input_not_accepted`.
 - **A clip without sound:** some models make a clip's sound with its frames (Kandinsky 6's, for
@@ -598,6 +599,28 @@ What you send reaches that provider, so ask the operator which models are served
 API if that matters to your data. When a provider refuses a request, as when it is too long
 for the model, the refusal comes back as the provider said it and costs nothing.
 
+**A picture refused for what it shows** (from 0.33.0, with gpm-server 0.161.0): when a provider's
+safety system will not draw what you asked — OpenAI's `moderation_blocked`, a Gemini answer blocked
+for safety or prohibited content — the pool answers `422 content_refused` and the SDK raises
+`ContentRefused`, a `PoolRequestError`, from `images()` and `edit_image()`, sync and async:
+
+```python
+from gpm_client import ContentRefused, PoolClient
+
+with PoolClient() as pool:
+    try:
+        drawn = pool.images("my-picture-model", "a lighthouse at dusk")
+    except ContentRefused as refused:
+        print(refused.stage, refused.categories)          # "input" or "output", the provider's names; None if unsaid
+        print(refused.provider_code, refused.provider_message)   # its own words, e.g. "moderation_blocked"
+```
+
+It is final: the pool did not try another model, and the same request is refused again — change
+the prompt or the pictures. `.cost_usd` is what it was charged where the provider bills a refusal
+(Gemini bills the prompt's tokens), else None. A picture a provider drew comes back exactly as it made
+it, with any provenance mark it puts in (C2PA, SynthID): the pool neither adds nor removes one. A
+video job refused so fails with `VideoFailed.code == "content_refused"` (`failed.content_refused`).
+
 ### When the pool cannot do what you asked
 
 | Answer | Meaning |
@@ -647,6 +670,7 @@ you are handed a key starting `gpmx_`, that is the wrong one — ask for a `gpma
 | Failure **mid-stream**, after output was delivered | **Stops.** Raises `PoolStreamInterrupted` |
 | `503 no_lease` | **Stops.** Raises `PoolUnavailable` |
 | `401` | Raises `PoolAuthError` |
+| `422 content_refused` — a provider would not draw it, for what it shows | Raises `ContentRefused` (a `PoolRequestError`); never retried |
 | Any other `4xx` — e.g. `404 model_not_in_pool`, `413 request_too_large` | Raises `PoolRequestError` |
 | `504 generation_timeout`, `deadline_exceeded` or `run_limit_exceeded` | Raises `PoolRequestError`; never retried |
 | Total wait exceeds `max_wait_s` | Raises `PoolUnavailable` |
@@ -705,9 +729,10 @@ from gpm_client import (
     PoolError,               # base class: catch this to catch everything
     PoolAuthError,           # 401 — wrong or missing app key
     PoolRequestError,        # other 4xx, a 504, or a read timeout; carries .status_code, .reason, .detail, .body
+    ContentRefused,          # a PoolRequestError: 422, a provider refused it for its content; .stage, .categories
     PoolUnavailable,         # no capacity within the time you allowed; carries .reason
     PoolStreamInterrupted,   # died after partial output
-    VideoFailed,             # a video job ended without its clip; carries .job, .code, .message
+    VideoFailed,             # a video job ended without its clip; carries .job, .code, .message, .content_refused
     VideoWaitTimedOut,       # wait_for_video() ran out of time; the job goes on; carries .video_id, .job
 )
 ```
