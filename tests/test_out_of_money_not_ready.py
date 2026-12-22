@@ -71,7 +71,7 @@ def test_a_provider_out_of_money_takes_its_model_out_of_ready_and_best_moves_on(
         after = status(pool)
         assert after["models"]["claude"]["ready"] is False, "the router would not send to it"
         assert after["models"]["llama"]["ready"] is True, "a machine holds it: still ready"
-        assert after["best"]["chat"]["default"] == {"inputs": [], "input_languages": None, "ready": True,
+        assert after["best"]["chat"]["default"] == {"inputs": ["text"], "input_languages": None, "ready": True,
                                                     "choice": 2, "choices": 2}
         assert "best_for" in after["models"]["llama"] and "best_for" not in after["models"]["claude"]
         said = str(after)

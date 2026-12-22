@@ -54,10 +54,16 @@ def test_a_pytorch_clip_build_may_say_it_takes_pictures_or_none(inputs):
     assert build.accepts() == frozenset(inputs)
 
 
-@pytest.mark.parametrize("inputs", [["audio"], ["video"], ["image", "audio"]])
-def test_a_pytorch_clip_build_lists_image_alone(inputs):
-    with pytest.raises(ValueError, match=r"text-to-video build's `inputs` are `\[image\]` alone \(D388\)"):
+@pytest.mark.parametrize("inputs", [["video"], ["image", "video"]])
+def test_a_pytorch_clip_build_lists_image_and_audio_alone(inputs):
+    with pytest.raises(ValueError, match=r"text-to-video build's `inputs` are of `image` and `audio` alone"):
         Variant.model_validate({**CLIPPER, "inputs": inputs})
+
+
+@pytest.mark.parametrize("inputs", [["audio"], ["image", "audio"]])
+def test_a_pytorch_clip_build_may_say_it_follows_a_speech_track(inputs):
+    # `audio` on a clip build (D389) is the status's word for a speech track: never routed by.
+    assert Variant.model_validate({**CLIPPER, "inputs": inputs}).inputs == inputs
 
 
 def test_other_trained_builds_still_take_no_inputs():
@@ -103,9 +109,9 @@ def test_a_speech_track_and_no_sound_stay_the_engines_to_say():
 
 def test_the_status_says_a_clip_build_takes_pictures_where_its_entry_says(monkeypatch):
     with clip_pool(monkeypatch, clipper=SAYS_PICTURES) as pool:
-        assert status_models(pool)["clips"]["inputs"] == ["image"]
+        assert status_models(pool)["clips"]["inputs"] == ["image", "text"]
     with clip_pool(monkeypatch) as pool:
-        assert status_models(pool)["clips"]["inputs"] == [], "unset says nothing"
+        assert status_models(pool)["clips"]["inputs"] == ["text"], "unset says nothing of pictures (D389: words)"
 
 
 def test_a_build_saying_pictures_takes_a_start_picture_and_references(monkeypatch):
@@ -134,8 +140,10 @@ def test_a_build_whose_list_leaves_pictures_out_is_refused_them_before_anything_
         assert start(pool).status_code == 202, "a clip from words alone is taken"
 
 
-def test_a_build_saying_pictures_still_gets_its_speech_track_and_no_sound_jobs(monkeypatch):
-    talker = {**SAYS_PICTURES, "fps": 25}
+@pytest.mark.parametrize("inputs", [["image"], ["image", "audio"]])
+def test_a_build_saying_pictures_still_gets_its_speech_track_and_no_sound_jobs(monkeypatch, inputs):
+    # `audio` on its list (D389) says a speech track for the status alone: routed as without it.
+    talker = {**SAYS_PICTURES, "fps": 25, "inputs": inputs}
     with clip_pool(monkeypatch, clipper=talker, speech_driven=ON) as pool:
         ready(pool, agent=ClipAgent(inputs=["image", "speech_track", "no_sound"]))
         with pool.client() as client:
@@ -158,7 +166,7 @@ def test_a_hosted_clip_build_saying_pictures_takes_a_start_picture_and_reference
     monkeypatch.setattr(test_hosted_video, "CATALOG", catalog)
     picture = data_url(png_header())
     with hosted_pool(monkeypatch, url) as pool:
-        assert status_models(pool)["gem-clip"]["inputs"] == ["image"]
+        assert status_models(pool)["gem-clip"]["inputs"] == ["image", "text"]
         for fields in ({"input_reference": picture}, {"reference_images": [picture, picture]}):
             started = hosted_start(pool, **fields)
             assert started.status_code == 202, (fields, started.text)

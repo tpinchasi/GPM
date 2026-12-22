@@ -865,8 +865,9 @@ input_not_accepted` when it is asked for rather than queued; a job no machine ta
 the queue as any job does, and is dispatched only to a build that takes what it carries.
 
 **A clip build's entry may say it takes pictures** (D388). A `pytorch` text-to-video build may list
-`inputs: [image]` (or `[]`, nothing but words) — `image` alone: a speech track and a clip without sound
-stay its engine's word (D337, D376), and any other value is refused at load. For a clip, a catalog's
+`inputs: [image]` (or `[]`, nothing but words) — and `audio` (D389), that it follows a speech track,
+which the status says and no route reads: whether a job's speech track goes to it, and a clip without
+sound, stay its engine's word (D337, D376); any other value is refused at load. For a clip, a catalog's
 `image` covers **both** a picture to start from and reference pictures to draw from (`reference_images`),
 for any build that makes clips — a hosted API's (`serves: [video]`) as well; an engine still tells the
 two apart, so a host whose engine says its build takes a start picture alone is not sent reference
@@ -880,7 +881,9 @@ nothing of a build (an agent too old to report its builds' inputs), a build list
 as taking reference pictures, ahead of a build that says nothing; agents that report every build
 they load (0.47.0 on) are not affected.
 Unset says nothing, as ever. `GET /pool/status` then says `image` among the model's `inputs` (D345):
-what the catalog says the pool could serve, never what a host's engine reported.
+what the catalog says the pool could serve, never what a host's engine reported. The status says
+more than this list (D389) — `text` where a build takes words, and what its kind takes by itself (a
+cutout's picture, a transcription's recording) — but a request is routed by the list alone.
 
 **Guidance is carried as a picture is** (D326). A build distilled to draw without guidance
 (D297) takes neither a `guidance` over 1 nor a `negative_prompt`. A video job naming either carries
@@ -1185,8 +1188,9 @@ catalog:
   `max_batch` are not a `pytorch` build's: the server prepares inputs from the task. `needs` is as
   for a container's.
 - **`inputs`** is a `pytorch` build's only on a text-to-image build that serves `chat` (`image`,
-  `video`: D243, D334) and on a text-to-video build (`image` alone, or `[]`: D388 — a picture to
-  start a clip from and reference pictures, §4.4). On every other task it is refused.
+  `video`: D243, D334) and on a text-to-video build (`image`, or `[]`: D388 — a picture to
+  start a clip from and reference pictures, §4.4; and `audio`, D389 — a speech track it follows, said
+  in the status and read by no route). On every other task it is refused.
 - **`memory_in_turns_gb`** is optional (D290): what the build needs loaded **in turns** — the half it
   holds and what a request takes beside it, its text turn within it — in GB (10⁹ bytes), a number
   from 0.001 to 1,000,000 written as one (`true` or a quoted string is refused). Only on a `pytorch`
@@ -1325,6 +1329,24 @@ catalog:
         max_seconds: 20               # the longest track, and so clip; no ceiling of the pool's
         max_audio_mb: 12              # with a 4 MiB picture, as base64, within pool.max_request_mb
         max_per_day: 100              # per app and UTC day: past it, 429 video_limit
+  ```
+- **`makes_sound`** is optional (D389): whether the clips the build makes carry sound — `true` or
+  `false`, written as one (`"true"` is refused). A **description only**: `GET /pool/status` says the
+  model gives back `video_with_sound` where it is `true`, and `video` where it is `false` or unset
+  (app-contract §3); nothing that routes reads it — a job's `sound: false` still goes only to a build
+  whose engine says it takes it (D376). Only on a build that makes clips: a `pytorch` build of
+  `text-to-video`, a hosted build that serves `video` (D340), and a container build of `task:
+  video-to-audio` (D355), whose clips always carry sound — there `true` alone, and unset says the
+  same; on any other build it is refused at load. Builds of one model may differ: the status then
+  says both.
+
+  ```yaml
+  - tag: clips-with-sound
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    makes_sound: true                 # the status says video_with_sound
+    weights: { hub: owner/video-and-audio-model, revision: <the commit, 40 hex digits> }
   ```
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
