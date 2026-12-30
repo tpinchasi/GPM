@@ -743,7 +743,8 @@ catalog says nothing of (D143).
 **A picture made to speak** (D338). The task's `speech_driven` list names modular
 pipelines whose clip follows a speech track — `KandinskyS2VModularPipeline` and
 `KandinskyS2VDistilledModularPipeline` — each with the rate its speech encoder hears (16 kHz) and the
-frames it draws at a time (125). They are the task's only modular pipelines (D239's rule, widened to
+frames it draws at a time (125). They, and those that make a clip with its sound (D390, below), are the
+task's only modular pipelines (D239's rule, widened to
 blocks that give `videos` and require a picture and `audio`, read by `tools/pytorch-classes` into
 `text-to-video.modular`), and on its `start_picture` list: a picture is required. The agent plans
 such a build `speech_driven: true`, whole — they are not on the task's `in_turns` list, and a plan
@@ -778,6 +779,42 @@ other build is refused `400` (`this build takes no speech track`). **The pool is
 server's `/v1/models` says `inputs` `["image", "speech_track"]` on such a build's row, and the agent
 puts that on its models report — the only word the pool reads that a build follows a speech track
 (hosts-routing-capacity §4.4).
+
+**A clip and its sound from a modular pipeline** (D390; built against fakes, not yet run on a card).
+The task's `modular_clips` list names modular pipelines that make a clip's frames and sound together —
+`MiniMaxH3ModularPipeline` — each with what was read of it in the library's source: the library's
+workflow for a clip from words and for one from a picture, the steps that encode the prompt
+(`text_steps`), those that make the sound (`sound_steps`), and the rate, frame counts, sides and steps
+it draws at. The server's table (`MODULAR_CLIPS`) is held equal to it by a test. `tools/pytorch-classes`
+records every modular pipeline of the library that gives `videos` and `audio` from a prompt, with the
+steps and components of each of its workflows; only those the task names load.
+**Its files**: the components the task's two workflows run, and no other — a repository may hold a
+second transformer for a workflow GPM does not run, which is neither required nor fetched. Where a
+repository holds both `model_index.json` and `modular_model_index.json` and the first names a pipeline
+that is modular alone, the second is its index and the only one fetched. Such a repository may hold
+`.py` files **in folders of no component of the build's**: they are never fetched, and nothing reads
+them; one at the root or in a component's folder refuses the repository as ever, and a fetched tree
+holding any is refused on the machine.
+**In turns, always**: the text half is the components only the text steps need (its text encoder,
+tokenizer and processor), the drawing half the rest (the transformer, both VAEs, both schedulers).
+The need is the larger half's figure, by D235's and D290's rules, never the sum; a plan of such a build
+whole, or not `unguided`, is the build's fault. For each clip the server runs the library's own blocks
+of the workflow in two parts: the text steps on the text half — with a picture, put on the clip's
+canvas there — then that half freed, the other loaded, and the rest of the steps run from the state the
+first left. Each component goes to the device as it is loaded.
+**What it draws**: a count of frames of `multiple_of` × n + `plus` between two bounds (17n + 5, 124 to
+345, for H3), at one rate (24). A count asked is drawn at the next it can and **handed back cut to the
+frames asked**, its sound with it — 5 s, 120 frames, is drawn as 124 — so a request may ask 108 to 345
+frames; its plan's `frames` is bounded by the pipeline's most, not the task's 241. Another rate, a count
+outside those bounds, a side that is no multiple of 32 or fewer than 2 steps is `400` before anything is
+loaded, saying what it draws. Its steps are its schedule's points, the last with no pass of the model:
+50 (its default) are 49 passes, which its progress counts. It takes no guidance and no negative prompt,
+so it is planned `unguided: true` and refuses them as a distilled build does. **Its sound** is what its
+blocks hand back, at the rate they say (H3: stereo, 32 kHz); `sound: false` leaves out the steps that
+decode it — the frames and sound are drawn as one, so the drawing costs the same. **Its memory** is
+counted by every frame drawn, a picture as 4 more; it is warmed up with its least clip, 256x256, in 2
+steps. A request is checked, and stopped, once a step at its scheduler's `step` (D310). The server's
+`/v1/models` says `inputs` `["image", "no_sound"]` and `unguided: true`.
 
 **A decoder in tiles** (D338, D377): **every text-to-video build decodes its clips in
 tiles by default** — its decoder's `enable_tiling()` called at load, a lower peak for the pass that

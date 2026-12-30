@@ -71,6 +71,35 @@
           "KandinskyS2VDistilledModularPipeline": {"rate": 16000, "chunk_frames": 125}
         }
       },
+      "modular_clips": {
+        "about": "Modular pipelines that make a clip and its sound together, from a prompt or a prompt and a picture (D390): read in the library's own source, each a decision, beside the workflows of the library's registry each is run by — `text` from words alone, `picture` from a picture. Only the components those workflows run are fetched: a repository may hold a model for each of its workflows. Always loaded in turns: `text_steps` name the steps of its blocks that encode the prompt, and the components only they need are the half loaded for the prompt and freed before drawing; `sound_steps` the steps left out for a clip asked for without sound. It draws at `fps` alone, `frames` at a time — a count of `multiple_of` × n + `plus`, from `min` to `max` — so a clip asked of another count is drawn at the next it can and handed back cut to the frames asked; on sides a multiple of `side_multiple_of`; in no fewer than `least_steps`, `evaluations_less` of them no pass of its model; and draws a picture as `picture_frames` frames more. It takes no guidance and no negative prompt.",
+        "pipelines": {
+          "MiniMaxH3ModularPipeline": {
+            "workflows": {
+              "text": "t2va",
+              "picture": "fl2va"
+            },
+            "text_steps": [
+              "before_encode",
+              "text_encoder"
+            ],
+            "sound_steps": [
+              "decode.audio"
+            ],
+            "fps": 24,
+            "frames": {
+              "multiple_of": 17,
+              "plus": 5,
+              "min": 124,
+              "max": 345
+            },
+            "side_multiple_of": 32,
+            "least_steps": 2,
+            "evaluations_less": 1,
+            "picture_frames": 4
+          }
+        }
+      },
       "sound": {
         "about": "Pipelines that make a clip's sound with its frames (D297): read in the library's own source, each a decision, with the components it makes the sound with, which its library holds optional and a build of it must name. Each is given the clip's frame rate, which sets its sound's length, and its sound is put in the clip beside the frames — AAC in an MP4, Opus in a WebM — cut to the frames' length. A clip from any other build has no sound. Sent `sound: false`, a clip has no sound stream (D376): a pipeline whose call takes `sample_audio` is told false, and makes none — no sound latents drawn, its audio VAE and vocoder never run; any other's sound is made and left out. A speech-driven build refuses it: its track is its clip's sound. `sound: true`, or none, is the build's own way.",
         "pipelines": {"Kandinsky6TI2VAPipeline": {"components": ["audio_vae", "vocoder"]}}

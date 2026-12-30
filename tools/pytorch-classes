@@ -80,22 +80,35 @@ def modular_text_to_image(modular: Mapping[str, Mapping[str, Any]]) -> dict[str,
 
 
 def modular_text_to_video(modular: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """Of diffusers' modular pipelines, those that make a picture speak (D338): their
-    blocks give `videos`, require a speech track (`audio`), and need nothing a caller must give but
-    it, a picture and a prompt. Read as `modular_text_to_image` reads its own; which of them the
-    engine loads is the task's `speech_driven` list, each a decision."""
+    """Of diffusers' modular pipelines, the two kinds a clip's build may be of. Those that make a
+    picture speak (D338): their blocks give `videos`, require a speech track (`audio`), and need
+    nothing a caller must give but it, a picture and a prompt. And those that make a clip with its
+    sound (D390): their blocks give `videos` and `audio`, take a `prompt` and need nothing a caller
+    must give but it — with each of their workflows (`workflows`), its steps in order as the library
+    runs them for it, since one repository may hold a model for each. Read as `modular_text_to_image`
+    reads its own; which of them the engine loads is the task's lists, `speech_driven` and
+    `modular_clips`, each a decision."""
     found = {}
     for name, blocks in sorted(modular.items()):
         if not (IDENTIFIER.match(name) and IDENTIFIER.match(str(blocks.get("blocks", "")))):
             continue
-        required = set(blocks["required"])
-        if "videos" in blocks["outputs"] and "audio" in required and required <= {"prompt", "image", "audio"}:
-            found[name] = {"blocks": blocks["blocks"], "inputs": sorted(blocks["inputs"]),
-                           "required": sorted(required), "made": sorted(blocks.get("made", ())),
-                           "steps": [{"name": step["name"], "components": sorted(step["components"]),
-                                      "gives": sorted(step["gives"]),
-                                      "requires_without": sorted(step.get("requires_without", ()))}
-                                     for step in blocks["steps"]]}
+        required, outputs = set(blocks["required"]), set(blocks["outputs"])
+        speaks = "videos" in outputs and "audio" in required and required <= {"prompt", "image", "audio"}
+        sounds = {"videos", "audio"} <= outputs and "prompt" in blocks["inputs"] and required <= {"prompt"}
+        if not (speaks or sounds and blocks.get("workflows")):
+            continue
+        found[name] = {"blocks": blocks["blocks"], "inputs": sorted(blocks["inputs"]),
+                       "required": sorted(required), "made": sorted(blocks.get("made", ())),
+                       "steps": [{"name": step["name"], "components": sorted(step["components"]),
+                                  "gives": sorted(step["gives"]),
+                                  "requires_without": sorted(step.get("requires_without", ()))}
+                                 for step in blocks["steps"]]}
+        if not speaks:
+            found[name]["workflows"] = {
+                workflow: {"required": sorted(said["required"]),
+                           "steps": [{"name": step["name"], "components": sorted(step["components"])}
+                                     for step in said["steps"]]}
+                for workflow, said in sorted(blocks["workflows"].items())}
     return found
 
 
@@ -275,7 +288,23 @@ def modular_pipelines(diffusers: Any) -> dict[str, dict[str, Any]]:
                            "inputs": [i.name for i in blocks.inputs if i.name], "required": _required(blocks),
                            "made": [c.name for c in blocks.expected_components
                                     if c.default_creation_method == "from_config"],
-                           "steps": steps}
+                           "steps": steps, "workflows": _workflows(name, blocks)}
+    return found
+
+
+def _workflows(name: str, blocks: Any) -> dict[str, dict[str, Any]]:
+    """Each workflow the library names for a pipeline's blocks (`_workflow_map`), by the steps it runs
+    for it and what a caller must give it (D390); none where it names none, and one that the library
+    cannot make is left out, and said."""
+    found: dict[str, dict[str, Any]] = {}
+    for workflow in getattr(blocks, "_workflow_map", None) or {}:
+        try:
+            chosen = blocks.get_workflow(workflow)
+            found[workflow] = {"required": _required(chosen),
+                               "steps": [{"name": step_name, "components": [c.name for c in step.expected_components]}
+                                         for step_name, step in chosen.sub_blocks.items()]}
+        except Exception as error:
+            print(f"pytorch-classes: left out the workflow {workflow} of {name}: {type(error).__name__}", file=sys.stderr)
     return found
 
 

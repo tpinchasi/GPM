@@ -1330,6 +1330,25 @@ catalog:
         max_audio_mb: 12              # with a 4 MiB picture, as base64, within pool.max_request_mb
         max_per_day: 100              # per app and UTC day: past it, 429 video_limit
   ```
+  A clip with its sound from a modular pipeline (D390; not yet run on a card): MiniMax H3, whose
+  repository holds more than this build fetches, so its size is stated. It makes 5 to 14 whole seconds;
+  a job past `videos.max_seconds` or `videos.max_frames` (10 s, 241 frames by default) needs those raised.
+  Its sides are multiples of 32.
+
+  ```yaml
+  - tag: minimax-h3
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    fps: 24                           # its only rate
+    steps: 50                         # its pipeline's own default: 49 passes of its model
+    unguided: true                    # its blocks take no guidance
+    makes_sound: true
+    inputs: [image]                   # a picture to start from, or none
+    size_gb: 144.1                    # what is fetched, of the 498 GB the repository holds
+    memory_in_turns_gb: 78            # estimated, not measured: its drawing half is 72.5 GB loaded
+    weights: { hub: MiniMaxAI/MiniMax-H3, revision: 12253298adb81e36757eabebb81d2ba1c0cc70cc }
+  ```
 - **`makes_sound`** is optional (D389): whether the clips the build makes carry sound — `true` or
   `false`, written as one (`"true"` is refused). A **description only**: `GET /pool/status` says the
   model gives back `video_with_sound` where it is `true`, and `video` where it is `false` or unset
@@ -1372,7 +1391,7 @@ catalog:
     a class they ship, and one they do not ship loads nothing.
 
   **A modular pipeline** (D239) is read from `modular_model_index.json` where there is no
-  `model_index.json`: its `_class_name` on the task's modular list (pipelines whose blocks give
+  `model_index.json`, or where that names a pipeline that is modular alone (D390): its `_class_name` on the task's modular list (pipelines whose blocks give
   pictures from a prompt alone), its `_blocks_class_name` the one diffusers builds it from. The check
   is told the build's repository: a component the index names from it (and no other commit) is kept —
   a plain folder, a class the libraries ship, of the build's variant — and one from another repository

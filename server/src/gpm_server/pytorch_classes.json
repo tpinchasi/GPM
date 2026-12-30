@@ -92,6 +92,7 @@
    "DEISMultistepScheduler": "scheduler",
    "DPMSolverMultistepInverseScheduler": "scheduler",
    "DPMSolverMultistepScheduler": "scheduler",
+   "DPMSolverSDEScheduler": "scheduler",
    "DPMSolverSinglestepScheduler": "scheduler",
    "DiTTransformer2DModel": "model",
    "DiscreteDDIMScheduler": "scheduler",
@@ -976,6 +977,7 @@
    "FocalNetForMaskedImageModeling": "model",
    "FocalNetModel": "model",
    "FunAsrNanoEncoder": "model",
+   "FunAsrNanoFeatureExtractor": "features",
    "FunAsrNanoForConditionalGeneration": "model",
    "FunAsrNanoModel": "model",
    "FunAsrNanoProcessor": "processor",
@@ -1190,6 +1192,7 @@
    "GraniteSWAForCausalLM": "model",
    "GraniteSWAModel": "model",
    "GraniteSpeech5Encoder": "model",
+   "GraniteSpeech5FeatureExtractor": "features",
    "GraniteSpeech5ForCTC": "model",
    "GraniteSpeech5Processor": "processor",
    "GraniteSpeechCTCEncoder": "model",
@@ -1241,6 +1244,7 @@
    "HiggsAudioV2ForConditionalGeneration": "model",
    "HiggsAudioV2Model": "model",
    "HiggsAudioV2Processor": "processor",
+   "HiggsAudioV2TokenizerModel": "model",
    "HrmTextForCausalLM": "model",
    "HrmTextModel": "model",
    "HubertForCTC": "model",
@@ -1782,9 +1786,11 @@
    "MusicFlamingoProcessor": "processor",
    "MusicgenForCausalLM": "model",
    "MusicgenForConditionalGeneration": "model",
+   "MusicgenMelodyFeatureExtractor": "features",
    "MusicgenMelodyForCausalLM": "model",
    "MusicgenMelodyForConditionalGeneration": "model",
    "MusicgenMelodyModel": "model",
+   "MusicgenMelodyProcessor": "processor",
    "MusicgenModel": "model",
    "MusicgenProcessor": "processor",
    "MvpForCausalLM": "model",
@@ -1830,6 +1836,7 @@
    "NeoMMEImageProcessorFast": "image",
    "NeoMMEModel": "model",
    "NeoMMEProcessor": "processor",
+   "NeuCodecFeatureExtractor": "features",
    "NeuCodecModel": "model",
    "NllbMoeForConditionalGeneration": "model",
    "NllbMoeModel": "model",
@@ -2812,6 +2819,7 @@
    "XLNetModel": "model",
    "XLNetTokenizer": "vocab",
    "XLNetTokenizerFast": "vocab",
+   "Xcodec2FeatureExtractor": "features",
    "Xcodec2Model": "model",
    "XcodecModel": "model",
    "XmodForCausalLM": "model",
@@ -5021,6 +5029,1813 @@
        ]
       }
      ]
+    },
+    "LTX25ModularPipeline": {
+     "blocks": "LTX25AutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "audio_latents",
+      "condition_indices",
+      "condition_latents",
+      "condition_pixel_frames",
+      "condition_strengths",
+      "conditioning_attention_mask",
+      "conditioning_attention_strength",
+      "conditions",
+      "enable_prompt_enhancement",
+      "frame_rate",
+      "generator",
+      "height",
+      "image",
+      "image_crf",
+      "image_latents",
+      "latents",
+      "max_seconds",
+      "max_sequence_length",
+      "min_seconds",
+      "motion_speed",
+      "negative_prompt",
+      "noise_scale",
+      "num_frames",
+      "num_inference_steps",
+      "num_videos_per_prompt",
+      "output_type",
+      "prompt",
+      "prompt_enhancement_kwargs",
+      "prompt_enhancement_seed",
+      "prompt_max_new_tokens",
+      "reference_conditions",
+      "reference_coords",
+      "reference_cross_mask",
+      "reference_downscale_factor",
+      "reference_latents",
+      "reference_token_counts",
+      "sigmas",
+      "system_prompt",
+      "timesteps",
+      "use_cross_timestep",
+      "width"
+     ],
+     "made": [
+      "audio_guider",
+      "guider",
+      "video_processor"
+     ],
+     "required": [],
+     "steps": [
+      {
+       "components": [
+        "processor",
+        "prompt_enhancer"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_enhancer",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "connectors",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "batch_size",
+        "connector_attention_mask",
+        "connector_audio_prompt_embeds",
+        "connector_prompt_embeds",
+        "dtype",
+        "negative_connector_attention_mask",
+        "negative_connector_audio_prompt_embeds",
+        "negative_connector_prompt_embeds",
+        "negative_prompt_attention_mask",
+        "negative_prompt_embeds",
+        "prompt_attention_mask",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "dtype"
+       ]
+      },
+      {
+       "components": [
+        "duration_head"
+       ],
+       "gives": [
+        "num_frames"
+       ],
+       "name": "duration",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "text_encoder",
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "text_encoder",
+        "vae"
+       ],
+       "gives": [
+        "condition_indices",
+        "condition_latents",
+        "condition_pixel_frames",
+        "condition_strengths"
+       ],
+       "name": "condition_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "transformer",
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "reference_coords",
+        "reference_cross_mask",
+        "reference_latents",
+        "reference_token_counts"
+       ],
+       "name": "reference_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "audio_guider",
+        "audio_vae",
+        "guider",
+        "scheduler",
+        "transformer",
+        "vae"
+       ],
+       "gives": [
+        "appended_coords",
+        "audio_coords",
+        "audio_latents",
+        "audio_num_frames",
+        "audio_scheduler",
+        "base_token_count",
+        "clean_latents",
+        "conditioning_mask",
+        "connector_attention_mask",
+        "connector_audio_prompt_embeds",
+        "connector_prompt_embeds",
+        "latents",
+        "negative_connector_attention_mask",
+        "negative_connector_audio_prompt_embeds",
+        "negative_connector_prompt_embeds",
+        "noise_scale",
+        "num_inference_steps",
+        "num_ref_tokens",
+        "timesteps",
+        "video_coords",
+        "video_self_attention_mask"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "audio_latents",
+        "audio_num_frames"
+       ]
+      },
+      {
+       "components": [
+        "audio_vae",
+        "diffusion_decoder",
+        "video_processor",
+        "vocoder"
+       ],
+       "gives": [
+        "audio",
+        "latents",
+        "videos"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ],
+     "workflows": {
+      "condition": {
+       "required": [
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder.text_encoder"
+        },
+        {
+         "components": [
+          "connectors",
+          "tokenizer"
+         ],
+         "name": "text_encoder.connectors"
+        },
+        {
+         "components": [
+          "duration_head"
+         ],
+         "name": "duration"
+        },
+        {
+         "components": [
+          "text_encoder",
+          "vae"
+         ],
+         "name": "condition_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.input"
+        },
+        {
+         "components": [
+          "transformer",
+          "vae"
+         ],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "denoise.prepare_audio_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_coords"
+        },
+        {
+         "components": [
+          "audio_guider",
+          "guider",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "decode.trim_condition_tokens"
+        },
+        {
+         "components": [
+          "diffusion_decoder",
+          "video_processor"
+         ],
+         "name": "decode.video_decode"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vocoder"
+         ],
+         "name": "decode.audio_decode"
+        }
+       ]
+      },
+      "image2video": {
+       "required": [
+        "image",
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder.text_encoder"
+        },
+        {
+         "components": [
+          "connectors",
+          "tokenizer"
+         ],
+         "name": "text_encoder.connectors"
+        },
+        {
+         "components": [
+          "duration_head"
+         ],
+         "name": "duration"
+        },
+        {
+         "components": [
+          "text_encoder",
+          "vae",
+          "video_processor"
+         ],
+         "name": "vae_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.input"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_i2v_latents"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "denoise.prepare_audio_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_coords"
+        },
+        {
+         "components": [
+          "audio_guider",
+          "guider",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [
+          "diffusion_decoder",
+          "video_processor"
+         ],
+         "name": "decode.video_decode"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vocoder"
+         ],
+         "name": "decode.audio_decode"
+        }
+       ]
+      },
+      "in_context": {
+       "required": [
+        "prompt",
+        "reference_conditions"
+       ],
+       "steps": [
+        {
+         "components": [
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder.text_encoder"
+        },
+        {
+         "components": [
+          "connectors",
+          "tokenizer"
+         ],
+         "name": "text_encoder.connectors"
+        },
+        {
+         "components": [
+          "text_encoder",
+          "vae"
+         ],
+         "name": "condition_encoder"
+        },
+        {
+         "components": [
+          "transformer",
+          "vae",
+          "video_processor"
+         ],
+         "name": "reference_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.input"
+        },
+        {
+         "components": [
+          "transformer",
+          "vae"
+         ],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "denoise.prepare_audio_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_coords"
+        },
+        {
+         "components": [
+          "audio_guider",
+          "guider",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "decode.trim_condition_tokens"
+        },
+        {
+         "components": [
+          "diffusion_decoder",
+          "video_processor"
+         ],
+         "name": "decode.video_decode"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vocoder"
+         ],
+         "name": "decode.audio_decode"
+        }
+       ]
+      },
+      "text2video": {
+       "required": [
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder.text_encoder"
+        },
+        {
+         "components": [
+          "connectors",
+          "tokenizer"
+         ],
+         "name": "text_encoder.connectors"
+        },
+        {
+         "components": [
+          "duration_head"
+         ],
+         "name": "duration"
+        },
+        {
+         "components": [],
+         "name": "denoise.input"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "denoise.prepare_audio_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_coords"
+        },
+        {
+         "components": [
+          "audio_guider",
+          "guider",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [
+          "diffusion_decoder",
+          "video_processor"
+         ],
+         "name": "decode.video_decode"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vocoder"
+         ],
+         "name": "decode.audio_decode"
+        }
+       ]
+      }
+     }
+    },
+    "LTX2ModularPipeline": {
+     "blocks": "LTX2AutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "audio_latents",
+      "condition_indices",
+      "condition_latents",
+      "condition_pixel_frames",
+      "condition_strengths",
+      "conditioning_attention_mask",
+      "conditioning_attention_strength",
+      "conditions",
+      "decode_noise_scale",
+      "decode_timestep",
+      "enable_prompt_enhancement",
+      "frame_rate",
+      "generator",
+      "height",
+      "image",
+      "image_crf",
+      "image_latents",
+      "latents",
+      "max_seconds",
+      "max_sequence_length",
+      "min_seconds",
+      "motion_speed",
+      "negative_prompt",
+      "noise_scale",
+      "num_frames",
+      "num_inference_steps",
+      "num_videos_per_prompt",
+      "output_type",
+      "prompt",
+      "prompt_enhancement_kwargs",
+      "prompt_enhancement_seed",
+      "prompt_max_new_tokens",
+      "reference_conditions",
+      "reference_coords",
+      "reference_cross_mask",
+      "reference_downscale_factor",
+      "reference_latents",
+      "reference_token_counts",
+      "sigmas",
+      "system_prompt",
+      "timesteps",
+      "use_cross_timestep",
+      "width"
+     ],
+     "made": [
+      "audio_guider",
+      "guider",
+      "video_processor"
+     ],
+     "required": [],
+     "steps": [
+      {
+       "components": [
+        "processor",
+        "prompt_enhancer"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_enhancer",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "connectors",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "batch_size",
+        "connector_attention_mask",
+        "connector_audio_prompt_embeds",
+        "connector_prompt_embeds",
+        "dtype",
+        "negative_connector_attention_mask",
+        "negative_connector_audio_prompt_embeds",
+        "negative_connector_prompt_embeds",
+        "negative_prompt_attention_mask",
+        "negative_prompt_embeds",
+        "prompt_attention_mask",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "dtype"
+       ]
+      },
+      {
+       "components": [
+        "duration_head"
+       ],
+       "gives": [
+        "num_frames"
+       ],
+       "name": "duration",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "text_encoder",
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "text_encoder",
+        "vae"
+       ],
+       "gives": [
+        "condition_indices",
+        "condition_latents",
+        "condition_pixel_frames",
+        "condition_strengths"
+       ],
+       "name": "condition_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "transformer",
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "reference_coords",
+        "reference_cross_mask",
+        "reference_latents",
+        "reference_token_counts"
+       ],
+       "name": "reference_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "audio_guider",
+        "audio_vae",
+        "guider",
+        "scheduler",
+        "transformer",
+        "vae"
+       ],
+       "gives": [
+        "appended_coords",
+        "audio_coords",
+        "audio_latents",
+        "audio_num_frames",
+        "audio_scheduler",
+        "base_token_count",
+        "clean_latents",
+        "conditioning_mask",
+        "connector_attention_mask",
+        "connector_audio_prompt_embeds",
+        "connector_prompt_embeds",
+        "latents",
+        "negative_connector_attention_mask",
+        "negative_connector_audio_prompt_embeds",
+        "negative_connector_prompt_embeds",
+        "noise_scale",
+        "num_inference_steps",
+        "num_ref_tokens",
+        "timesteps",
+        "video_coords",
+        "video_self_attention_mask"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "audio_latents",
+        "audio_num_frames"
+       ]
+      },
+      {
+       "components": [
+        "audio_vae",
+        "vae",
+        "video_processor",
+        "vocoder"
+       ],
+       "gives": [
+        "audio",
+        "latents",
+        "videos"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ],
+     "workflows": {
+      "condition": {
+       "required": [
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder.text_encoder"
+        },
+        {
+         "components": [
+          "connectors",
+          "tokenizer"
+         ],
+         "name": "text_encoder.connectors"
+        },
+        {
+         "components": [
+          "duration_head"
+         ],
+         "name": "duration"
+        },
+        {
+         "components": [
+          "text_encoder",
+          "vae"
+         ],
+         "name": "condition_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.input"
+        },
+        {
+         "components": [
+          "transformer",
+          "vae"
+         ],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "denoise.prepare_audio_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_coords"
+        },
+        {
+         "components": [
+          "audio_guider",
+          "guider",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "decode.trim_condition_tokens"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video_decode"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vocoder"
+         ],
+         "name": "decode.audio_decode"
+        }
+       ]
+      },
+      "image2video": {
+       "required": [
+        "image",
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder.text_encoder"
+        },
+        {
+         "components": [
+          "connectors",
+          "tokenizer"
+         ],
+         "name": "text_encoder.connectors"
+        },
+        {
+         "components": [
+          "duration_head"
+         ],
+         "name": "duration"
+        },
+        {
+         "components": [
+          "text_encoder",
+          "vae",
+          "video_processor"
+         ],
+         "name": "vae_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.input"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_i2v_latents"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "denoise.prepare_audio_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_coords"
+        },
+        {
+         "components": [
+          "audio_guider",
+          "guider",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video_decode"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vocoder"
+         ],
+         "name": "decode.audio_decode"
+        }
+       ]
+      },
+      "in_context": {
+       "required": [
+        "prompt",
+        "reference_conditions"
+       ],
+       "steps": [
+        {
+         "components": [
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder.text_encoder"
+        },
+        {
+         "components": [
+          "connectors",
+          "tokenizer"
+         ],
+         "name": "text_encoder.connectors"
+        },
+        {
+         "components": [
+          "text_encoder",
+          "vae"
+         ],
+         "name": "condition_encoder"
+        },
+        {
+         "components": [
+          "transformer",
+          "vae",
+          "video_processor"
+         ],
+         "name": "reference_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.input"
+        },
+        {
+         "components": [
+          "transformer",
+          "vae"
+         ],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "denoise.prepare_audio_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_coords"
+        },
+        {
+         "components": [
+          "audio_guider",
+          "guider",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "decode.trim_condition_tokens"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video_decode"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vocoder"
+         ],
+         "name": "decode.audio_decode"
+        }
+       ]
+      },
+      "text2video": {
+       "required": [
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder.text_encoder"
+        },
+        {
+         "components": [
+          "connectors",
+          "tokenizer"
+         ],
+         "name": "text_encoder.connectors"
+        },
+        {
+         "components": [
+          "duration_head"
+         ],
+         "name": "duration"
+        },
+        {
+         "components": [],
+         "name": "denoise.input"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "denoise.prepare_audio_latents"
+        },
+        {
+         "components": [
+          "transformer"
+         ],
+         "name": "denoise.prepare_coords"
+        },
+        {
+         "components": [
+          "audio_guider",
+          "guider",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video_decode"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vocoder"
+         ],
+         "name": "decode.audio_decode"
+        }
+       ]
+      }
+     }
+    },
+    "MiniMaxH3ModularPipeline": {
+     "blocks": "MiniMaxH3Blocks",
+     "inputs": [
+      "attention_kwargs",
+      "audio_condition_latents",
+      "audio_latents",
+      "condition_latents",
+      "generator",
+      "height",
+      "image",
+      "keyframe_anchors",
+      "keyframes",
+      "last_image",
+      "latents",
+      "normalized_references",
+      "num_frames",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "references",
+      "width"
+     ],
+     "made": [
+      "image_processor",
+      "video_processor"
+     ],
+     "required": [
+      "prompt"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor"
+       ],
+       "gives": [
+        "height",
+        "keyframe_anchors",
+        "keyframes",
+        "normalized_references",
+        "num_frames",
+        "width"
+       ],
+       "name": "before_encode",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "processor",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds",
+        "text_token_tags"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "prompt_embeds",
+        "text_token_tags"
+       ]
+      },
+      {
+       "components": [
+        "audio_vae",
+        "vae"
+       ],
+       "gives": [
+        "audio_condition_latents",
+        "condition_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "audio_scheduler",
+        "scheduler",
+        "transformer",
+        "transformer_ref"
+       ],
+       "gives": [
+        "audio_indices",
+        "audio_latents",
+        "audio_noise_pred",
+        "audio_timesteps",
+        "condition_rows",
+        "height",
+        "keyframe_anchors",
+        "latent_height",
+        "latent_width",
+        "latents",
+        "noise_pred",
+        "num_audio_latents",
+        "num_condition_audio_rows",
+        "num_condition_video_rows",
+        "num_frames",
+        "num_latent_frames",
+        "position_ids",
+        "row_timestep_plan",
+        "text_indices",
+        "timesteps",
+        "token_tags",
+        "video_indices",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "audio_latents",
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "audio_vae",
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "audio",
+        "sampling_rate",
+        "videos"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ],
+     "workflows": {
+      "fl2va": {
+       "required": [
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "image_processor"
+         ],
+         "name": "before_encode"
+        },
+        {
+         "components": [
+          "processor",
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder"
+        },
+        {
+         "components": [
+          "vae"
+         ],
+         "name": "vae_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_layout"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.prepare_condition_latents"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents_fl2va"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "denoise.after_denoise"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "decode.audio"
+        }
+       ]
+      },
+      "ref2va": {
+       "required": [
+        "prompt",
+        "references"
+       ],
+       "steps": [
+        {
+         "components": [
+          "image_processor"
+         ],
+         "name": "before_encode"
+        },
+        {
+         "components": [
+          "processor",
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vae"
+         ],
+         "name": "vae_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_layout"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.prepare_condition_latents"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents_ref2va"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler",
+          "transformer_ref"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "denoise.after_denoise"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "decode.audio"
+        }
+       ]
+      },
+      "t2va": {
+       "required": [
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "processor",
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.no_keyframe_anchors"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_layout"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "denoise.after_denoise"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "decode.audio"
+        }
+       ]
+      }
+     }
+    },
+    "PikaH3FlexModularPipeline": {
+     "blocks": "PikaH3FlexBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "audio_condition_latents",
+      "audio_latents",
+      "condition_latents",
+      "generator",
+      "height",
+      "image",
+      "keyframe_anchors",
+      "keyframes",
+      "last_image",
+      "latents",
+      "normalized_references",
+      "num_frames",
+      "output_type",
+      "prompt",
+      "references",
+      "width"
+     ],
+     "made": [
+      "image_processor",
+      "video_processor"
+     ],
+     "required": [
+      "prompt"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor"
+       ],
+       "gives": [
+        "height",
+        "keyframe_anchors",
+        "keyframes",
+        "normalized_references",
+        "num_frames",
+        "width"
+       ],
+       "name": "before_encode",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "processor",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds",
+        "text_token_tags"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "prompt_embeds",
+        "text_token_tags"
+       ]
+      },
+      {
+       "components": [
+        "audio_vae",
+        "vae"
+       ],
+       "gives": [
+        "audio_condition_latents",
+        "condition_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "audio_scheduler",
+        "scheduler",
+        "transformer",
+        "transformer_ref"
+       ],
+       "gives": [
+        "audio_indices",
+        "audio_latents",
+        "audio_noise_pred",
+        "audio_timesteps",
+        "condition_rows",
+        "height",
+        "keyframe_anchors",
+        "latent_height",
+        "latent_width",
+        "latents",
+        "noise_pred",
+        "num_audio_latents",
+        "num_condition_audio_rows",
+        "num_condition_video_rows",
+        "num_frames",
+        "num_latent_frames",
+        "position_ids",
+        "row_timestep_plan",
+        "text_indices",
+        "timesteps",
+        "token_tags",
+        "video_indices",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "audio_latents",
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "audio_vae",
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "audio",
+        "sampling_rate",
+        "videos"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ],
+     "workflows": {
+      "fl2va": {
+       "required": [
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [],
+         "name": "before_encode"
+        },
+        {
+         "components": [
+          "processor",
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder"
+        },
+        {
+         "components": [
+          "vae"
+         ],
+         "name": "vae_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_layout"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.prepare_condition_latents"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents_fl2va"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "denoise.after_denoise"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "decode.audio"
+        }
+       ]
+      },
+      "ref2va": {
+       "required": [
+        "prompt",
+        "references"
+       ],
+       "steps": [
+        {
+         "components": [
+          "image_processor"
+         ],
+         "name": "before_encode"
+        },
+        {
+         "components": [
+          "processor",
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder"
+        },
+        {
+         "components": [
+          "audio_vae",
+          "vae"
+         ],
+         "name": "vae_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_layout"
+        },
+        {
+         "components": [
+          "scheduler"
+         ],
+         "name": "denoise.prepare_condition_latents"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents_ref2va"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler",
+          "transformer_ref"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "denoise.after_denoise"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "decode.audio"
+        }
+       ]
+      },
+      "t2va": {
+       "required": [
+        "prompt"
+       ],
+       "steps": [
+        {
+         "components": [
+          "processor",
+          "text_encoder",
+          "tokenizer"
+         ],
+         "name": "text_encoder"
+        },
+        {
+         "components": [],
+         "name": "denoise.no_keyframe_anchors"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_layout"
+        },
+        {
+         "components": [],
+         "name": "denoise.prepare_latents"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler"
+         ],
+         "name": "denoise.set_timesteps"
+        },
+        {
+         "components": [
+          "audio_scheduler",
+          "scheduler",
+          "transformer"
+         ],
+         "name": "denoise.denoise"
+        },
+        {
+         "components": [],
+         "name": "denoise.after_denoise"
+        },
+        {
+         "components": [
+          "vae",
+          "video_processor"
+         ],
+         "name": "decode.video"
+        },
+        {
+         "components": [
+          "audio_vae"
+         ],
+         "name": "decode.audio"
+        }
+       ]
+      }
+     }
     }
    }
   }

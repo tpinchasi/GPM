@@ -29,7 +29,7 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 TASKS_NAME = "pytorch_tasks.json"
 #: The index a modular pipeline's repository has in place of model_index.json (D239).
@@ -137,7 +137,7 @@ def tasks() -> dict[str, dict[str, Any]]:
     whose library's registry is recorded rather than taken (`text-to-audio`, whose registry holds a
     pipeline that speaks: D347) names its own too, and takes only those its registry holds.
     Its modular pipelines are the library's — narrowed, where the task names its own
-    (`speech_driven`, D338), to those it names."""
+    (`speech_driven`, D338; `modular_clips`, D390), to those it names."""
     shipped = library()
     found = {}
     for name, spec in _resource(TASKS_NAME)["tasks"].items():
@@ -146,13 +146,33 @@ def tasks() -> dict[str, dict[str, Any]]:
         if "registry" in registry:
             pipelines = [pipeline for pipeline in pipelines or () if pipeline in registry["registry"]]
         modular = dict(registry.get("modular", {}))
-        if "speech_driven" in spec:
-            modular = {key: value for key, value in modular.items() if key in spec["speech_driven"]["pipelines"]}
+        if "speech_driven" in spec or "modular_clips" in spec:
+            spoken = (spec.get("speech_driven") or {}).get("pipelines") or {}
+            clips = (spec.get("modular_clips") or {}).get("pipelines") or {}
+            modular = {key: value if key in spoken else _of_workflows(value, clips[key])
+                       for key, value in modular.items()
+                       if key in spoken or key in clips and _has_workflows(value, clips[key])}
         found[name] = {**spec, "pipelines": list(pipelines or ()),
                        "modular": modular,
                        "classes": {lib: list(names) for lib, names in shipped["classes"].items()},
                        "files": [*spec["files"], *shipped["tokenizer_files"]]}
     return found
+
+
+def _has_workflows(registered: Mapping[str, Any], rule: Mapping[str, Any]) -> bool:
+    return set(rule["workflows"].values()) <= set(registered.get("workflows") or {})
+
+
+def _of_workflows(registered: Mapping[str, Any], rule: Mapping[str, Any]) -> dict[str, Any]:
+    """A modular clip's pipeline (D390) as its registry describes it, with the steps of the workflows
+    its task runs it by alone, each once: a component only another workflow needs is then no
+    component of its builds — never required, never fetched."""
+    steps: dict[str, dict[str, Any]] = {}
+    for workflow in rule["workflows"].values():
+        for step in registered["workflows"][workflow]["steps"]:
+            known = steps.setdefault(step["name"], {"name": step["name"], "components": []})
+            known["components"] = sorted({*known["components"], *step["components"]})
+    return {**registered, "steps": list(steps.values())}
 
 
 def task_names() -> tuple[str, ...]:
@@ -169,6 +189,22 @@ def tolerates_code(task: str) -> bool:
     networks (D360, D386), whose builds fetch their config and weights alone — or their weights
     alone — never a `.py` file, and whose server reads no code from a build's folder."""
     return bool(_networks(tasks().get(task) or {}))
+
+
+def modular_clip(task: str, class_name: str) -> Optional[dict[str, Any]]:
+    """What the task says of a modular pipeline that makes a clip with its sound (D390) — its
+    workflows, its steps' halves and what it can draw — or None for any other."""
+    spec = tasks().get(task) or {}
+    found = ((spec.get("modular_clips") or {}).get("pipelines") or {}).get(class_name)
+    return dict(found) if isinstance(found, dict) and class_name in spec["modular"] else None
+
+
+def may_hold_code(task: str, files: Iterable[str]) -> bool:
+    """Whether a repository holding Python files is one to read further before it is refused: one of
+    a task that tolerates them (`tolerates_code`), or one whose modular index may name a pipeline of
+    the task's `modular_clips` (D390), whose check says which folders the code may lie in. No `.py`
+    file is ever fetched either way."""
+    return tolerates_code(task) or (MODULAR_INDEX in files and "modular_clips" in (tasks().get(task) or {}))
 
 
 def weights_only(network: Mapping[str, Any]) -> bool:
@@ -265,8 +301,9 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
         raise Refused("the variant is not one the engine takes (fp16)")
     spec = tasks()[task]
     _paths_are_plain(files)
-    if any(path.lower().endswith(CODE_SUFFIXES) for path in files) and not _a_networks_repository(task, files,
-                                                                                                    json_texts):
+    code = [path for path in files if path.lower().endswith(CODE_SUFFIXES)]
+    beside = bool(code) and _a_modular_clips_repository(task, files, json_texts)
+    if code and not beside and not _a_networks_repository(task, files, json_texts):
         raise Refused("the repository holds Python code (a .py file); a pytorch build runs none")
     found, class_name = task_of(files, json_texts)
     if found != task:
@@ -276,14 +313,17 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
     if class_name in _package_models(spec):
         return _check_package(task, spec, class_name, files, json_texts, variant, include)
     modular = None
-    if "model_index.json" in files:
-        index_name = "model_index.json"
+    index_name = _index_name(files, json_texts)
+    if index_name == "model_index.json":
         index = _read(json_texts, index_name)
         components = _components(index, spec, task)
-    elif MODULAR_INDEX in files:
-        index_name = MODULAR_INDEX
+    elif index_name == MODULAR_INDEX:
         index = _read(json_texts, index_name)
         components, modular = _modular_components(index, spec, task, repository, variant)
+        if beside and any("/" not in path or path.split("/", 1)[0] in components for path in code):
+            # Tolerated only in folders of no component of the build's (D390), which nothing fetches.
+            raise Refused("the repository holds Python code (a .py file) beside the build's own files; a pytorch "
+                          "build runs none")
     else:
         raise Refused("the check reads a pipeline's repository (model_index.json or modular_model_index.json) only")
     heard = ((spec.get("sound") or {}).get("pipelines") or {}).get(class_name) if modular is None else None
@@ -334,6 +374,9 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
         encoders = tuple(sorted(key for key, value in index.items()
                                 if key in components and isinstance(value, list) and len(value) == 2
                                 and value[1] in turns.get("encoders", ())))
+    clip = modular_clip(task, class_name) if modular is not None else None
+    if clip is not None:
+        encoders = _text_half(spec["modular"][class_name]["steps"], clip["text_steps"], modular["components"])
     encoder_bytes = sum(size for path, size in chosen.items() if path.split("/", 1)[0] in encoders)
     if modular is not None:
         pairs = tuple(sorted({(library, name) for library, name, _ in modular["components"].values()}))
@@ -345,8 +388,44 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
                    file_sizes=tuple(sorted(chosen.items())), modular=modular,
                    picture_pipeline=None if modular is not None else _picture_pipeline(
                        spec, class_name, index, components, chosen, json_texts),
-                   optional_picture=modular is None and _optional_picture(
-                       spec, class_name, index, components, chosen, json_texts))
+                   optional_picture=("picture" in clip["workflows"] if clip is not None else
+                                     modular is None and _optional_picture(
+                                         spec, class_name, index, components, chosen, json_texts)))
+
+
+def _text_half(steps: list[dict[str, Any]], text_steps: list[str],
+               components: Mapping[str, list[str]]) -> tuple[str, ...]:
+    """The folders of the components a modular clip's text steps alone need (D390): the half loaded
+    for the prompt and freed before drawing. A step of a workflow is named by its place in the
+    blocks (`denoise.prepare_latents`), told by its first part."""
+    text: set[str] = set()
+    drawing: set[str] = set()
+    for step in steps:
+        (text if step["name"].split(".", 1)[0] in text_steps else drawing).update(step["components"])
+    return tuple(sorted({components[name][2] for name in text - drawing if name in components}))
+
+
+def _index_name(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> Optional[str]:
+    """The index a pipeline's repository is read by: model_index.json, or the modular one where there
+    is no other — or where model_index.json names a pipeline that is modular alone (D390): a
+    repository may hold both, the same words in each."""
+    if "model_index.json" in files and MODULAR_INDEX in files:
+        index = _read(json_texts, "model_index.json")
+        name = index.get("_class_name") if isinstance(index, dict) else None
+        if isinstance(name, str) and any(name in spec["modular"] and name not in spec["pipelines"]
+                                         for spec in tasks().values()):
+            return MODULAR_INDEX
+    return next((name for name in ("model_index.json", MODULAR_INDEX) if name in files), None)
+
+
+def _a_modular_clips_repository(task: str, files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> bool:
+    """Whether a repository is a build of a modular pipeline on the task's `modular_clips` (D390),
+    whose repository may hold its makers' code in folders of no component of the build's."""
+    try:
+        found, class_name = task_of(files, json_texts)
+    except Refused:
+        return False
+    return found == task and modular_clip(task, class_name) is not None
 
 
 def _picture_pipeline(spec: dict[str, Any], class_name: str, index: dict[str, Any], components: set[str],
@@ -594,7 +673,8 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
     """The task a repository's own classes say, and the class that says it: a pipeline's
     `_class_name` in model_index.json, else a model's `architectures` in config.json — each
     looked for on every task's list."""
-    if "model_index.json" in files:
+    index_name = _index_name(files, json_texts)
+    if index_name == "model_index.json":
         index = _read(json_texts, "model_index.json")
         name = index.get("_class_name") if isinstance(index, dict) else None
         if not isinstance(name, str):
@@ -604,7 +684,7 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
             if name in spec["pipelines"] and not NEVER.match(name):
                 return task, name
         raise Refused(f"the pipeline {shown(name)} is on no task's list")
-    if MODULAR_INDEX in files:
+    if index_name == MODULAR_INDEX:
         index = _read(json_texts, MODULAR_INDEX)
         name = index.get("_class_name") if isinstance(index, dict) else None
         if not isinstance(name, str):
@@ -739,7 +819,7 @@ def _modular_components(index: Any, spec: dict[str, Any], task: str, repository:
         kept[key] = [library, name, folder]
     drop = [step for step in registry["steps"] if set(step["components"]) & other]
     for step in drop:
-        if set(step["gives"]) != {"prompt"} or not set(step["requires_without"]) <= {"prompt"}:
+        if set(step.get("gives", ())) != {"prompt"} or not set(step["requires_without"]) <= {"prompt"}:
             raise Refused(f"the step {shown(step['name'])} needs a component from another repository, and the "
                           "pipeline cannot draw from a prompt alone without it")
     if len(drop) > 1:
