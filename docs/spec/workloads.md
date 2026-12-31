@@ -66,7 +66,9 @@ these steps — and does nothing until the budget is confirmed:
 3. **Hosts at the start** `= ceil(parallel ÷ workers per host)`.
 4. **The budget.** `--max-spend` typed, or derived: hosts × hours × the hourly price of the first
    host the plan would rent × 1.25 — with several groups, the sum over them of each group's
-   hosts × its first host's price, × hours × 1.25 (§12) — shown, and accepted only by sending it back
+   hosts × its first host's price, × hours × 1.25 (§12) — and, twice for each host, what its
+   provider charges for downloading its models: its own, and one to spare for a host in its place
+   should it be lost (`spare_download` in the plan, D394). Shown, and accepted only by sending it back
    (`--confirm-max-spend`, or typed again in the console), as every loosening is.
 5. **The lease** is opened, bound to the workload. Its hosts are searched for with the profile's
    card and disk minimums (D111) and the reliability floor `workloads.min_reliability`; download
@@ -360,8 +362,9 @@ with WorkloadProvisioner(url, os.environ["GPM_PROVISIONING_KEY"]) as pool:
   an expiry, and hosted-API dollars a day and a month (§13) — and by `provisioning.max_spend_per_day`
   (and `max_hosted_per_day`) across every key. A budget is always typed.
 - **A host the budget cannot carry is never rented** (D124), and a workload whose budget carries none of
-  the offers a round found stops searching until a host leaves or its lease is raised (D126). The rule:
-  what the workload's hosts burn, with the new
+  the offers a round found stops searching until a host leaves or its lease is raised (D126) —
+  or, while it has none, for 10 minutes at a time: what a host costs to the end falls as the hours
+  do. The rule: what the workload's hosts burn, with the new
   one at its price, over the hours its lease has left, and what its provider charges for downloading
   its models, must fit the dollars it has left.
 - **Nor one that could not be ready in time** (D394): within `rented.teardown.max_preparing_minutes`,
@@ -1048,7 +1051,7 @@ would take it.
 (`404`). A clip opens with the key that started its job, and with any key minted for the workload
 before the clip was finished; with a key minted later it is `409 video_sealed_to_another_key`, and is
 kept for the earlier key while that works. A program's own key is never rotated (§11). A clip damaged
-in the pool's store opens with none: `404 video_gone`.
+in the pool's store opens with none: `404 video_gone`, and it cannot be recovered.
 
 **Limits.** `videos.max_jobs_per_workload` queued and running, and `videos.max_clips_per_workload`
 finished clips kept: 50 each, past which a start is `429 video_limit` (`limit: jobs_per_workload` or
@@ -1065,19 +1068,22 @@ in `machines`: `[{model, code, since, message}]`:
 | `code` | |
 |---|---|
 | `machine_starting` | A machine is found and coming up: starting, or fetching the model. `since` is this machine's; where others were given up before it, never having served, `message` says how many |
-| `no_machine_available` | None that suits the workload, within its budget and the pool's limits, can be rented at present — `since` when. The pool keeps looking. `message` says so where the reason is the workload's own: no machine could be ready within its hours left, every one on offer would take longer to fetch the model than the pool gives a machine, or its dollars left do not pay for one |
-| `renting_stopped` | Its machines failed one after another the same way — not being ready in time among them — and the pool rents no more for it until it is extended or made again (§7, D313) |
+| `no_machine_available` | None that suits the workload, within its budget and the pool's limits, can be rented at present — `since` when. The pool keeps looking. `message` says so where the reason is the workload's own: no machine could be ready within its hours left, every one on offer would take longer to fetch the model than the pool gives a machine, or its dollars left do not pay for one (the pool looks again every 10 minutes) — or the pool's own: it is at a limit of its own, which this workload cannot change |
+| `renting_stopped` | Its machines failed one after another the same way — never starting and not being ready in time among them — and the pool rents no more for it until it is extended or made again (§7, D313). It can lift with no act of the program's: the operator applies a configuration, or the pool's supervisor restarts. A program need not wait for that, and may end the workload on it |
 | `waiting_turn` | On a job alone: its machines serve, and are making other clips |
 | `ready` | On the status alone: a machine of its own serves the model |
+
+Once the workload is over (`ending` is set), `machines` is `[]`.
 
 They change nothing: a program that will not wait ends the workload and goes elsewhere. Written by
 the supervisor at the end of a pass where they changed, so up to a pass late; kept across its restart.
 
-**A machine taken away** by its provider while it makes a clip — an interruptible one stopped, or any
-one gone: the job is queued again, that run not counted, behind those not yet tried, and the next
-machine makes it. A job gets that 3 times; the fourth, it is `host_lost`: what takes its machines
-down may be the job. A run lost in any other way — the engine stopped answering, a machine rented on
-demand stopped, the router stopped — is counted, up to `videos.max_attempts`, then `host_lost`.
+**A machine taken away** while it makes a clip — by its provider, an interruptible one stopped or any
+one gone, or destroyed by the pool or its operator while it served: the job is queued again, that run
+not counted, behind those waiting then and before any sent later, and the next machine makes it. A
+job gets that 3 times; the fourth, it is `host_lost`: what takes its machines down may be the job. A run lost in
+any other way — the engine stopped answering, a machine rented on demand stopped, a machine given up
+once it no longer served, the router stopped — is counted, the job queued again in the same way, up to `videos.max_attempts`, then `host_lost`.
 
 **Its end.** When the workload is over, every job not finished is `failed` with why, in the same
 transaction, and its machines are destroyed on the same pass (the next, where a program or an operator
@@ -1090,7 +1096,7 @@ each router fails the jobs of a workload past its hours by its own clock.
 | `workload_ended` | The workload was ended: by its program or the operator, or unused | Yes — nothing is wrong with the job |
 | `workload_time_up` | Its hours ran out | Yes |
 | `workload_cap_reached` | It reached its dollar cap | Yes, with money for it |
-| `host_lost` | Lost `videos.max_attempts` times with a machine that was not taken away, or its machine taken away a fourth time | Yes; a job that keeps ending so may be too much for its machine |
+| `host_lost` | Lost `videos.max_attempts` times with a machine that was not taken away, or its machine taken away or destroyed a fourth time | Yes; a job that keeps ending so may be too much for its machine |
 | `store_full`, `store_unwritable` | The pool's store of clips had no room, or could not be written | Yes; for `store_full`, or here once clips are removed |
 | `deadline` | The clip took longer than one may (§1, `max_run_s`) | Only with a longer limit, or a smaller clip |
 | `engine_failed`, `bad_output`, `clip_too_large` | The clip itself failed | Perhaps: another seed or a smaller clip |
@@ -1143,7 +1149,7 @@ sends. The model `clips` is one of the grant's.
 6. **Cap reached** (or its time up). Unfinished jobs are `"status": "failed", "error": {"code":
    "workload_cap_reached", "message": "its workload reached its spending cap before the clip was
    made"}`; the workload's status is `"state": "ending"`, then `ended`, with `"ending": {"code": "workload_cap_reached",
-   "at": 1798727000, "message": "…"}`; its machine is gone.
+   "at": 1798727000, "message": "…"}` and `"machines": []`; its machine is gone.
 
 7. **End.** `POST /pool/provisioning/workloads/clips-c9e3db/end {}` with `PROV`: `202 {"request_id":
    "…"}`. Answered in about a second: jobs not finished are `failed`, `workload_ended`, and the machine

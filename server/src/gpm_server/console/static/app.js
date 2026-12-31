@@ -5909,7 +5909,10 @@ function workloadPlanView(plan) {
           + `${dollars(v.over_hours)} over ${plan.hours} h, in the budget; deleted when the workload ends`)))] : []),
       el("div", { class: "k" }, "budget"),
       el("div", {}, el("strong", {}, dollars(plan.max_spend)),
-        plan.budget_derived ? ` — ${rate(perHour)} × ${plan.hours} h, plus 25%` : " — as typed"),
+        plan.budget_derived ? ` — ${rate(perHour)} × ${plan.hours} h, plus 25%`
+          // Twice what a download costs (D394): each machine's own, and one more should it be lost.
+          + (plan.spare_download ? `, and ${dollars(2 * plan.spare_download)} to download its models, half of it `
+            + "to spare should a machine be lost" : "") : " — as typed"),
       plan.pool_burn_cap ? el("div", { class: "k" }, "pool burn") : null,
       plan.pool_burn_cap ? el("div", {}, `${rate(plan.pool_burn_after)} of the ${rate(plan.pool_burn_cap)} cap after this (now ${rate(plan.pool_burn_now)})`) : null,
       el("div", { class: "k" }, "serving in about"),

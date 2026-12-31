@@ -305,7 +305,7 @@ async def test_a_provider_that_rents_no_amd_machine_is_not_asked_for_one(make_fl
     assert await fleet.rent_one(open_lease(fleet), []) is None
     assert [q.accelerators for q in fleet.provider.queries] == [("cuda",)], "the second search asks no one"
     assert fleet.last_refusal == (
-        "2 offers seen, none passed the policy; searched for cuda machines (2 seen, none passed); not for rocm "
+        "2 offers seen, none passed the policy; most often (2 of 2): accelerator: rocm, not cuda; searched for cuda machines (2 seen, none passed); not for rocm "
         "machines: fake rents no rocm machines — its plug-in rents cuda machines alone")
     # Where the first platform is one it rents none of, it is not asked at all, as D317 says.
     first = make_fleet(config("ollama", policy={"accelerators": ["rocm"]}), amd_only())

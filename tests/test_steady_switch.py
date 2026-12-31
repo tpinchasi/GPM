@@ -8,6 +8,7 @@ steady the rules can reach, with both sets of hosts while the new are prepared. 
 spends money.
 """
 
+import dataclasses
 import time
 from types import SimpleNamespace
 
@@ -93,6 +94,24 @@ def test_a_switch_to_another_kind_is_priced_and_rents_that_kind_once_in_force(pr
     assert events and "switching to rented:interruptible by rule 'evicted'" in events[0]["summary"]
     refused = create(programs, name="same", model=BIG, kind="interruptible", serve={"rules": [SPOT]})
     assert refused.status_code == 400 and "which it rents already" in refused.text
+
+
+def test_a_typed_cap_need_not_hold_the_spare_download_a_derived_one_does(programs):  # noqa: F811
+    market = programs.supervisor.fleet.provider
+    market.offers = [dataclasses.replace(offer, download_per_gb=0.05) for offer in market.offers]
+
+    def planned(**body):
+        answer = httpx.post(f"{programs.control_url}/pool/workloads/plan", headers={"Authorization": f"Bearer {ADMIN}"},
+                            json={"name": "night", "model": BIG, "hours": 1, "latency_s": 30, "parallel": 2,
+                                  "serve": {"rules": [SPOT]}, **body}, timeout=60)
+        assert answer.status_code == 200, answer.text
+        return answer.json()["plan"]
+
+    derived = planned()
+    held = round(derived["switch_budget"]["needed"] - derived["spare_download"], 2)
+    assert derived["spare_download"] > 0 and derived["max_spend"] == derived["switch_budget"]["needed"] > held
+    assert planned(max_spend=held)["refused"] is None
+    assert "typed" in planned(max_spend=round(held - 0.01, 2))["refused"]
 
 
 def test_a_switch_to_the_operators_machines_serves_there_and_gives_the_rented_hosts_up(programs):  # noqa: F811

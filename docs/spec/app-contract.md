@@ -456,11 +456,14 @@ completed_at, expires_at, seconds, size, error, cost_usd, cost_max_usd, client_r
 machine the pool rents could serve, the queued job is what asks the shared lease for one, D315), `in_progress` with
 `progress` from 0 to 100 as the engine's steps go, `completed`, or `failed` with `error: {code,
 message}` (`host_lost` after `videos.max_attempts` runs lost with their machine or the router
-running them, `engine_refused`, `input_not_accepted` — see above,
+running them, or, for a workload's job, the fourth time its machine is taken away or destroyed (D394),
+`engine_refused`, `input_not_accepted` — see above,
 `engine_failed`, `content_refused` — a hosted API's safety system would not make it, below —
-`bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
+`bad_output`, `clip_too_large` — over the most a clip may be, `videos.max_clip_mb` — `deadline`,
+`no_capacity`, `store_full`, `store_unwritable` — the pool's store of clips could not be written). `GET
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
-`completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
+`completed` — `409 video_not_ready` before, `404 video_gone` where the pool's store no longer has it
+or it is damaged there: it cannot be recovered, and is made only by a new job — fetched as often as the app likes until `expires_at`,
 24 hours from when the job finished; then the job and its clip are gone. **A job says what it costs** (D371; an addition — the contract version is
 unchanged): two fields OpenAI's object does not have, in the create answer, each `GET` and the list.
 While `queued` or `in_progress`, **`cost_max_usd`** is the most it can be charged as things stand —
@@ -686,6 +689,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`), `clips_per_key` (finished clips kept, `videos.max_clips_per_key`), for a workload's key `jobs_per_workload` and `clips_per_workload` (`videos.max_jobs_per_workload`, `videos.max_clips_per_workload`, D394), or `speech_driven_per_day` (jobs carrying a speech track this app started today, UTC, `videos.speech_driven.max_per_day`, D337) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
 | `507` | `store_full` | A video job refused because the pool's store of clips is at `videos.store_max_mb` (D259); nothing kept is evicted to make room | raise `PoolRequestError`; try again once clips are fetched and removed, or expire |
 | `409` | `video_not_ready` | A video job's clip asked for before the job is `completed` | poll `GET /v1/videos/{id}` |
+| `404` | `video_gone` | A completed job's clip that is no longer in the pool's store, or is damaged there and opens with no key. It cannot be recovered: asking again answers the same | raise `PoolRequestError`; start the job again |
 | `404` | `source_video_not_found` | A video job naming `source_video` that is not a job of this key's (D354) | raise `PoolRequestError` |
 | `409` | `client_ref_in_use` | A video job's start naming a `client_ref` that a job of the same key still kept carries (D387): nothing was started; `video_id` in the body is that job | raise `ClientRefInUse` (a `PoolRequestError`), its `.video_id` the job; follow it, or remove it to use the reference again |
 | `409` | `source_video_not_ready` | A video job naming a source job that is queued, running or failed | raise `PoolRequestError`; wait for the source to complete |

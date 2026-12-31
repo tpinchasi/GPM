@@ -1677,7 +1677,7 @@ Every few seconds it says it still runs its jobs (`heartbeat_at`); a job it no l
 removed, or queued again by another router — it stops, closing its engine's connection. A machine
 lost mid-job (a connection cut, a `5xx`, silence past `videos.event_timeout_s`, an answer with no
 clip) queues the job again, until `videos.max_attempts` runs, then fails it `host_lost` — a
-workload's job whose machine the provider took away has that run uncounted, three times at most
+workload's job whose machine was taken away or destroyed has that run uncounted, three times at most
 (D394). A router
 that stops gives its jobs back at once; one that dies is found quiet after 30 s by any runner, which
 queues them again. A run that breaks off on anything unforeseen gives its job back the same way, and

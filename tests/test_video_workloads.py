@@ -29,6 +29,7 @@ from gpm_server.cli import listener_options
 from gpm_server.config import CatalogEntry, VideoJobsConfig
 from gpm_server.db import Database, HostRow, HostTable
 from gpm_server.providers import default_offer
+from gpm_server.providers.base import ProviderUnavailable
 from gpm_server.router import videos
 from gpm_server.router.app import create_app
 from gpm_server.supervisor import hostagent
@@ -279,6 +280,7 @@ def test_ended_during_a_running_clip_it_and_the_queued_fail_and_the_machine_goes
         passes(pool, lambda: {r["status"] for r in rows(pool)} == {"failed"})
         pool.reprobe()
         assert not pool.supervisor.fleet.provider.instances and not drained(pool), "the clip under way is not waited for"
+        assert [r["given_back"] for r in rows(pool)] == [0, 0, 0], "its machine destroyed queues none of them again"
         for engine in pool.rentable.values():
             engine.fake.video_gate.set()
         time.sleep(0.3)
@@ -409,6 +411,61 @@ def test_a_machine_taken_away_costs_the_job_no_try_and_the_next_one_makes_it(mon
         assert done.status == "completed", done
         (row,) = rows(pool)
         assert row["attempts"] == 1 and row["host_id"] != host.host_id
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("how", ["operator", "ended now", "ended at the second try"])
+def test_a_machine_the_pool_destroys_costs_the_job_no_try_either(monkeypatch, how):
+    with clips(monkeypatch, videos_settings={"max_attempts": 1}) as pool, program(pool) as side, \
+            side.workload("clips", **SPEC) as w:
+        (host,) = ready(pool, w)
+        hold(pool)
+        (job,) = send(w)
+        passes(pool, lambda: rows(pool)[0]["status"] == "in_progress")
+        engine = engine_of(pool, host)
+        fleet, provider = pool.supervisor.fleet, pool.supervisor.fleet.provider
+        provider.offers = [machine("o-2")]
+        if how == "operator":
+            provider.destroy_failures = 1
+            assert pool.control.post(f"/pool/hosts/{host.host_id}/release").status_code == 200
+            assert host.state == "ready" and not fleet.taken, "its destroy failed: it serves on, and keeps its clip"
+            assert pool.control.post(f"/pool/hosts/{host.host_id}/release").status_code == 200
+        else:
+            provider.destroy_failures = 1 if how == "ended at the second try" else 0
+            pool.loop.run(fleet.end_now(host, "its country is not one its search allows"))
+        engine.running = False
+        passes(pool, lambda: host.released and rows(pool)[0]["status"] == "queued")
+        (row,) = rows(pool)
+        assert (row["attempts"], row["given_back"]) == (0, 1), "one try is all it has: still to be used"
+        for each in pool.rentable.values():
+            each.fake.video_gate.set()
+        done = passes(pool, lambda: (lambda j: j if j.done else None)(w.client.video_status(job)))
+        assert done.status == "completed" and rows(pool)[0]["host_id"] != host.host_id
+
+
+@pytest.mark.timeout(120)
+def test_a_machine_that_reads_stopped_is_sent_nothing_though_its_re_bid_fails(monkeypatch):
+    with clips(monkeypatch, videos_settings={"max_attempts": 1}) as pool, program(pool) as side, \
+            side.workload("clips", machines="interruptible", **SPEC) as w:
+        (host,) = ready(pool, w)
+        hold(pool)
+        send(w)
+        passes(pool, lambda: rows(pool)[0]["status"] == "in_progress")
+        provider = pool.supervisor.fleet.provider
+        provider.offers = [host.offer]  # its own machine alone: bid for again
+
+        async def refused(instance, bid):
+            raise ProviderUnavailable("busy")
+
+        monkeypatch.setattr(provider, "set_bid", refused)
+        provider.evict(host.instance.instance_id)  # and its engine still answers, a moment longer
+        for _ in range(3):
+            pool.reprobe()
+            assert "ready" not in {r.state for r in pool.supervisor.table.all() if r.host_id == host.host_id}
+            time.sleep(0.2)
+        assert not host.released
+        (row,) = rows(pool)
+        assert (row["status"], row["attempts"], row["claimed_by"], row["given_back"]) == ("queued", 0, None, 1)
 
 
 @pytest.mark.timeout(120)
@@ -741,7 +798,8 @@ def test_a_job_named_by_its_builds_tag_says_what_it_waits_for(monkeypatch):
 
 
 @pytest.mark.timeout(120)
-def test_an_on_demand_machine_that_stops_counts_against_the_job_it_was_making(monkeypatch):
+@pytest.mark.parametrize("draining", [False, True])
+def test_an_on_demand_machine_that_stops_counts_against_the_job_it_was_making(monkeypatch, draining):
     with clips(monkeypatch, videos_settings={"max_attempts": 2}, offers=4) as pool, program(pool) as side:
         pool.supervisor.fleet.provider.offers = [machine(f"o-{n}", interruptible=False) for n in range(4)]
         w = side.workload("clips", machines="on_demand", **SPEC)
@@ -754,7 +812,12 @@ def test_an_on_demand_machine_that_stops_counts_against_the_job_it_was_making(mo
             host = next(h for h in machines_of(pool, w.name) if h.host_id == rows(pool)[0]["host_id"])
             assert not host.interruptible
             used.append(host.host_id)
+            if draining:
+                pool.loop.run(pool.supervisor.fleet.drain(host, "given up, its clip still to finish"))
             pool.supervisor.fleet.provider.evict(host.instance.instance_id)  # it reads stopped
+            if draining:  # read so before its drain is over, and destroyed for it
+                pool.loop.run(pool.supervisor.fleet.handle_evictions())
+                assert host.released
             engine_of(pool, host).running = False
             passes(pool, lambda: rows(pool)[0]["status"] != "in_progress")
         done = passes(pool, lambda: (lambda j: j if j.done else None)(w.client.video_status(job)))
@@ -849,12 +912,14 @@ def test_a_size_or_speed_not_known_is_not_judged_and_the_shared_lease_is(monkeyp
                 return await fleet.rent_one(lease, ["asked for by the test"])
 
         assert pool.loop.run(rent()) is None and not fleet.provider.instances
+        assert fleet.last_refusal.startswith("1 offers seen, none passed the policy; most often (1 of 1): time to be ready")
         fleet.provider.offers = [quick]
         assert pool.loop.run(rent()) is not None
 
 
 @pytest.mark.timeout(120)
-def test_machines_never_ready_in_time_stop_its_renting_and_the_job_says_how_many(monkeypatch):
+@pytest.mark.parametrize("started", [True, False])
+def test_machines_never_ready_in_time_stop_its_renting_and_the_job_says_how_many(monkeypatch, started):
     with clips(monkeypatch, offers=4) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
         pool.agents.downloaded.clear()
         (job,) = send(w)
@@ -867,14 +932,19 @@ def test_machines_never_ready_in_time_stop_its_renting_and_the_job_says_how_many
                 assert "the one after 1 that was given up" in said["message"] and said["since"] > first["since"]
             time.sleep(1.1)  # its moments are whole seconds
             host.preparing_since = time.time() - 31 * 60
-            host.engine_seen_at = time.time()
+            host.engine_seen_at = time.time() if started else None
+            if not started:  # judged before its agent, which this pool's always has, is asked again
+                fleet = pool.supervisor.fleet
+                pool.loop.run(fleet.tear_down(pool.supervisor.leases.open_leases(), {}, workload=w.name))
             passes(pool, lambda gone=host: gone.released)
         passes(pool, lambda: w.client.video_status(job).waiting_code == "renting_stopped")
         for _ in range(3):
             pool.reprobe()
         assert not pool.supervisor.fleet.provider.instances and w.client.video_status(job).status == "queued"
         (stop,) = pool.supervisor.fleet.stops_of(workload=w.name)
-        assert "max_preparing_minutes" in stop["words"]
+        assert "max_preparing_minutes" in stop["words"] and "max_starting_minutes" in stop["words"]
+        kinds = {e["kind"] for e in pool.supervisor.events.recent(200)}
+        assert ("host_stuck_starting" in kinds) is not started
 
 
 def test_only_a_workloads_machines_count_as_failed_for_not_being_ready_in_time(monkeypatch):
@@ -904,13 +974,99 @@ def test_what_a_download_costs_is_part_of_what_a_machine_costs(monkeypatch):
 
         cheap = proposed()
         pool.supervisor.fleet.provider.offers = [machine(f"o-{n}", download_per_gb=0.10) for n in (1, 2)]
-        assert proposed() == pytest.approx(cheap + 0.90, abs=0.03), \
-            "ten gigabytes at $0.10 rather than $0.01"
+        assert proposed() == pytest.approx(cheap + 2 * 0.90, abs=0.03), \
+            "ten gigabytes at $0.10 rather than $0.01, on its machine and on one in its place"
         ready(pool, w)
         waiting = without_a_machine(pool, w, [machine("o-6", download_per_gb=0.30)]).waiting
         assert not pool.supervisor.fleet.provider.instances, "$3.00 of its $3.00 to download"
         assert waiting["code"] == "no_machine_available" and "dollars" in waiting["message"]
         assert "to download its models" in pool.supervisor.fleet.last_refusal
+
+
+PAID = dict(min_bid_hourly=0.2, download_per_gb=0.02)
+
+
+def on_the_plans_money(pool, side, spare):
+    """A workload on the plan's own proposed figure — or, `spare` False, on what it was without the
+    spare download: its first machine downloaded its ten gigabytes, and is then taken away."""
+    provider = pool.supervisor.fleet.provider
+    provider.offers = [machine("o-1", **PAID)]
+    plan = pool.control.post("/pool/workloads/plan", json={"name": "p", "model": "clips", "parallel": 1, "hours": 2}).json()["plan"]
+    assert plan["budget_derived"] and plan["spare_download"] == 0.20
+    assert any("$0.20 to download its models once more" in line for line in plan["reasons"])
+    w = side.workload("clips", parallel=1, hours=2, max_spend=plan["max_spend"] - (0 if spare else plan["spare_download"]))
+    (host,) = ready(pool, w)
+    host.download_cost = 0.20
+    provider.offers = []
+    provider.end(host.instance.instance_id)
+    passes(pool, lambda: not machines_of(pool, w.name))
+    provider.offers = [machine("o-2", **PAID)]
+    return w, host
+
+
+@pytest.mark.timeout(120)
+def test_a_machine_lost_is_replaced_within_the_plans_own_figure(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side:
+        w, lost = on_the_plans_money(pool, side, True)
+        (job,) = send(w)
+        done = passes(pool, lambda: (lambda j: j if j.done else None)(w.client.video_status(job)))
+        assert done.status == "completed" and rows(pool)[0]["host_id"] != lost.host_id
+        w.end()
+
+
+@pytest.mark.timeout(120)
+def test_a_cap_too_small_for_a_replacement_rents_none_until_one_costs_less(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side:
+        w, _ = on_the_plans_money(pool, side, False)
+        fleet, provider = pool.supervisor.fleet, pool.supervisor.fleet.provider
+        (job,) = send(w)
+
+        def bound():
+            return [e for e in pool.supervisor.events.recent(200, kind="workload_budget_bound")]
+
+        passes(pool, bound)
+        assert "looks again every 10 minutes" in bound()[0]["summary"]
+        provider.offers = [machine("o-3", min_bid_hourly=0.05, download_per_gb=0.0)]  # one it could pay for
+        asked = len(provider.queries)
+        for _ in range(5):
+            pool.reprobe()
+        assert len(provider.queries) == asked and not provider.instances, "no search on every pass"
+        waiting = w.client.video_status(job).waiting
+        assert waiting["code"] == "no_machine_available" and "dollars" in waiting["message"]
+
+        unit = fleet.unit(w.name)
+        provider.offers = [machine("o-2", **PAID)]
+        unit.budget_bound_at -= fleet.BUDGET_LOOK_AGAIN_S
+        for _ in range(5):
+            pool.reprobe()
+        assert len(provider.queries) == asked + 1 and not provider.instances, "looked once more, and held to the cap as before"
+        assert len(bound()) == 1, "said once"
+
+        provider.offers = [machine("o-3", min_bid_hourly=0.05, download_per_gb=0.0)]
+        unit.budget_bound_at -= fleet.BUDGET_LOOK_AGAIN_S
+        passes(pool, lambda: w.client.video_status(job).status == "completed")
+        w.end()
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("held_by", ["its limit of machines", "a machine not ended", "its image"])
+def test_what_holds_the_pool_back_is_said_in_place_of_what_did_before(monkeypatch, held_by):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        ready(pool, w)
+        slow = without_a_machine(pool, w, [machine("o-7", download_mbps=20.0)])
+        assert "longer to fetch the model" in slow.waiting["message"]
+        fleet = pool.supervisor.fleet
+        if held_by == "its limit of machines":
+            monkeypatch.setattr(fleet.config.limits, "max_rented_hosts", 0)
+        elif held_by == "its image":  # refused before any market is asked, and no words of its own for it
+            monkeypatch.setattr(fleet, "failed_image_refusal", lambda models, builds: "its image failed")
+        else:
+            monkeypatch.setattr(fleet, "unended_refusal", lambda name: f"{name} has not ended 1 machine(s)")
+        pool.reprobe()
+        waiting = w.client.video_status(slow).waiting
+        assert waiting["code"] == "no_machine_available" and "longer to fetch" not in waiting["message"]
+        assert ("a limit of its own" in waiting["message"]) is (held_by != "its image")
+        assert "fake" not in waiting["message"]
 
 
 # --- what its key may ask, and what its clips say ---
@@ -1331,6 +1487,46 @@ def test_a_job_whose_machines_keep_going_waits_behind_the_others_and_then_fails(
     (end,) = table.db.query("SELECT * FROM video_jobs WHERE id = ?", (bad,))
     assert (end["status"], end["error_code"], end["given_back"]) == ("failed", "host_lost", video_jobs.MOST_GIVEN_BACK)
     assert "4 times" in end["error_message"]
+
+
+@pytest.mark.parametrize("how", ["taken", "lost", "stopped"])
+def test_a_job_run_again_is_never_passed_over_for_ones_that_keep_coming(table, how):
+    settings = VideoJobsConfig(max_attempts=9)
+    begun = time.time() - 100
+    bad = write(table, now=begun)
+    write(table, now=begun + 1)
+    order = []
+    for n in range(8):
+        now = begun + 2 + n
+        row = table.claim_for("a", frozenset({"clips"}), ["h1"], "r1", now)
+        order.append(row["id"] == bad)
+        assert table.dispatched(row["id"], "r1", "h1", "clipper", now)
+        if row["id"] != bad:
+            assert complete(table, row["id"], settings) == "kept"
+            write(table, now=now + 0.5)  # another comes for each that is made
+        elif how == "lost":
+            table.lost(bad, "r1", "its machine stopped answering", settings, 0.0, now)
+        else:
+            table.machine_taken("a", "h1", settings, now, counted=how == "stopped")
+    assert order == [True, False, True, False, True, False, True, False], "its turn, behind those before it alone"
+
+
+def test_a_job_put_back_untried_keeps_its_place(table):
+    first, _second = write(table, now=time.time() - 5), write(table)
+    assert table.claim_for("a", frozenset({"clips"}), ["h1"], "r1")["id"] == first
+    table.unclaim(first, "r1", 0.0)
+    assert table.claim_for("a", frozenset({"clips"}), ["h1"], "r1")["id"] == first
+
+
+def test_a_workload_over_queues_none_of_its_jobs_again_with_its_machine(table):
+    settings = VideoJobsConfig()
+    job = write(table)
+    row = table.claim_for("a", frozenset({"clips"}), ["h1"], "r1")
+    assert table.dispatched(job, "r1", row["host_id"], "clipper")
+    table.end_workload("a", video_jobs.WORKLOAD_ENDED, "ended by its program", settings)
+    assert table.machine_taken("a", "h1", settings) == 0
+    (left,) = table.db.query("SELECT status, error_code, given_back FROM video_jobs")
+    assert tuple(left) == ("failed", "workload_ended", 0)
 
 
 def test_a_machine_has_one_job_whichever_router_asks(table):

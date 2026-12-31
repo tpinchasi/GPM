@@ -651,9 +651,12 @@ class Workloads:
                     f"hosts while each is prepared, both ways, up to {times} time(s) — ${needed:.2f}")
             plan["reasons"].append(said)
             plan["derived_budget"] = needed
+            if dearest in others:
+                plan["spare_download"] = others[dearest]["spare_download"]
             if plan["budget_derived"]:
                 plan["max_spend"] = needed
-            elif req.max_spend is not None and req.max_spend < needed:
+            elif req.max_spend is not None and req.max_spend < round(needed - plan["spare_download"], 2):
+                # A typed one need not hold what a derived one keeps to spare (D394).
                 plan["refused"] = f"{said}, more than the ${req.max_spend:.2f} typed"
         return plan
 
@@ -670,7 +673,7 @@ class Workloads:
             "hosted_alone": list(req.hosted_alone), "offers_seen": 0, "offers_passed": 0,
             "workers_per_host": 0, "workers_measured": False, "sizing": [], "hosts_at_start": 0,
             "first_host": None, "minutes_to_serve": 0, "max_spend": 0.0, "budget_derived": False,
-            "derived_budget": 0.0, "hourly_total": 0.0, "borrow_while_starting": False, "borrow_by_model": {},
+            "derived_budget": 0.0, "spare_download": 0.0, "hourly_total": 0.0, "borrow_while_starting": False, "borrow_by_model": {},
             "reasons": (["served by hosted APIs alone: nothing is rented, and it serves from the start, "
                          "paid from its hosted burst's budget"] if req.hosted_alone and len(req.hosted_alone) == len(
                              req.all_targets) else
@@ -763,8 +766,11 @@ class Workloads:
         burst = self._rented_burst(req)
         for option in options.values():
             if option.get("refused") is None:
+                # Its models' download on each machine, and once more on each (D394): what one lost has
+                # downloaded is spent, and its replacement downloads them again.
+                option["spare_download"] = math.ceil(option["download_cost"] * 100) / 100
                 option["derived"] = round(math_.derived_budget(1, req.hours, option["hourly"])
-                                          + math.ceil(option["download_cost"] * 100) / 100, 2)
+                                          + 2 * option["spare_download"], 2)
                 if burst is not None:
                     # A rented burst is paid from the same lease (D165): the most its hosts could
                     # cost over the hours — each group's at its first host's price, the whole
@@ -829,7 +835,12 @@ class Workloads:
             "max_spend": round(budget, 2),
             "budget_derived": req.max_spend is None,
             "derived_budget": derived,
+            # Of the derived budget: what downloading its models again costs, once per machine (D394).
+            "spare_download": option["spare_download"],
         })
+        if req.max_spend is None and option["spare_download"]:
+            plan["reasons"].append(f"the derived budget holds ${option['spare_download']:.2f} to download its models once "
+                                   "more on each machine, should one be lost")
         if burst is not None:
             plan["rented_burst"] = {**burst.model_dump(exclude_none=True), "in_the_budget": option["burst_money"]}
             plan["reasons"].append(

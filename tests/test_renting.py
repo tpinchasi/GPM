@@ -13,6 +13,7 @@ from gpm_server.config import OfferPolicy, PoolConfig
 from gpm_server.db import Database
 from gpm_server.ledger import EventLog, LeaseRefused, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider, default_offer
+from gpm_server.providers.base import InstanceState, ProviderUnavailable
 from gpm_server.strategies import reject_reasons
 from gpm_server.supervisor.renting import Fleet
 
@@ -443,6 +444,30 @@ async def test_a_stop_seen_while_the_pools_own_re_bid_restarts_is_not_a_second_e
     await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={})
     assert kinds(fleet).count("eviction") == 2
     assert "rebid_lost" in kinds(fleet) and host.released
+
+
+async def test_a_stopped_host_is_not_left_ready_when_its_re_bid_fails(fleet, monkeypatch):
+    open_lease(fleet)
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={})
+    host = next(iter(fleet.hosts.values()))
+    host.state = "ready"
+
+    async def refused(instance, bid):
+        raise ProviderUnavailable("busy")
+
+    with monkeypatch.context() as busy:
+        busy.setattr(fleet.provider, "set_bid", refused)
+        fleet.provider.evict(host.instance.instance_id)
+        await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={host.host_id: 0.0})
+        assert host.host_id in fleet.hosts and host.state == "scheduling", "sent nothing, and still to be won back"
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={})
+    assert host.rebid_at is not None and len(fleet.hosts) == 1, "bid for again at the next pass"
+
+    # Its engine answers before its provider says it runs: that is a word out of date, not a stop.
+    host.state = "ready"
+    fleet.provider.instances[host.instance.instance_id].state = InstanceState.STOPPED
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={host.host_id: 0.0})
+    assert host.state == "ready"
 
 
 async def test_an_eviction_outside_a_lease_rents_nothing_back(fleet):

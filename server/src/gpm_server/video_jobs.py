@@ -117,13 +117,15 @@ _WAITING_WORDS = {
 }
 #: Why no machine is rented for a workload where its own hours, dollars or model are the reason, said
 #: in place of `NO_MACHINE_AVAILABLE`'s own words: what the renting found, in words an application reads.
-NONE_IN_TIME, NONE_READY_SOON_ENOUGH, NONE_WITHIN_BUDGET = "hours", "preparing", "budget"
+NONE_IN_TIME, NONE_READY_SOON_ENOUGH, NONE_WITHIN_BUDGET, NONE_POOL_LIMIT = "hours", "preparing", "budget", "pool"
 NONE_WORDS = {
     NONE_IN_TIME: "no machine could be ready within what is left of this workload's hours, so none is rented",
     NONE_READY_SOON_ENOUGH: "every machine on offer would take longer to fetch the model than this pool gives one to "
                             "be ready, so none is rented; the pool keeps looking",
     NONE_WITHIN_BUDGET: "what is left of this workload's dollars does not pay for a machine to the end of its hours, so "
-                        "none is rented",
+                        "none is rented; the pool looks again as they run down",
+    NONE_POOL_LIMIT: "this pool can rent no further machine at present: a limit of its own holds it back, not one of this "
+                     "workload's; it rents one as soon as it can",
 }
 #: The most a job's machine may be taken from under it with its runs given back (D394). A job that takes
 #: its machine down with it cannot always be told from one whose machine was outbid, and each time costs
@@ -1219,8 +1221,9 @@ class VideoJobs:
         (D394), kept in `host_id` from here on. The look and the claim are one transaction, so two
         routers never have one machine make two clips; and it reads the host table itself, so a router
         whose copy is a moment old sends none to a machine that is gone. A workload's job is claimed no other way, so it
-        waits queued and untouched, for as long as it takes, until such a machine is there. Those
-        tried least come first: one that lost its machine waits behind those not yet tried."""
+        waits queued and untouched, for as long as it takes, until such a machine is there. The one
+        longest in the queue comes first: one that lost its machine joined it again then, behind those
+        already waiting and before those that come later."""
         now = time.time() if now is None else now
         marks = ",".join("?" for _ in models)
         with self.db.transaction() as conn:
@@ -1233,7 +1236,7 @@ class VideoJobs:
                 return None
             row = conn.execute("SELECT id, host_id FROM video_jobs WHERE workload = ? AND status = ? AND claimed_by IS NULL "
                                f"AND not_before <= ? AND model IN ({marks}) "
-                               "ORDER BY attempts + given_back, created_at, rowid LIMIT 1",
+                               "ORDER BY queued_at, rowid LIMIT 1",
                                (workload, QUEUED, now, *sorted(models))).fetchone()
             if row is None:
                 return None
@@ -1283,13 +1286,14 @@ class VideoJobs:
 
     def machine_taken(self, workload: str, host_id: str, settings: Any, now: Optional[float] = None,
                       *, counted: bool = False) -> int:
-        """The provider took a workload's machine away — interrupted, or gone: the job it was making is
-        queued again, and its runs lost on that machine are not counted against its attempts — but
+        """A workload's machine was taken away — interrupted or gone, or given up by the pool while it
+        served: the job it was making is queued again, and its runs lost on that machine are not counted against its attempts — but
         `MOST_GIVEN_BACK` times in all, and then it fails `host_lost`: a job may be what takes its
         machines down. Called once the host table no longer says the machine is ready, so `claim_for`
         gives it no other; a job claimed for it and not yet sent is let go untried. How many jobs were
         given their runs back. `counted`: the machine stopped and nothing says its provider
-        took it, so the run it was making counts, as one lost any other way."""
+        took it, or had stopped serving before it was given up, so the run it was making counts, as
+        one lost any other way."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
             conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL WHERE workload = ? AND host_id = ? "
@@ -1311,7 +1315,7 @@ class VideoJobs:
                     "UPDATE video_jobs SET queued_at = CASE WHEN status = ? THEN ? ELSE queued_at END, status = ?, "
                     "claimed_by = NULL, heartbeat_at = NULL, progress = 0, not_before = 0, "
                     "attempts = MAX(0, attempts - host_runs), host_runs = 0, given_back = given_back + 1, "
-                    "error_message = 'its machine was taken away by its provider' WHERE id = ?",
+                    "error_message = 'its machine was taken away' WHERE id = ?",
                     (IN_PROGRESS, now, QUEUED, row["id"]))
                 back += 1
             return back
