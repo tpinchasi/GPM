@@ -25,11 +25,12 @@ It is always there, and it needs no change to keep working exactly as it did.
 | `name` | Plain, unique in the pool; part of the host labels and the log |
 | `profile` | The model profile its hosts are bought as (hosts-routing-capacity.md §3.1): one build per model, all for the one engine its machines run (D211), and with several models the profile holds them all. Named on the create — by the operator (`--profile`, the console's *Profile*) or by a program (`profile=`, §11) — or made from the catalog's first build of each model for `rented.engine`. Kept in its plan (`plan.profile`): its machines start from the profile's own image with its engine options where it has them (`rented.profile_images`, `rented.profile_engine_options`), and its plan and rental are refused where every image they could start from is known not to load a build's architecture, as the shared lease's machines of the profile are (D366, D369). Where the operator states offer-policy values for the profile (`rented.profile_offer_policy`: a price ceiling, countries, a disk), its plan is priced and its machines are searched for, bid on and kept by them (D393); a workload naming no profile, or another one, is held to its own or the pool-wide policy, so a limit that must hold for a model always belongs in `offer_policy`, whose countries hold for every profile too, and whose other limits for every one not given its own; a request never carries such values. A country limit covers rented machines only: work a workload sends to shared, local, fixed or hosted sources is not bound by it |
 | `models` | One to four, each with its own `latency_s` and `parallel` (§12, D118), and optionally `max_run_s`. With one, the rows below are that model's |
-| `latency_s` | The whole answer, at p95, measured where the router hands the response to the app — after buffering, for a host that buffers (app-contract.md §5.1). Time to first byte is not a target: buffered delivery already makes it the whole generation |
+| `latency_s` | May be left out for a model that only makes clips (§15), where it sizes nothing. The whole answer, at p95, measured where the router hands the response to the app — after buffering, for a host that buffers (app-contract.md §5.1). Time to first byte is not a target: buffered delivery already makes it the whole generation |
 | `parallel` | How many answers at once it must serve: the lease's `workers`, the ceiling of its scaling |
-| `max_run_s` | The longest one run of the model may take (D314): seconds above 0, at most 604,800 (7 days), or `unlimited`; unset, no limit. Given on the create, and fixed for the workload's life: `--max-run`, `max_run_s` in `POST /pool/workloads` and the SDK's `workload()`, the console's *Longest run (s)*. Counted from when the router sends a request to an engine until its answer has all come back; past it the router ends the request to the engine — which stops it, as when a caller goes — and answers `504 run_limit_exceeded`, or cuts a stream already begun (app-contract.md §5 rule 6). Not run again. It is also how long the router waits for the model's whole answer, longer or shorter than `pool.upstream_read_timeout_s`; unset, that wait is learned (app-contract.md §5 rule 7, D321). A machine's `models` entry for the model may set its own, which wins on that machine (hosts-routing-capacity.md §3). **The shared workload's** are in the pool's file, `pool.max_run_s`: a model of `pool.model_set` to seconds or `unlimited` — a model it does not serve is refused there, and a model that leaves the set (off its last machine, say) takes its entry with it in the same write. A request naming one of a model's builds by its tag is held to the model's limit. For a clip job, which only the shared workload runs, a limit set there takes the place of the defaults, `videos.max_run_s` and the task's own deadline, longer or shorter or none (hosts-routing-capacity.md §5.1); unset, the defaults hold |
+| `max_run_s` | The longest one run of the model may take (D314): seconds above 0, at most 604,800 (7 days), or `unlimited`; unset, no limit. Given on the create, and fixed for the workload's life: `--max-run`, `max_run_s` in `POST /pool/workloads` and the SDK's `workload()`, the console's *Longest run (s)*. Counted from when the router sends a request to an engine until its answer has all come back; past it the router ends the request to the engine — which stops it, as when a caller goes — and answers `504 run_limit_exceeded`, or cuts a stream already begun (app-contract.md §5 rule 6). Not run again. It is also how long the router waits for the model's whole answer, longer or shorter than `pool.upstream_read_timeout_s`; unset, that wait is learned (app-contract.md §5 rule 7, D321). A machine's `models` entry for the model may set its own, which wins on that machine (hosts-routing-capacity.md §3). **The shared workload's** are in the pool's file, `pool.max_run_s`: a model of `pool.model_set` to seconds or `unlimited` — a model it does not serve is refused there, and a model that leaves the set (off its last machine, say) takes its entry with it in the same write. A request naming one of a model's builds by its tag is held to the model's limit. For a clip job, a limit set there — or a number of seconds set here, for a workload's own (§15) — takes the place of the defaults, `videos.max_run_s` and the task's own deadline, longer or shorter, or none where the pool's file says `unlimited` (hosts-routing-capacity.md §5.1); unset, the defaults hold — for a workload's model, `unlimited` is the same as unset |
 | `lease` | Its spending authority: `workers = parallel`, `max_hours`, `max_spend`, `allow_rent`, opened by the create command and bound to the workload. Every rule of supervisor.md §2 applies; a lease that can rent must carry a dollar cap |
 | `key` | Its own bearer key, `gpmw_…`, minted at creation, stored hashed, valid while the lease is open |
+| `ending` | Once it is over, why: `{code, at, message}` — `workload_ended`, `workload_time_up` or `workload_cap_reached` (§15) |
 | `hosts` | The rented hosts bought for it. A workload owns no configured host; local and fixed hosts belong to the shared workload |
 | `state` | `preparing` (some model without a ready host of its own; that model borrows) → `serving` → `ending` (lease closed or expired; draining) → `ended` |
 
@@ -65,7 +66,9 @@ these steps — and does nothing until the budget is confirmed:
 3. **Hosts at the start** `= ceil(parallel ÷ workers per host)`.
 4. **The budget.** `--max-spend` typed, or derived: hosts × hours × the hourly price of the first
    host the plan would rent × 1.25 — with several groups, the sum over them of each group's
-   hosts × its first host's price, × hours × 1.25 (§12) — shown, and accepted only by sending it back
+   hosts × its first host's price, × hours × 1.25 (§12) — and, twice for each host, what its
+   provider charges for downloading its models: its own, and one to spare for a host in its place
+   should it be lost (`spare_download` in the plan, D394). Shown, and accepted only by sending it back
    (`--confirm-max-spend`, or typed again in the console), as every loosening is.
 5. **The lease** is opened, bound to the workload. Its hosts are searched for with the profile's
    card and disk minimums (D111) and the reliability floor `workloads.min_reliability`; download
@@ -105,7 +108,8 @@ A workload whose start would cross a pool cap — `max_rented_hosts`, `max_hourl
 - From the lease's end — its time run out, whether or not the supervisor has noticed yet — or
   once the workload is `ending`, requests are refused `503 workload_ended`, with no
   `Retry-After`, and the app is told so in words. The key still identifies the workload so that
-  it can say so.
+  it can say so — and so that the clips the workload finished can be read, fetched and removed with
+  it until they expire (§15): that alone, and nothing new started.
 - `GET /pool/status` with a workload key reports **that workload's** view — its hosts, its models,
   the delivery policy (the SDK sizes its budget from it, unchanged), its state and whether it is
   borrowing — never the whole pool. Its `models` and `best` (app contract §3, D345, D350)
@@ -146,6 +150,8 @@ workload decides which hosts are eligible at all.**
   that declares one may use it also while an evicted host is replaced and, where the plan says
   so, while a scale-up rents.
 - The shared workload never borrows. Two workloads never see each other's hosts.
+- **A video job never borrows**, nor goes to a hosted API: it waits for the workload's own machine
+  (§15).
 - Every request is logged with its workload; the borrowed ones are marked, so the shared
   workload's operator sees what was lent and the workload's owner sees what was borrowed.
 
@@ -255,20 +261,21 @@ try is per workload (`workloads.model_sources`, default `[volume, sibling, hub]`
 |---|---|
 | `gpm workload list` / `show <name>` | State, hosts, borrowing, spend against the cap, p95 against the target, hours left |
 | `gpm workload extend <name> [--hours N] [--max-spend M] --confirm <the raised value>` | A raise of the lease, typed twice as D49 requires; the hold on every host follows |
-| `gpm workload end <name>` | Closes the lease: hosts drain (`teardown.drain_timeout_s`) and are destroyed; volumes deleted; the key is refused from now |
+| `gpm workload end <name>` | Closes the lease: hosts drain (`teardown.drain_timeout_s`) and are destroyed — at once, undrained, where every model on them only makes clips (§15); volumes deleted; the key starts nothing from now |
 | `gpm workload rotate-key <name>` | §3 |
 
 The lease expiring is the same as `end`. A supervisor restart adopts a workload's hosts from the
 host table as it adopts any rented host (D50); what each belongs to is in its record. **Any
 host whose lease is not open** — however it closed: its caps, its time, an operator, a workload
 ended, or closed while no supervisor ran — **is released on the next pass**: drained where it is
-serving, destroyed where it has nothing in flight. Its spend is recorded under its own lease until
+serving (but for a workload's machine that only makes clips, §15), destroyed where it has nothing in flight. Its spend is recorded under its own lease until
 it is gone. An ended workload's keys still identify it, so its app is told `workload_ended`
-rather than "unknown key".
+rather than "unknown key", and can fetch the clips it finished (§15).
 
 **Machines failing alike stop its renting (D313, supervisor §8).** Where two
 machines in a row rented for one of its groups were released, never having served, for the same
-failure in their agent's or engine's words, nothing more is rented for that group until the
+failure in their agent's or engine's words — or for downloading too slowly or not being ready in
+time, which count as one (D394) — nothing more is rented for that group until the
 workload is extended, made again, or the pool's configuration applied: its view's
 `renting_stopped` gives each such group (`group`, `failures`, `words`, `since`, `resumes_when`,
 `said`), and its Now line says it.
@@ -355,13 +362,20 @@ with WorkloadProvisioner(url, os.environ["GPM_PROVISIONING_KEY"]) as pool:
   an expiry, and hosted-API dollars a day and a month (§13) — and by `provisioning.max_spend_per_day`
   (and `max_hosted_per_day`) across every key. A budget is always typed.
 - **A host the budget cannot carry is never rented** (D124), and a workload whose budget carries none of
-  the offers a round found stops searching until a host leaves or its lease is raised (D126). The rule:
-  what the workload's hosts burn, with the new
-  one at its price, over the hours its lease has left, must fit the dollars it has left.
+  the offers a round found stops searching until a host leaves or its lease is raised (D126) —
+  or, while it has none, for 10 minutes at a time: what a host costs to the end falls as the hours
+  do. The rule: what the workload's hosts burn, with the new
+  one at its price, over the hours its lease has left, and what its provider charges for downloading
+  its models, must fit the dollars it has left.
+- **Nor one that could not be ready in time** (D394): within `rented.teardown.max_preparing_minutes`,
+  and within the hours the workload has left. A plan none of whose offers could is refused, naming
+  the quickest, the setting and the speed it would need; where only the market changed since, the
+  workload waits, rents nothing and says so (§15).
 - **Hours** stay within what the provider's dead-man timer covers (`max_hours_without_deadman`
   where it has none): a grant, a plan and an extension past it are refused, as for any lease.
 - **Idle-end**: a program's workload that is serving and has had no request for its cutoff — 15
-  minutes unless the create says otherwise, never above the grant's maximum — is ended. The clock
+  minutes unless the create says otherwise, never above the grant's maximum — is ended. A video job
+  queued or running is use, however long it waits (§15). The clock
   starts at the later of its last request and the moment it began serving: a program waiting on a
   slow preparation is not idle. One that dies while its workload prepares is bounded by its lease.
 - **Client certificates**: with `certs: required` on the grant, the SDK sends a signing request
@@ -371,7 +385,8 @@ with WorkloadProvisioner(url, os.environ["GPM_PROVISIONING_KEY"]) as pool:
   `listen.client_ca_certfile`, which must name the same CA, checked at start — refuses the
   workload's requests unless the connection presented the certificate whose fingerprint the
   workload holds. A CA key file others can read stops the start. The certificate is signed for the
-  workload's hours, so hours are not added to such a workload. The private key stays on the
+  workload's hours — with a model that only makes clips, for as long after them as a clip is kept
+  (`videos.keep_s`) — so hours are not added to such a workload. The private key stays on the
   program's machine: the SDK writes it to a file only its user can read (Python's TLS loads a
   certificate from a file), in a temporary directory removed when the workload ends; a killed
   program leaves it behind.
@@ -803,7 +818,7 @@ takes effect at the first minute after it, and one it repeats, at the first occu
 - **A switch is paid for before it is allowed.** The lease's `workers` is the largest `parallel`
   any reachable steady state has. The derived budget (§2 step 4) is priced hour by hour at the
   dearest state the rules can reach, **plus the overlap** of each reachable switch (both sets of
-  hosts for the 90th-percentile time to ready); a typed budget must hold it, and the pool caps
+  hosts for the 90th-percentile time to ready); a typed budget must hold that, without the downloads a derived one holds (§2), and the pool caps
   checked at creation (§2) count it. A switch the caps have no room for when it comes due waits,
   and the Now line says why.
 - **Time windows** take effect at the first pass after their boundary, never before.
@@ -1004,3 +1019,183 @@ The plan check — `POST /pool/workloads/plan` with `serve`, or `gpm workload pl
   app key alone is `steady/shared` on the shared workload's machines and `when_full/hosted` on
   the pool's hosted burst. A rented host bought for a burst is `when_full/<its source>`: the
   supervisor publishes which hosts were (`hosts.burst`).
+
+## 15. Clips in a workload (D394)
+
+A workload's key reaches every video path of the app contract (app-contract.md §2) — `POST` and `GET
+/v1/videos`, `GET` and `DELETE /v1/videos/{id}`, `GET /v1/videos/{id}/content`, and the same under
+`/w/<name>` — for that workload's own models and its own jobs. A program that wants 5 to 30 clips
+made creates a workload for the clip model, sends the jobs all at once, collects the clips and ends
+it. The pool knows of no batch: only a workload and its jobs.
+
+**Creating it.** As any workload (§2, §11), with the lease, the hours and the dollar cap.
+`latency_s` may be left out where the build the workload would run makes clips and nothing else.
+**A machine makes one clip at a time**, so `parallel` is how many machines there are: 1 gives one.
+Models placed together must fit one machine at once, so a clip model is never placed with another
+(`apart`, one machine each).
+
+**Where a job runs.** On a ready machine rented for this workload, and nowhere else: not a borrowed
+shared machine, a hosted API or another workload's — and no other key's job runs there. A model that
+is not the workload's is `404 model_not_in_pool`; one no machine is rented for (`parallel` 0, a steady
+source of the operator's) is `400 kind_not_served`. A rule that switches steady to the operator's
+machines (§14.3) takes the clip machines away while it holds; the jobs wait. A clip is asked for as a
+job alone: `POST /v1/predict` for such a model is `400 kind_not_served` with a workload's key.
+
+**What it may carry.** What the one build this workload runs of the model takes (`builds` in its
+plan), whatever another build of it would: a picture or guidance that build does not take is `400
+input_not_accepted`. Where the catalog does not say, the build's own engine does once a machine is
+ready, and a job queued until then fails `input_not_accepted` instead of waiting for a machine that
+would take it.
+
+**Whose it is.** The workload's: every key of it sees and removes its jobs, and no other key does
+(`404`). A clip opens with the key that started its job, and with any key minted for the workload
+before the clip was finished; with a key minted later it is `409 video_sealed_to_another_key`, and is
+kept for the earlier key while that works. A program's own key is never rotated (§11). A clip damaged
+in the pool's store opens with none: `404 video_gone`, and it cannot be recovered.
+
+**Limits.** `videos.max_jobs_per_workload` queued and running, and `videos.max_clips_per_workload`
+finished clips kept: 50 each, past which a start is `429 video_limit` (`limit: jobs_per_workload` or
+`clips_per_workload`). A shared key's limits, and the shared runner's `videos.max_running`, are apart
+from these. What one job may ask — frames, sizes, pictures — is as for any key; a speech track is
+refused (`403 speech_driven_off`).
+
+**Waiting.** A job stays `queued`, untried, until a machine of the workload's has nothing in hand —
+whichever router looks — for as long as the workload lives: `videos.max_queued_s` does not apply. A
+queued or running job is use, so the idle cutoff never ends a workload with work in it. While queued
+it says why, in `waiting: {code, since, message}`, and so does the workload's status for each model,
+in `machines`: `[{model, code, since, message}]`:
+
+| `code` | |
+|---|---|
+| `machine_starting` | A machine is found and coming up: starting, or fetching the model — one that serves another model of the workload already, and is being given the token this one needs (D395), too. `since` is this machine's; where others were given up before it, never having served, `message` says how many |
+| `no_machine_available` | None that suits the workload, within its budget and the pool's limits, can be rented at present — `since` when. The pool keeps looking. `message` says so where the reason is the workload's own: no machine could be ready within its hours left, every one on offer would take longer to fetch the model than the pool gives a machine, or its dollars left do not pay for one (the pool looks again every 10 minutes) — or the pool's own: it is at a limit of its own, which this workload cannot change |
+| `renting_stopped` | Its machines failed one after another the same way — never starting and not being ready in time among them — and the pool rents no more for it until it is extended or made again (§7, D313). It can lift with no act of the program's: the operator applies a configuration, or the pool's supervisor restarts. A program need not wait for that, and may end the workload on it |
+| `waiting_turn` | On a job alone: its machines serve, and are making other clips |
+| `ready` | On the status alone: a machine of its own serves the model |
+
+Once the workload is over (`ending` is set), `machines` is `[]`.
+
+They change nothing: a program that will not wait ends the workload and goes elsewhere. Written by
+the supervisor at the end of a pass where they changed, so up to a pass late; kept across its restart.
+
+**A machine taken away** while it makes a clip — by its provider, an interruptible one stopped or any
+one gone, or destroyed by the pool or its operator while it served: the job is queued again, that run
+not counted, behind those waiting then and before any sent later, and the next machine makes it. A
+job gets that 3 times; the fourth, it is `host_lost`: what takes its machines down may be the job. A run lost in
+any other way — the engine stopped answering, a machine rented on demand stopped, a machine given up
+once it no longer served, the router stopped — is counted, the job queued again in the same way, up to `videos.max_attempts`, then `host_lost`.
+
+**Its end.** When the workload is over, every job not finished is `failed` with why, in the same
+transaction, and its machines are destroyed on the same pass (the next, where a program or an operator
+ended it), not drained. A clip is `completed` only if it was whole and kept before that. The cap closes the lease
+at the cap less each provider's margin, as any lease (supervisor.md §4). With no supervisor running,
+each router fails the jobs of a workload past its hours by its own clock.
+
+| `error.code` | Why the job ended | Worth starting elsewhere? |
+|---|---|---|
+| `workload_ended` | The workload was ended: by its program or the operator, or unused | Yes — nothing is wrong with the job |
+| `workload_time_up` | Its hours ran out | Yes |
+| `workload_cap_reached` | It reached its dollar cap | Yes, with money for it |
+| `host_lost` | Lost `videos.max_attempts` times with a machine that was not taken away, or its machine taken away or destroyed a fourth time | Yes; a job that keeps ending so may be too much for its machine |
+| `store_full`, `store_unwritable` | The pool's store of clips had no room, or could not be written | Yes; for `store_full`, or here once clips are removed |
+| `deadline` | The clip took longer than one may (§1, `max_run_s`) | Only with a longer limit, or a smaller clip |
+| `engine_failed`, `bad_output`, `clip_too_large` | The clip itself failed | Perhaps: another seed or a smaller clip |
+| `engine_refused`, `input_not_accepted` | The engine will not make what was asked | No: the same job is refused again |
+
+**Afterwards.** The key goes on reading, fetching and removing the workload's jobs until each expires
+(`expires_at`, `videos.keep_s` after it finished), and starts nothing: `503 workload_ended`.
+
+### 15.1 A worked example
+
+Over HTTP; `PROV` is the provisioning key, `KEY` one the program made (`gpmw_…`), whose SHA-256 it
+sends. The model `clips` is one of the grant's.
+
+1. **Create.** `POST /pool/provisioning/requests` with `PROV`:
+
+   ```json
+   {"kind": "create", "key_hash": "<sha256 of KEY, hex>", "model": "clips", "parallel": 1,
+    "hours": 2, "max_spend": 3.0}
+   ```
+
+   `202 {"request_id": "pr-07b7…", "new": true}`. `GET /pool/provisioning/requests/pr-07b7…` until
+   `state` is `done` (or `refused`, `answer.detail` saying why): `answer` is `{"workload":
+   "clips-c9e3db", "state": "preparing", "ends_at": 1798730997.6, "max_spend": 3.0, …}`.
+
+2. **Send**, with `KEY`, once per clip, all at once — nothing need be ready.
+   `POST /v1/videos {"model": "clips", "prompt": "…", "seconds": "5", "size": "832x480", "client_ref":
+   "clip-01"}`:
+
+   ```json
+   {"id": "video_d638…", "object": "video", "status": "queued", "progress": 0, "error": null,
+    "client_ref": "clip-01", "waiting": {"code": "machine_starting", "since": 1798723797,
+    "message": "a machine for this workload is starting; the job runs once it is ready"}, "…": "…"}
+   ```
+
+3. **Starting.** `GET /v1/videos` lists them all, each as above. `GET
+   /pool/provisioning/workloads/clips-c9e3db` with `PROV`, or `GET /pool/status` with `KEY`:
+
+   ```json
+   {"workload": "clips-c9e3db", "state": "preparing", "ending": null,
+    "machines": [{"model": "clips", "code": "machine_starting", "since": 1798723797, "message": "…"}], "…": "…"}
+   ```
+
+4. **Nothing to rent.** The same calls, `queued` still, with `"code": "no_machine_available", "since":
+   1798724100`. Wait, or end the workload (step 7) and go elsewhere.
+
+5. **Running.** One job is `in_progress` with its `progress`; the others are `queued` with `"code":
+   "waiting_turn"`; `machines` says `ready`. A job `completed` has `expires_at`, and
+   `GET /v1/videos/{id}/content` is its clip.
+
+6. **Cap reached** (or its time up). Unfinished jobs are `"status": "failed", "error": {"code":
+   "workload_cap_reached", "message": "its workload reached its spending cap before the clip was
+   made"}`; the workload's status is `"state": "ending"`, then `ended`, with `"ending": {"code": "workload_cap_reached",
+   "at": 1798727000, "message": "…"}` and `"machines": []`; its machine is gone.
+
+7. **End.** `POST /pool/provisioning/workloads/clips-c9e3db/end {}` with `PROV`: `202 {"request_id":
+   "…"}`. Answered in about a second: jobs not finished are `failed`, `workload_ended`, and the machine
+   is destroyed on the next pass.
+
+8. **Afterwards**, with `KEY`: `GET /v1/videos/{id}/content` and `DELETE /v1/videos/{id}` as before
+   until `expires_at`; `POST /v1/videos` is `503 {"error": "workload_ended", …}`.
+
+The same with the SDK:
+
+```python
+from gpm_client import VideoFailed, WorkloadProvisioner
+
+with WorkloadProvisioner(url, provisioning_key) as pool:
+    with pool.workload("clips", parallel=1, hours=2, max_spend=3) as w:              # 1
+        jobs = [w.client.create_video("clips", prompt, seconds=5, size="832x480",     # 2
+                                      client_ref=f"clip-{n:02}") for n, prompt in enumerate(prompts)]
+
+        for job in w.client.list_videos():                                            # 3, 4
+            print(job.status, job.waiting_code, job.waiting and job.waiting["since"])
+        print(w.state()["machines"])
+
+        made = []
+        for job in jobs:                                                              # 5
+            try:
+                made.append(w.client.wait_for_video(job))
+            except VideoFailed as failed:                                             # 6
+                print(failed.code)      # workload_cap_reached, workload_time_up, engine_failed, …
+
+        w.end(keep_client=True)                                                       # 7
+        for job in made:                                                              # 8
+            w.client.video_content(job).save("clips/")
+```
+
+Leaving the inner block closes the client. A program that fetches each clip as it completes needs no
+`keep_client`: leaving the block ends the workload.
+
+### 15.2 Upgrading a pool, and going back
+
+A router and a supervisor from before D394 know nothing of whose a job is: such a router claims a
+workload's job as a shared one and runs it on a shared machine.
+
+- **Going to it**: every old router and the old supervisor have **exited** — a draining router still
+  claims — before the new ones start.
+- **Going back**: end every workload with clips first, and wait until its jobs are finished or
+  failed; then stop the new router and supervisor before the old ones start. A clip a workload had
+  finished can no longer be fetched with its key there.
+- A key minted for a workload before the upgrade starts jobs and opens the clips it started, not those
+  another key of the workload starts; one minted after it opens every clip finished from then on.

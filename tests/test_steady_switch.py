@@ -8,6 +8,7 @@ steady the rules can reach, with both sets of hosts while the new are prepared. 
 spends money.
 """
 
+import dataclasses
 import time
 from types import SimpleNamespace
 
@@ -93,6 +94,46 @@ def test_a_switch_to_another_kind_is_priced_and_rents_that_kind_once_in_force(pr
     assert events and "switching to rented:interruptible by rule 'evicted'" in events[0]["summary"]
     refused = create(programs, name="same", model=BIG, kind="interruptible", serve={"rules": [SPOT]})
     assert refused.status_code == 400 and "which it rents already" in refused.text
+
+
+def test_a_typed_cap_holds_no_download_whatever_one_costs(programs, monkeypatch):  # noqa: F811
+    """A derived budget holds each machine's download twice (D394); a typed one is judged by the hours
+    alone, as before — by the kind dearest to run, not the one dearest with its download."""
+    market, workloads = programs.supervisor.fleet.provider, programs.supervisor.workloads
+    listed, plan_machines, dear = market.offers, workloads._plan_machines, [0.0]
+
+    async def planned_there(req):
+        plan = await plan_machines(req)
+        if req.kind == "interruptible":  # the kind switched to: cheaper by the hour, its download dear
+            plan["derived_budget"] = round(plan["derived_budget"] - 0.05 + 2 * dear[0], 2)
+            plan["spare_download"] = round(plan["spare_download"] + dear[0], 2)
+        return plan
+
+    monkeypatch.setattr(workloads, "_plan_machines", planned_there)
+
+    def planned(**body):
+        answer = httpx.post(f"{programs.control_url}/pool/workloads/plan", headers={"Authorization": f"Bearer {ADMIN}"},
+                            json={"name": "night", "model": BIG, "hours": 1, "latency_s": 30, "parallel": 2,
+                                  "serve": {"rules": [SPOT]}, **body}, timeout=60)
+        assert answer.status_code == 200, answer.text
+        return answer.json()["plan"]
+
+    market.offers = [dataclasses.replace(offer, download_per_gb=0.0) for offer in listed]
+    free = planned()
+    least = free["max_spend"]
+    assert free["spare_download"] == 0 and least == free["switch_budget"]["needed"]
+    for per_gb, more in ((0.0, 0.0), (0.05, 0.0), (0.05, 5.0)):
+        market.offers = [dataclasses.replace(offer, download_per_gb=per_gb) for offer in listed]
+        dear[0] = more
+        derived = planned()
+        dearest = "interruptible" if more else "roi"
+        assert derived["switch_budget"]["dearest"] == dearest, derived["reasons"]
+        assert derived["max_spend"] == derived["switch_budget"]["needed"] == round(
+            least - (0.05 if more else 0) + 2 * derived["spare_download"], 2)
+        assert (derived["spare_download"] > 0) is (per_gb > 0) and derived["spare_download"] >= more
+        assert planned(max_spend=least)["refused"] is None
+        refused = planned(max_spend=round(least - 0.01, 2))["refused"]
+        assert f"${least:.2f}, more than the ${least - 0.01:.2f} typed" in refused
 
 
 def test_a_switch_to_the_operators_machines_serves_there_and_gives_the_rented_hosts_up(programs):  # noqa: F811

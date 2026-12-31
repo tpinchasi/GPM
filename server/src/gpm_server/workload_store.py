@@ -13,6 +13,7 @@ import secrets
 import time
 from typing import Any, Iterable, Optional
 
+from . import sealing
 from .db import Database
 from .keys import fingerprint, mint
 
@@ -352,9 +353,9 @@ class WorkloadStore:
         key_id = f"wk-{secrets.token_hex(4)}"
         now = time.time()
         self.db.execute(
-            "INSERT INTO workload_keys (key_id, workload, hashed, created_at, not_after, updated_at) "
-            "VALUES (?, ?, ?, ?, NULL, ?)",
-            (key_id, workload, fingerprint(key), now, now),
+            "INSERT INTO workload_keys (key_id, workload, hashed, created_at, not_after, updated_at, clip_key) "
+            "VALUES (?, ?, ?, ?, NULL, ?, ?)",
+            (key_id, workload, fingerprint(key), now, now, sealing.standing_public_key(key)),
         )
         return key_id, key
 
@@ -369,6 +370,32 @@ class WorkloadStore:
             (key_id, workload, hashed, now, now),
         )
         return key_id
+
+    def clip_keys(self, workload: str) -> list[bytes]:
+        """What a clip of the workload is sealed to besides the key that started its job (D394): the
+        standing public half of each key the pool minted for it that still works, newest first."""
+        return [bytes(r["clip_key"]) for r in self.db.query(
+            "SELECT clip_key FROM workload_keys WHERE workload = ? AND clip_key IS NOT NULL "
+            "AND (not_after IS NULL OR not_after > ?) ORDER BY created_at DESC LIMIT 16", (workload, time.time()))]
+
+    def key_facts(self, key: str) -> tuple[float, bool]:
+        """(when this key was made, whether clips are sealed to it besides the ones it starts — D394)."""
+        rows = self.db.query("SELECT created_at, clip_key IS NOT NULL AS sealed_to FROM workload_keys WHERE hashed = ?",
+                             (fingerprint(key),))
+        return (float(rows[0]["created_at"]), bool(rows[0]["sealed_to"])) if rows else (time.time(), False)
+
+    def note_machines(self, name: str, machines: dict[str, Any]) -> None:
+        """What the machines of each of its models are doing (D394), for its jobs and its status to
+        say. Read from the row where it is asked, so the routers' copy of the table is not stirred."""
+        self.db.execute("UPDATE workloads SET machines = ? WHERE name = ?", (json.dumps(machines), name))
+
+    def told(self, name: str) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+        """(what each model's machines are doing, why it is over — or None), as last written (D394)."""
+        rows = self.db.query("SELECT machines, ending FROM workloads WHERE name = ?", (name,))
+        if not rows:
+            return {}, None
+        return (json.loads(rows[0]["machines"]) if rows[0]["machines"] else {},
+                json.loads(rows[0]["ending"]) if rows[0]["ending"] else None)
 
     def workload_of_key_hash(self, hashed: str) -> Optional[str]:
         rows = self.db.query("SELECT workload FROM workload_keys WHERE hashed = ?", (hashed,))

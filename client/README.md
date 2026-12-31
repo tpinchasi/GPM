@@ -12,7 +12,7 @@ The package is attached to each [GitHub release](https://github.com/tpinchasi/GP
 published on PyPI. Install the wheel from the newest release (its only dependency is `httpx`):
 
 ```sh
-pip install "gpm-client @ https://github.com/tpinchasi/GPM/releases/download/v0.170.0/gpm_client-0.35.0-py3-none-any.whl"
+pip install "gpm-client @ https://github.com/tpinchasi/GPM/releases/download/v0.171.0/gpm_client-0.36.0-py3-none-any.whl"
 ```
 
 Each release lists its wheels with a `SHA256SUMS` file. Inside a clone of the repository,
@@ -165,6 +165,8 @@ with WorkloadProvisioner() as provisioner:            # reads GPM_URL and GPM_PR
 - `machines`: `"roi"` (the default) lets the pool choose by expected cost among interruptible
   machines (a bid or a provider's spot price — cheaper, and can be taken away) and on-demand ones
   (a fixed price). `"on_demand"` and `"interruptible"` fix the choice.
+- `latency_s` may be left out for a model that only makes clips; `parallel` is then how many clips are
+  made at once, one on each machine.
 - `idle_end_minutes`: once serving, the workload ends after this many minutes with no request.
   It defaults to the grant's (usually 15).
 - `max_run_s`: the longest one run of the model may take, from when the pool sends it to an
@@ -431,6 +433,13 @@ with PoolClient() as pool:
 - **`keep_on` does not apply to jobs:** the pool's job runner reads no request option, so a client
   made with `keep_on=` refuses `create_video()` with `PoolOptionNotHonoured` rather than start a job
   that might run where you said not to.
+- **In a workload of your own**, `w.client` has the same calls. The jobs run on that workload's
+  machines alone, up to 50 at once in the queue, and wait there while a machine is found and starts:
+  `job.waiting_code` is `machine_starting`, `no_machine_available`, `renting_stopped` or
+  `waiting_turn`, and `job.waiting["since"]` since when; `w.state()["machines"]` says the same. A job
+  the workload ended before is `VideoFailed` with `.code` `workload_ended`, `workload_time_up` or
+  `workload_cap_reached`. To fetch clips after ending it: `w.end(keep_client=True)`, then
+  `w.client.video_content(job)` until `job.expires_at`, then `w.close()`.
 - `AsyncPoolClient` has the same calls; its `on_progress` may be a coroutine function.
 
 ### Speech to text

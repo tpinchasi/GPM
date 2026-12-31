@@ -23,7 +23,7 @@ import math
 import re
 import secrets
 import time
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 from . import audio_header, request_tag
 from .engines import GUIDANCE, NO_SOUND, SOURCE_VIDEO, SPEECH_TRACK, multipart, openai_api
@@ -90,12 +90,54 @@ _SIZE = re.compile(r"^([1-9][0-9]{1,4})x([1-9][0-9]{1,4})$")
 #: The context the owner's digest is taken under: no other digest of the same key matches it.
 _OWNER_CONTEXT = b"gpm video job owner v1\0"
 _SEED_MAX = 2**63 - 1
+#: The context a workload's `owner` is taken under (D394): its jobs are the workload's, whichever of its
+#: keys started them, so a key rotated loses none.
+_WORKLOAD_CONTEXT = b"gpm video job workload v1\0"
+#: Why a workload's unfinished job failed when its workload was over (D394): ended — by the program or
+#: the operator that made it, or unused — its hours run out, or its dollars.
+WORKLOAD_ENDED, WORKLOAD_TIME_UP, WORKLOAD_CAP_REACHED = \
+    "workload_ended", "workload_time_up", "workload_cap_reached"
+_OVER_WORDS = {
+    WORKLOAD_ENDED: "its workload was ended before the clip was made",
+    WORKLOAD_TIME_UP: "its workload's time ran out before the clip was made",
+    WORKLOAD_CAP_REACHED: "its workload reached its spending cap before the clip was made",
+}
+#: What a workload's queued job waits for (D394): a machine found and coming up; none to rent that
+#: suits it now; no more rented, its machines having failed alike (D313); its turn on one that serves.
+MACHINE_STARTING, NO_MACHINE_AVAILABLE, RENTING_STOPPED, WAITING_TURN = \
+    "machine_starting", "no_machine_available", "renting_stopped", "waiting_turn"
+#: What the supervisor says of a model whose machine serves: its jobs wait their turn.
+READY = "ready"
+_WAITING_WORDS = {
+    MACHINE_STARTING: "a machine for this workload is starting; the job runs once it is ready",
+    NO_MACHINE_AVAILABLE: "no machine that suits this workload, within its budget and the pool's limits, can be rented at "
+                          "present; the pool keeps looking",
+    RENTING_STOPPED: "this workload's machines failed one after another the same way, so the pool rents no more for it",
+    WAITING_TURN: "the workload's machines are making other clips; the job waits its turn",
+}
+#: Why no machine is rented for a workload where its own hours, dollars or model are the reason, said
+#: in place of `NO_MACHINE_AVAILABLE`'s own words: what the renting found, in words an application reads.
+NONE_IN_TIME, NONE_READY_SOON_ENOUGH, NONE_WITHIN_BUDGET, NONE_POOL_LIMIT = "hours", "preparing", "budget", "pool"
+NONE_WORDS = {
+    NONE_IN_TIME: "no machine could be ready within what is left of this workload's hours, so none is rented",
+    NONE_READY_SOON_ENOUGH: "every machine on offer would take longer to fetch the model than this pool gives one to "
+                            "be ready, so none is rented; the pool keeps looking",
+    NONE_WITHIN_BUDGET: "what is left of this workload's dollars does not pay for a machine to the end of its hours, so "
+                        "none is rented; the pool looks again as they run down",
+    NONE_POOL_LIMIT: "this pool can rent no further machine at present: a limit of its own holds it back, not one of this "
+                     "workload's; it rents one as soon as it can",
+}
+#: The most a job's machine may be taken from under it with its runs given back (D394). A job that takes
+#: its machine down with it cannot always be told from one whose machine was outbid, and each time costs
+#: the workload another machine's start: past this it fails `host_lost`.
+MOST_GIVEN_BACK = 3
+
 #: The columns an app's reads take: never `request` — what it sent, a picture among it, is read
 #: only by the runner that claims the job.
 _SHOWN = ("id, owner, app, model, status, progress, seconds, size, public_key, created_at, queued_at, not_before, "
           "cost_usd, cost_max_usd, held_usd, charged_at, client_ref, "
           "attempts, claimed_by, heartbeat_at, started_at, finished_at, expires_at, host_id, served_model, "
-          "clip_bytes, media_type, error_code, error_message")
+          "clip_bytes, media_type, error_code, error_message, workload")
 #: Failures whose words are the engine's, which may repeat what the app sent: the operator sees
 #: only their code.
 ENGINE_WORDS = frozenset({"engine_refused", "engine_failed", "content_refused"})
@@ -151,6 +193,10 @@ class ClientRefInUse(Exception):
     def __init__(self, video_id: str, client_ref: str):
         super().__init__(video_id)
         self.video_id, self.client_ref = video_id, client_ref
+
+
+class WorkloadOver(Exception):
+    """The workload a job was asked of is over, or its hours are past (D394): nothing is written."""
 
 
 class VideoRefused(Exception):
@@ -227,6 +273,42 @@ def owner_of(token: str) -> str:
     """Whose a job is: a digest of the key that made it. Keys are 32 random bytes (keys.py), so a
     plain digest cannot be walked back; a job is found by no other key."""
     return hashlib.sha256(_OWNER_CONTEXT + token.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def owner_of_workload(lease_id: str) -> str:
+    """Whose a workload's jobs are (D394): the workload's, known by its lease — its own for life, and
+    never another's — not one key's, so every key of the workload finds them."""
+    return hashlib.sha256(_WORKLOAD_CONTEXT + lease_id.encode("utf-8")).hexdigest()
+
+
+def ending_code(closed_reason: Optional[str]) -> str:
+    """What a workload's unfinished jobs fail with, by why its lease closed (D394)."""
+    return {"dollar cap reached": WORKLOAD_CAP_REACHED, "time limit reached": WORKLOAD_TIME_UP}.get(
+        closed_reason or "", WORKLOAD_ENDED)
+
+
+def waiting_of(row: Any, machines: dict[str, Any], since: float,
+               builds: Optional[dict[str, str]] = None) -> Optional[dict[str, Any]]:
+    """Why a workload's queued job waits (D394), as its object says it: `{code, since, message}` — from
+    what the supervisor last said of its model's machines (`machines`), or, before its first pass, a
+    machine starting since the workload was made (`since`). None for any other job. A job that named
+    the model's build by its tag is found by `builds`, the workload's models and their tags."""
+    if row["status"] != QUEUED or not row["workload"]:
+        return None
+    asked = row["model"]
+    model = asked if asked in machines else next((m for m, tag in (builds or {}).items() if tag == asked), asked)
+    said = machines.get(model) or {"code": MACHINE_STARTING, "since": since}
+    code = said["code"]
+    if code not in _WAITING_WORDS:  # `ready`: its turn, counted from when it last went into the queue
+        code, said = WAITING_TURN, {"since": row["queued_at"]}
+    return {"code": code, "since": int(said["since"]), "message": said.get("message") or _WAITING_WORDS[code]}
+
+
+def machine_said(model: str, said: Optional[dict[str, Any]], since: float) -> dict[str, Any]:
+    """What the machines of a workload's model are doing (D394), as the workload's status says it."""
+    said = said or {"code": MACHINE_STARTING, "since": since}
+    return {"model": model, "code": said["code"], "since": int(said["since"]),
+            "message": said.get("message") or _WAITING_WORDS.get(said["code"])}
 
 
 def _utc_day(when: float, ago: int = 0) -> str:
@@ -818,9 +900,9 @@ def costs_of(row: Any) -> tuple[Optional[float], Optional[float]]:
     return None, round(float(spent) + float(most), 9)
 
 
-def video_object(row: Any) -> dict[str, Any]:
-    """A job as OpenAI's video paths answer it, with what it costs (`costs_of`): fields OpenAI's
-    object does not have, which its clients keep or ignore."""
+def video_object(row: Any, waiting: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """A job as OpenAI's video paths answer it, with what it costs (`costs_of`) and what it waits for
+    (`waiting_of`): fields OpenAI's object does not have, which its clients keep or ignore."""
     error = {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None
     cost, cost_max = costs_of(row)
     return {
@@ -832,6 +914,7 @@ def video_object(row: Any) -> dict[str, Any]:
         "seconds": str(row["seconds"]), "size": row["size"], "remixed_from_video_id": None, "error": error,
         "cost_usd": cost, "cost_max_usd": cost_max,
         "client_ref": row["client_ref"] if "client_ref" in row.keys() else None,
+        "waiting": waiting,
     }
 
 
@@ -853,7 +936,7 @@ class VideoJobs:
 
     def create(self, job_id: str, owner: str, app: Optional[str], request: VideoRequest, public_key: bytes,
                settings: Any, now: Optional[float] = None, *, tag: Optional[str] = None,
-               cost_max_usd: Optional[float] = None) -> dict[str, Any]:
+               cost_max_usd: Optional[float] = None, workload: Optional[str] = None) -> dict[str, Any]:
         """Write a job down, queued — unless its key already has as many jobs or clips as it may,
         or the store is full: counted and written in one transaction, so two requests at once
         cannot both take the last place. It starts charged nothing; `cost_max_usd` is the most a run
@@ -862,23 +945,32 @@ class VideoJobs:
 
         A request carrying a `client_ref` (D387) that a job of the same key the pool still keeps
         carries is `ClientRefInUse`, before its limits are counted and with nothing written: the
-        look and the write are one transaction, and the table's unique index holds it besides."""
+        look and the write are one transaction, and the table's unique index holds it besides.
+
+        A `workload`'s job (D394) is held to the workload's own limits, and `WorkloadOver` where the
+        workload is over: read in the same transaction, so none is written behind its ending."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
+            if workload is not None:
+                found = conn.execute("SELECT state, ends_at FROM workloads WHERE name = ?", (workload,)).fetchone()
+                if found is None or found["state"] not in ("preparing", "serving") or (
+                        found["ends_at"] is not None and found["ends_at"] <= now):
+                    raise WorkloadOver()
             if request.client_ref is not None:
                 held = self._holding(conn, owner, request.client_ref, now)
                 if held is not None:
                     raise ClientRefInUse(held, request.client_ref)
-            self._room(conn, owner, settings, now)
+            self._room(conn, owner, settings, now, workload)
             day = None
             if request.consent is not None:
                 day = self._count_speech(conn, app, settings.speech_driven.max_per_day, now)
             conn.execute(
                 "INSERT INTO video_jobs (id, owner, app, model, status, seconds, size, request, public_key, created_at, "
-                "queued_at, consent, counted_day, tag, client_ref) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "queued_at, consent, counted_day, tag, client_ref, workload) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job_id, owner, app, request.model, QUEUED, request.seconds, request.size,
-                 json.dumps(request.inputs), public_key, now, now, request.consent, day, tag, request.client_ref))
+                 json.dumps(request.inputs), public_key, now, now, request.consent, day, tag, request.client_ref,
+                 workload))
             conn.execute("UPDATE video_jobs SET cost_usd = 0, cost_max_usd = ? WHERE id = ?", (cost_max_usd, job_id))
             return dict(conn.execute(f"SELECT {_SHOWN} FROM video_jobs WHERE id = ?", (job_id,)).fetchone())
 
@@ -902,26 +994,31 @@ class VideoJobs:
                            (owner, client_ref)).fetchone()
         return row["id"] if row is not None else None
 
-    def room_for(self, owner: str, settings: Any, now: Optional[float] = None) -> None:
+    def room_for(self, owner: str, settings: Any, now: Optional[float] = None,
+                 workload: Optional[str] = None) -> None:
         """`JobsFull` where a job of this key would be refused now for its limits or the store —
         asked before a source clip is opened for it (D354); `create` asks again as it writes."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
-            self._room(conn, owner, settings, now)
+            self._room(conn, owner, settings, now, workload)
 
     @staticmethod
-    def _room(conn: Any, owner: str, settings: Any, now: float) -> None:
-        """A key's limits and the store's, as a new job is held to them (D256 (4), D259 (2))."""
+    def _room(conn: Any, owner: str, settings: Any, now: float, workload: Optional[str] = None) -> None:
+        """A key's limits and the store's, as a new job is held to them (D256 (4), D259 (2)) — for a
+        workload's key, the workload's own limits, whichever of its keys asks (D394)."""
+        whose, most_jobs, most_clips = ("key", settings.max_jobs_per_key, settings.max_clips_per_key) \
+            if workload is None else ("workload", settings.max_jobs_per_workload, settings.max_clips_per_workload)
         active = conn.execute("SELECT COUNT(*) FROM video_jobs WHERE owner = ? AND status IN (?, ?)",
                               (owner, *ACTIVE)).fetchone()[0]
-        if active >= settings.max_jobs_per_key:
-            raise JobsFull("jobs_per_key", f"this key has {active} video jobs queued or running, the most it "
-                                           f"may (videos.max_jobs_per_key); wait for one to finish")
+        if active >= most_jobs:
+            raise JobsFull(f"jobs_per_{whose}", f"this {whose} has {active} video jobs queued or running, the most it "
+                                                f"may (videos.max_jobs_per_{whose}); wait for one to finish")
         kept = conn.execute("SELECT COUNT(*) FROM video_jobs WHERE owner = ? AND status = ? AND expires_at > ?",
                             (owner, COMPLETED, now)).fetchone()[0]
-        if kept >= settings.max_clips_per_key:
-            raise JobsFull("clips_per_key", f"this key has {kept} finished clips kept, the most it may "
-                                            "(videos.max_clips_per_key); remove one with DELETE /v1/videos/{id}")
+        if kept >= most_clips:
+            raise JobsFull(f"clips_per_{whose}", f"this {whose} has {kept} finished clips kept, the most it may "
+                                                 f"(videos.max_clips_per_{whose}); remove one with DELETE "
+                                                 "/v1/videos/{id}")
         if VideoJobs._stored(conn) >= settings.store_max_mb * 1_000_000:
             raise JobsFull("store", "the pool's store of clips is full (videos.store_max_mb); try again once "
                                     "kept clips are fetched and removed, or expire")
@@ -1061,7 +1158,7 @@ class VideoJobs:
         shown for those; the pool's own words (a lost host, a deadline, a full store) are shown."""
         rows = [dict(r) for r in self.db.query(
             "SELECT id, app, model, status, progress, seconds, size, created_at, started_at, finished_at, "
-            "expires_at, attempts, host_id, served_model, clip_bytes, error_code, error_message, "
+            "expires_at, attempts, host_id, served_model, clip_bytes, error_code, error_message, workload, "
             "claimed_by IS NOT NULL AS claimed FROM video_jobs ORDER BY created_at DESC")]
         for row in rows:
             if row["error_code"] in ENGINE_WORDS:
@@ -1091,7 +1188,8 @@ class VideoJobs:
         over the same way (D340): `in_progress`, its `provider_job` written — read by that
         name, or, where its start was sent and its name never written (`STARTING`), failed.
         `hosted`: True, only a hosted API's clips — one started, or for one of `hosted_models`; False,
-        only the machines'; None, either — the runner's room for each, chosen in the query itself."""
+        only the machines'; None, either — the runner's room for each, chosen in the query itself.
+        Never a workload's job, whatever is asked (`claim_for`, D394)."""
         now = time.time() if now is None else now
         which, extra = "", ()
         marks = ",".join("?" for _ in hosted_models)
@@ -1102,15 +1200,133 @@ class VideoJobs:
             which = f" AND provider_job IS NULL{f' AND model NOT IN ({marks})' if marks else ''}"
             extra = tuple(sorted(hosted_models))
         for row in self.db.query("SELECT id FROM video_jobs WHERE (status = ? OR (status = ? AND provider_job IS NOT NULL)) "
-                                 f"AND claimed_by IS NULL AND not_before <= ?{which} ORDER BY created_at LIMIT 8",
-                                 (QUEUED, IN_PROGRESS, now, *extra)):
-            with self.db.transaction() as conn:
-                taken = conn.execute("UPDATE video_jobs SET claimed_by = ?, heartbeat_at = ? WHERE id = ? AND "
-                                     "(status = ? OR (status = ? AND provider_job IS NOT NULL)) AND claimed_by IS NULL",
-                                     (router, now, row["id"], QUEUED, IN_PROGRESS)).rowcount
-                if taken:
-                    return dict(conn.execute("SELECT * FROM video_jobs WHERE id = ?", (row["id"],)).fetchone())
+                                 f"AND claimed_by IS NULL AND workload IS NULL AND not_before <= ?{which} "
+                                 "ORDER BY created_at LIMIT 8", (QUEUED, IN_PROGRESS, now, *extra)):
+            taken = self._take(row["id"], router, now)
+            if taken is not None:
+                return taken
         return None
+
+    def _take(self, job_id: str, router: str, now: float) -> Optional[dict[str, Any]]:
+        with self.db.transaction() as conn:
+            taken = conn.execute("UPDATE video_jobs SET claimed_by = ?, heartbeat_at = ? WHERE id = ? AND "
+                                 "(status = ? OR (status = ? AND provider_job IS NOT NULL)) AND claimed_by IS NULL",
+                                 (router, now, job_id, QUEUED, IN_PROGRESS)).rowcount
+            return dict(conn.execute("SELECT * FROM video_jobs WHERE id = ?", (job_id,)).fetchone()) if taken else None
+
+    def claim_for(self, workload: str, models: frozenset[str], hosts: Sequence[str], router: str,
+                  now: Optional[float] = None) -> Optional[dict[str, Any]]:
+        """The next queued job of a workload for one of `models`, with the machine that will make it:
+        one of `hosts` — the workload's ready machines that hold them — that no router has a job for
+        (D394), kept in `host_id` from here on. The look and the claim are one transaction, so two
+        routers never have one machine make two clips; and it reads the host table itself, so a router
+        whose copy is a moment old sends none to a machine that is gone. A workload's job is claimed no other way, so it
+        waits queued and untouched, for as long as it takes, until such a machine is there. The one
+        longest in the queue comes first: one that lost its machine joined it again then, behind those
+        already waiting and before those that come later."""
+        now = time.time() if now is None else now
+        marks = ",".join("?" for _ in models)
+        with self.db.transaction() as conn:
+            busy = {r["host_id"] for r in conn.execute(
+                "SELECT host_id FROM video_jobs WHERE workload = ? AND claimed_by IS NOT NULL", (workload,))}
+            here = {r["host_id"] for r in conn.execute(
+                "SELECT host_id FROM hosts WHERE workload = ? AND state = 'ready'", (workload,))}
+            free = [host_id for host_id in hosts if host_id in here and host_id not in busy]
+            if not free:
+                return None
+            row = conn.execute("SELECT id, host_id FROM video_jobs WHERE workload = ? AND status = ? AND claimed_by IS NULL "
+                               f"AND not_before <= ? AND model IN ({marks}) "
+                               "ORDER BY queued_at, rowid LIMIT 1",
+                               (workload, QUEUED, now, *sorted(models))).fetchone()
+            if row is None:
+                return None
+            # Another machine than its last, where there is one.
+            host_id = next((h for h in free if h != row["host_id"]), free[0])
+            conn.execute("UPDATE video_jobs SET claimed_by = ?, heartbeat_at = ?, host_id = ?, "
+                         "host_runs = CASE WHEN host_id = ? THEN host_runs ELSE 0 END WHERE id = ?",
+                         (router, now, host_id, host_id, row["id"]))
+            return dict(conn.execute("SELECT * FROM video_jobs WHERE id = ?", (row["id"],)).fetchone())
+
+    # --- a workload's jobs, as its machines and its life go (D394) ---
+
+    def end_workload(self, name: str, code: str, message: str, settings: Any, now: Optional[float] = None) -> int:
+        """The workload is over: `ending`, why, and every job of it not finished failed with that code —
+        one transaction, against which a clip's completion and a job's start are each their own. So a
+        clip is completed only where it was whole and kept before this, and no job is left behind or
+        written after. How many were failed."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE workloads SET state = 'ending', ending = ?, updated_at = ? WHERE name = ? AND "
+                         "state IN ('preparing', 'serving')",
+                         (json.dumps({"code": code, "at": now, "message": message}), now, name))
+            rows = conn.execute("SELECT id FROM video_jobs WHERE workload = ? AND status IN (?, ?)",
+                                (name, *ACTIVE)).fetchall()
+            for row in rows:
+                self._end(conn, row["id"], FAILED, code, _OVER_WORDS[code], settings, now)
+            return len(rows)
+
+    def fail_left_behind(self, settings: Any, now: Optional[float] = None) -> list[str]:
+        """Unfinished jobs of a workload that is over, or whose hours are past — what `end_workload`
+        does, held besides by every router's clock, so no job outlives its workload while no supervisor
+        runs. The ids failed."""
+        now = time.time() if now is None else now
+        over = ("FROM video_jobs j LEFT JOIN workloads w ON w.name = j.workload WHERE j.workload IS NOT NULL AND "
+                "j.status IN (?, ?) AND (w.name IS NULL OR w.state NOT IN ('preparing', 'serving') OR w.ends_at <= ?)")
+        if not self.db.query(f"SELECT 1 {over} LIMIT 1", (*ACTIVE, now)):
+            return []
+        failed = []
+        with self.db.transaction() as conn:
+            for row in conn.execute(f"SELECT j.id, w.state, w.ending {over}", (*ACTIVE, now)).fetchall():
+                said = json.loads(row["ending"]) if row["ending"] else {}
+                code = said.get("code") if said.get("code") in _OVER_WORDS else \
+                    WORKLOAD_TIME_UP if row["state"] in ("preparing", "serving") else WORKLOAD_ENDED
+                self._end(conn, row["id"], FAILED, code, _OVER_WORDS[code], settings, now)
+                failed.append(row["id"])
+        return failed
+
+    def machine_taken(self, workload: str, host_id: str, settings: Any, now: Optional[float] = None,
+                      *, counted: bool = False) -> int:
+        """A workload's machine was taken away — interrupted or gone, or given up by the pool while it
+        served: the job it was making is queued again, and its runs lost on that machine are not counted against its attempts — but
+        `MOST_GIVEN_BACK` times in all, and then it fails `host_lost`: a job may be what takes its
+        machines down. Called once the host table no longer says the machine is ready, so `claim_for`
+        gives it no other; a job claimed for it and not yet sent is let go untried. How many jobs were
+        given their runs back. `counted`: the machine stopped and nothing says its provider
+        took it, or had stopped serving before it was given up, so the run it was making counts, as
+        one lost any other way."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL WHERE workload = ? AND host_id = ? "
+                         "AND status = ? AND claimed_by IS NOT NULL", (workload, host_id, QUEUED))
+            rows = conn.execute("SELECT id, status, given_back, attempts FROM video_jobs WHERE workload = ? AND host_id = ? AND "
+                                "host_runs > 0 AND status IN (?, ?)", (workload, host_id, *ACTIVE)).fetchall()
+            back = 0
+            for row in rows:
+                if counted:
+                    if row["status"] == IN_PROGRESS:
+                        self._lost(conn, row["id"], int(row["attempts"]), "its machine stopped", settings, 0.0, now)
+                    continue
+                if row["given_back"] >= MOST_GIVEN_BACK:
+                    self._end(conn, row["id"], FAILED, "host_lost",
+                              f"its machine was taken away or stopped {row['given_back'] + 1} times while it was made, the "
+                              "most a job is given another", settings, now)
+                    continue
+                conn.execute(
+                    "UPDATE video_jobs SET queued_at = CASE WHEN status = ? THEN ? ELSE queued_at END, status = ?, "
+                    "claimed_by = NULL, heartbeat_at = NULL, progress = 0, not_before = 0, "
+                    "attempts = MAX(0, attempts - host_runs), host_runs = 0, given_back = given_back + 1, "
+                    "error_message = 'its machine was taken away' WHERE id = ?",
+                    (IN_PROGRESS, now, QUEUED, row["id"]))
+                back += 1
+            return back
+
+    def used_at(self, workload: str) -> tuple[bool, float]:
+        """(whether a job of the workload is queued or running, when one last came or ended): what its
+        idle cutoff reads beside the request log (D394)."""
+        row = self.db.query("SELECT COALESCE(SUM(status IN (?, ?)), 0) AS active, "
+                            "MAX(MAX(created_at, COALESCE(finished_at, 0))) AS at FROM video_jobs WHERE workload = ?",
+                            (*ACTIVE, workload))[0]
+        return row["active"] > 0, float(row["at"] or 0.0)
 
     def beat(self, router: str, now: Optional[float] = None) -> set[str]:
         """Say this router still runs its jobs; the ids it still holds — one deleted, or queued again
@@ -1134,8 +1350,9 @@ class VideoJobs:
         with self.db.transaction() as conn:
             return conn.execute(
                 "UPDATE video_jobs SET status = ?, attempts = attempts + 1, started_at = COALESCE(started_at, ?), "
+                "host_runs = CASE WHEN host_id = ? THEN host_runs ELSE 0 END + 1, "
                 "host_id = ?, served_model = ?, progress = 0, heartbeat_at = ? WHERE id = ? AND claimed_by = ?",
-                (IN_PROGRESS, now, host_id, served_model, now, job_id, router)).rowcount > 0
+                (IN_PROGRESS, now, host_id, host_id, served_model, now, job_id, router)).rowcount > 0
 
     def starting(self, job_id: str, router: str, host_id: str, served_model: str, held_usd: float,
                  now: Optional[float] = None) -> bool:
@@ -1213,16 +1430,22 @@ class VideoJobs:
 
     @staticmethod
     def _lost(conn: Any, job_id: str, attempts: int, why: str, settings: Any, not_before: float, now: float) -> str:
-        if attempts >= settings.max_attempts:
-            VideoJobs._end(conn, job_id, FAILED, "host_lost",
-                           f"it was lost {attempts} times, the most a job is run (videos.max_attempts) — with its "
-                           f"machine, or with the router running it; the last time: {why}", settings, now)
+        # A workload's is failed by the runner that claims it next (D394): by then the supervisor has
+        # said whether its machine was taken away, which gives those runs back.
+        if attempts >= settings.max_attempts and conn.execute(
+                "SELECT workload FROM video_jobs WHERE id = ?", (job_id,)).fetchone()["workload"] is None:
+            VideoJobs._end(conn, job_id, FAILED, "host_lost", VideoJobs.lost_words(attempts, why), settings, now)
             return FAILED
         conn.execute("UPDATE video_jobs SET status = ?, claimed_by = NULL, heartbeat_at = NULL, progress = 0, "
                      "not_before = ?, queued_at = ?, error_message = ?, provider_job = NULL, provider_at = NULL, "
                      "held_usd = NULL WHERE id = ?",
                      (QUEUED, not_before, now, why[:500], job_id))
         return QUEUED
+
+    @staticmethod
+    def lost_words(attempts: int, why: Optional[str]) -> str:
+        return (f"it was lost {attempts} times, the most a job is run (videos.max_attempts) — with its machine, or "
+                f"with the router running it; the last time: {why}")
 
     @staticmethod
     def _let_go(conn: Any, row: Any, why: str, settings: Any, not_before: float, now: float) -> None:
@@ -1340,8 +1563,9 @@ class VideoJobs:
             gone = [r["id"] for r in conn.execute("SELECT id FROM video_jobs WHERE expires_at IS NOT NULL AND "
                                                   "expires_at <= ?", (now,)).fetchall()]
             conn.execute("DELETE FROM video_jobs WHERE expires_at IS NOT NULL AND expires_at <= ?", (now,))
+            # A workload's waits for as long as the workload lives (D394).
             for row in conn.execute("SELECT id FROM video_jobs WHERE status = ? AND claimed_by IS NULL AND "
-                                    "queued_at < ?", (QUEUED, now - settings.max_queued_s)).fetchall():
+                                    "workload IS NULL AND queued_at < ?", (QUEUED, now - settings.max_queued_s)).fetchall():
                 self._end(conn, row["id"], FAILED, "no_capacity",
                           f"no machine could take it within {settings.max_queued_s:g} s (videos.max_queued_s)",
                           settings, now)

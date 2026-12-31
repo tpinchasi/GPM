@@ -408,6 +408,7 @@ class Supervisor:
             if name in config.rented.providers:
                 self.accounts.install(name, config.rented.providers[name], built)
         self.fleet = Fleet(config, config.rented, providers, self.leases, self.events, self.spend)
+        self.fleet.lease_closed = lambda workload, reason: self.workloads.lease_closed(workload, reason)
         self.fleet.make_tunnel = self.make_tunnel
         self.fleet.deliver_uploads = self.deliver_uploads_to
         self.fleet.hub_read_token = self.hub_read_token
@@ -1011,6 +1012,8 @@ class Supervisor:
                 if self.config.rented.workers_auto.replace_bad_value:
                     await self._replace_bad_value()
             self._publish_rented()
+            self.fleet.give_back_taken()
+            self.workloads.note_machines()
 
         self.lock.beat()
         self.passes += 1
@@ -1198,6 +1201,8 @@ class Supervisor:
         for host_id, host in self.fleet.hosts.items():
             if host.released or host.state != "ready":
                 continue
+            if self.fleet.makes_only_clips(host):
+                continue  # one clip at a time, whatever it measures (D394)
             if host.workload is not None and len(host.models) > 1:
                 # Runs a fixed split of its models (D118): slower than the pool's median for a
                 # model by design, since it shares the card, and never to be stepped down —
@@ -1402,9 +1407,9 @@ class Supervisor:
         # machine: only an engine says a build follows one, which no machine to be rented has said.
         # Nor does one asking a clip without sound (D376), for the same reason: its
         # inputs as the router wrote them (`json.dumps`) hold the key `"sound": false`, which no
-        # text inside them can, its quotes escaped there.
+        # text inside them can, its quotes escaped there. Nor a workload's (D394): its own machines run it.
         queued = self.db.query("SELECT model, COUNT(*) AS n FROM video_jobs WHERE status = 'queued' "
-                               "AND consent IS NULL AND " + _NOT_SILENT + " GROUP BY model")
+                               "AND workload IS NULL AND consent IS NULL AND " + _NOT_SILENT + " GROUP BY model")
         for row in queued:
             for model in models(row["model"]):
                 # Only where every machine the lease could rent for it makes clips — as the router
@@ -1424,7 +1429,7 @@ class Supervisor:
                     # the jobs carry is read only for such a model; any other takes all a job may.
                     n = sum(
                         1 for job in self.db.query(
-                            "SELECT request FROM video_jobs WHERE status = 'queued' AND consent IS NULL "
+                            "SELECT request FROM video_jobs WHERE status = 'queued' AND workload IS NULL AND consent IS NULL "
                             "AND " + _NOT_SILENT + " AND model = ?", (row["model"],))
                         if self.config.every_rented_machine_does(
                             model, VIDEO, row["model"], video_jobs.carried(_job_inputs(job["request"]))))
@@ -2268,6 +2273,8 @@ class Supervisor:
                     host.mark_preparing()
                 continue
             if required <= resident:
+                if host.state != "ready" or host.agent_models is None:
+                    await self.fleet.ask_inputs(host)
                 if host.state != "ready":
                     host.ready_at = time.time()
                     # Its demand's machines are no longer failing in a row (D313).
@@ -2570,6 +2577,9 @@ class Supervisor:
                     hourly_rate=host.bid_hourly,
                     workload=host.workload,
                     burst=host.burst,
+                    # What a workload's machine says its build takes besides text (D143, D394): a job of
+                    # the workload's waits for no other machine.
+                    observed={tag: tuple(sorted(found)) for tag, found in self.fleet.inputs_said(host).items()},
                 )
             )
         # A row held back at a restart is a host the pool may still hold: kept until its

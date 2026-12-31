@@ -7,7 +7,8 @@ Then one lease bound to the workload, one row, and one key shown once.
 
 Each pass moves every workload along: `preparing` until one of its own hosts is ready, then
 `serving`; `ending` once its lease is no longer open, for whatever reason (its caps, its time,
-an operator); `ended` once its last host is gone. A workload's key is refused from `ending` on.
+an operator); `ended` once its last host is gone. From `ending` on a workload's key starts nothing:
+it reads and removes the clips it finished (D394), whose unfinished jobs failed as it ended.
 """
 
 from __future__ import annotations
@@ -18,9 +19,9 @@ import math
 import statistics
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Sequence
 
-from .. import run_limits
+from .. import run_limits, video_jobs
 from .. import workloads as math_
 from ..catalog import workload_build
 from ..config import best_models_named
@@ -31,6 +32,37 @@ from .renting import Found, not_asked_of, not_asked_unnamed
 
 if TYPE_CHECKING:
     from .service import Supervisor
+
+
+def _machines_said(was: Optional[dict[str, Any]], code: str, message: Optional[str], coming: Sequence[str],
+                   here: Iterable[str], created_at: float, now: float) -> dict[str, Any]:
+    """What a model's machines are doing (D394), from what was last said of them: `since` when it became
+    so — again from now where the machine on its way is another than the last — with, kept beside it, the
+    machines on their way (`coming`) and how many before them went without ever serving (`given_up`),
+    until one serves. The first machine is on its way from the moment the workload was made."""
+    if was is None:
+        return {"code": code, "since": created_at if code == video_jobs.MACHINE_STARTING else now,
+                **({"message": message} if message else {}), **({"coming": sorted(coming)} if coming else {})}
+    same = was["code"] == code
+    if code == video_jobs.READY:
+        return {"code": code, "since": was["since"] if same else now}
+    before = set(was.get("coming") or ())
+    here = set(here)
+    given_up = was.get("given_up", 0) + len(before - here)
+    # Those not yet asked about since a restart are still on their way, as far as is known.
+    on_the_way = set(coming) | (before & here if code == video_jobs.MACHINE_STARTING else set())
+    if same and code == video_jobs.MACHINE_STARTING and before and not before & on_the_way:
+        same = False
+    if given_up and code == video_jobs.MACHINE_STARTING:
+        message = (f"a machine for this workload is starting, the one after {given_up} that "
+                   f"{'was' if given_up == 1 else 'were'} given up before being ready; the job runs once it is ready")
+    return {"code": code, "since": was["since"] if same else now, **({"message": message} if message else {}),
+            **({"coming": sorted(on_the_way)} if on_the_way else {}), **({"given_up": given_up} if given_up else {})}
+
+
+def _without_downloads(plan: dict[str, Any]) -> float:
+    """A plan's derived budget less the downloads in it (D394): each machine's own, and one to spare."""
+    return round(plan["derived_budget"] - 2 * plan["spare_download"], 2)
 
 
 class WorkloadRefused(Exception):
@@ -237,8 +269,8 @@ def parse_targets(body: dict) -> tuple[list[ModelTarget], str]:
         if entry.get("parallel") is None:
             raise WorkloadRefused(f"{model}: parallel is required — 0 for a model served by hosted APIs alone")
         try:
-            # How long one run of it may take (D314): a workload's model runs no clip, so
-            # `unlimited` and unset are the same — no limit.
+            # How long one run of it may take (D314): `unlimited` and unset are the same — no
+            # limit, and for a clip the pool's own for one (`videos.max_run_s`, D394).
             max_run_s = run_limits.seconds(run_limits.parse(entry.get("max_run_s"), f"{model}: max_run_s"))
         except ValueError as bad:
             raise WorkloadRefused(str(bad)) from None
@@ -249,10 +281,9 @@ def parse_targets(body: dict) -> tuple[list[ModelTarget], str]:
                 _finite(latency, f"{model}: latency_s")
             targets.append(ModelTarget(model.strip(), float(latency or 0.0), 0, max_run_s))
             continue
-        if entry.get("latency_s") is None:
-            raise WorkloadRefused(f"{model}: latency_s is required where parallel is above 0")
-        targets.append(ModelTarget(model.strip(), _finite(entry["latency_s"], f"{model}: latency_s"),
-                                   _whole(entry["parallel"], f"{model}: parallel"), max_run_s))
+        # Left out, it is 0 here, and refused by the plan but for a model that only makes clips (D394).
+        latency = 0.0 if entry.get("latency_s") is None else _finite(entry["latency_s"], f"{model}: latency_s")
+        targets.append(ModelTarget(model.strip(), latency, _whole(entry["parallel"], f"{model}: parallel"), max_run_s))
     return targets, placement
 
 
@@ -329,6 +360,16 @@ class Workloads:
                 f"{'holds' if len(holding) == 1 else 'hold'} it, but none holds every model of this workload, "
                 "and a workload names one profile")
 
+    def _only_clips(self, req: WorkloadRequest, model: str) -> bool:
+        """Whether this model's machines would make clips and nothing else (D394): by the build its
+        profile names, else the one a rented machine would fetch."""
+        held = (self.config.rented.model_profiles.get(req.profile) or {}) if req.profile and self.config.rented else {}
+        tag = held.get(model)
+        if tag is None and self.config.rented is not None:
+            chosen = workload_build(self.config, model)
+            tag = chosen.tag if chosen is not None else None
+        return self.config.makes_only_clips(model, tag)
+
     def _check_request(self, req: WorkloadRequest) -> None:
         if req.on_machines and (self.fleet is None or self.config.rented is None):
             raise WorkloadRefused("this pool has no rented capacity: a workload rents its own hosts — "
@@ -369,6 +410,11 @@ class Workloads:
                 raise WorkloadRefused(
                     f"{t.model!r} has no build a machine runs: it is served by hosted APIs alone — send parallel 0, "
                     "with a hosted burst")
+            if t.parallel and t.latency_s == 0:
+                # A clip is asked for and fetched later: no answer's latency says anything of it (D394).
+                if not self._only_clips(req, t.model):
+                    raise WorkloadRefused(f"{t.model}: latency_s is required where parallel is above 0")
+                continue
             if t.parallel and not (isinstance(t.latency_s, (int, float)) and math.isfinite(t.latency_s)
                                    and t.latency_s > 0):
                 raise WorkloadRefused(f"{t.model}: the latency target must be above zero seconds")
@@ -584,6 +630,10 @@ class Workloads:
         here_hourly = float(plan.get("hourly_total") or 0.0)
         here_min = float(plan.get("minutes_to_serve") or 0.0)
         needed, dearest, overlaps, times = plan["derived_budget"], req.kind, 0.0, 0
+        # What a typed one must hold: the same without its downloads, which a derived one holds (D394).
+        # The dearest kind is judged so too: one with a dear download may not be the dearest to run.
+        here = least = _without_downloads(plan)
+        dearest_typed = req.kind
         others: dict[str, dict[str, Any]] = {}
         for rule in serving.rules:
             if not (rule.switch or "").startswith("rented:"):
@@ -597,23 +647,30 @@ class Workloads:
                 others[kind] = other
                 if other["derived_budget"] > needed:
                     needed, dearest = other["derived_budget"], kind
+                if _without_downloads(other) > least:
+                    least, dearest_typed = _without_downloads(other), kind
             other = others[kind]
             count = _switch_times(rule, req.hours)
             times += count
             overlaps += count * (here_hourly * float(other["minutes_to_serve"])
                                  + float(other["hourly_total"]) * here_min) / 60
-        needed = round(needed + overlaps, 2)
+        needed, least = round(needed + overlaps, 2), round(least + overlaps, 2)
+
+        def said(kind: str, dollars: float) -> str:
+            return (f"its rules can switch steady to {kind} machines: priced there for every hour, with both sets of "
+                    f"hosts while each is prepared, both ways, up to {times} time(s) — ${dollars:.2f}")
+
         plan["switch_budget"] = {"needed": needed, "dearest": dearest, "switches": switches,
                                  "overlaps": round(overlaps, 2), "times": times}
         if needed > plan["derived_budget"]:
-            said = (f"its rules can switch steady to {dearest} machines: priced there for every hour, with both sets of "
-                    f"hosts while each is prepared, both ways, up to {times} time(s) — ${needed:.2f}")
-            plan["reasons"].append(said)
+            plan["reasons"].append(said(dearest, needed))
             plan["derived_budget"] = needed
+            if dearest in others:
+                plan["spare_download"] = others[dearest]["spare_download"]
             if plan["budget_derived"]:
                 plan["max_spend"] = needed
-            elif req.max_spend is not None and req.max_spend < needed:
-                plan["refused"] = f"{said}, more than the ${req.max_spend:.2f} typed"
+        if not plan["budget_derived"] and req.max_spend is not None and least > here and req.max_spend < least:
+            plan["refused"] = f"{said(dearest_typed, least)}, more than the ${req.max_spend:.2f} typed"
         return plan
 
     def _plan_without_machines(self, req: WorkloadRequest) -> dict[str, Any]:
@@ -629,7 +686,7 @@ class Workloads:
             "hosted_alone": list(req.hosted_alone), "offers_seen": 0, "offers_passed": 0,
             "workers_per_host": 0, "workers_measured": False, "sizing": [], "hosts_at_start": 0,
             "first_host": None, "minutes_to_serve": 0, "max_spend": 0.0, "budget_derived": False,
-            "derived_budget": 0.0, "hourly_total": 0.0, "borrow_while_starting": False, "borrow_by_model": {},
+            "derived_budget": 0.0, "spare_download": 0.0, "hourly_total": 0.0, "borrow_while_starting": False, "borrow_by_model": {},
             "reasons": (["served by hosted APIs alone: nothing is rented, and it serves from the start, "
                          "paid from its hosted burst's budget"] if req.hosted_alone and len(req.hosted_alone) == len(
                              req.all_targets) else
@@ -724,7 +781,11 @@ class Workloads:
         burst = self._rented_burst(req)
         for option in options.values():
             if option.get("refused") is None:
-                option["derived"] = math_.derived_budget(1, req.hours, option["hourly"])
+                # Its models' download on each machine, and once more on each (D394): what one lost has
+                # downloaded is spent, and its replacement downloads them again.
+                option["spare_download"] = math.ceil(option["download_cost"] * 100) / 100
+                option["derived"] = round(math_.derived_budget(1, req.hours, option["hourly"])
+                                          + 2 * option["spare_download"], 2)
                 if burst is not None:
                     # A rented burst is paid from the same lease (D165): the most its hosts could
                     # cost over the hours — each group's at its first host's price, the whole
@@ -789,7 +850,12 @@ class Workloads:
             "max_spend": round(budget, 2),
             "budget_derived": req.max_spend is None,
             "derived_budget": derived,
+            # Of the derived budget: what downloading its models again costs, once per machine (D394).
+            "spare_download": option["spare_download"],
         })
+        if req.max_spend is None and option["spare_download"]:
+            plan["reasons"].append(f"the derived budget holds ${option['spare_download']:.2f} to download its models once "
+                                   "more on each machine, should one be lost")
         if burst is not None:
             plan["rented_burst"] = {**burst.model_dump(exclude_none=True), "in_the_budget": option["burst_money"]}
             plan["reasons"].append(
@@ -835,6 +901,18 @@ class Workloads:
                 history=fleet.machine_history(), history_cfg=self.config.rented.history,
             )
             named = ", ".join(models)
+            size_gb = fleet.model_set_gb(models, group_builds)
+            otherwise = [offer for offer, _ in ranked]
+            ranked = fleet.in_time(ranked, rejected, size_gb, req.hours)
+            if otherwise and not ranked:
+                # Said before anything is spent (D394): each machine would be given up before it was
+                # ready, or be ready after the workload is over — and the next one rented after it.
+                quickest = max(otherwise, key=lambda offer: offer.download_mbps or 0)
+                return {
+                    "refused": (f"no machine on the market would be ready in time for {named} ({len(otherwise)} pass the "
+                                f"search otherwise); the quickest — {fleet.not_in_time(quickest, size_gb, req.hours)}"),
+                    "rejected_by_reason": _count_reasons(rejected), "offers_passed": 0,
+                }
             if not ranked:
                 # A provider the search did not ask, selling none of the listings it is for, is
                 # counted — never named: an application reads this too (D317).
@@ -869,6 +947,10 @@ class Workloads:
             sizing, curves, measured = [card_why], {}, True
             per_model = {}
             for model in models:
+                if self.config.makes_only_clips(model, group_builds[model]):
+                    per_model[model] = 1
+                    sizing.append(f"{model}: a machine makes one clip at a time")
+                    continue
                 target = sketch.target(model)
                 at = fleet.model_at_latency(first.hardware, group_builds[model], target.latency_s, ceiling=card_workers)
                 per_model[model] = min(card_workers, at.workers) if at.workers is not None else card_workers
@@ -886,7 +968,7 @@ class Workloads:
                 per_host, hosts, caps = split.workers, split.hosts, dict(split.caps)
                 sizing.append("split: " + ", ".join(f"{m} {caps[m]} of {per_model[m]}" for m in models)
                               + f" at once per host, {split.load:.0%} of the card")
-            ready_h = math_.time_to_ready_hours(fleet.model_set_gb(models, group_builds), first.download_mbps,
+            ready_h = math_.time_to_ready_hours(size_gb, first.download_mbps,
                                                 self.config.workloads.engine_load_s)
             # Each host priced at its own share of the group: an eviction of one of H hosts takes
             # 1/H of the capacity away, not all of it (the review's finding). Priced as one of
@@ -925,6 +1007,8 @@ class Workloads:
                 "hourly_total": round(hosts * first_cost.hourly + (volume["hourly"] if volume else 0.0), 4),
                 "expected": first_cost.expected * hosts + (volume["over_hours"] if volume else 0.0),
                 "minutes_to_serve": round(ready_h * 60, 1),
+                # What the provider charges for downloading its models, on every host of it (D394).
+                "download_cost": round(hosts * first.download_per_gb * size_gb, 4),
             })
         return {
             "refused": None, "groups": groups, "hosts": sum(g["hosts_at_start"] for g in groups),
@@ -932,6 +1016,7 @@ class Workloads:
             "hourly": sum(g["hosts_at_start"] * g["first_host"]["hourly"]
                           + (g["model_volume"]["hourly"] if g.get("model_volume") else 0.0) for g in groups),
             "expected": round(sum(g["expected"] for g in groups), 4),
+            "download_cost": round(sum(g["download_cost"] for g in groups), 4),
             "offers_passed": min(g["offers_passed"] for g in groups),
         }
 
@@ -1052,7 +1137,8 @@ class Workloads:
             machines = req.on_machines
             workload = Workload(
                 name=req.name, model=targets[0].model, builds=dict(plan["builds"]),
-                latency_s=min(t.latency_s for t in (machines or targets)),
+                # The tightest target; one that only makes clips may have none (D394).
+                latency_s=min([t.latency_s for t in (machines or targets) if t.latency_s] or [0.0]),
                 # With no machine there is nothing to prepare: it serves from the start (D165).
                 parallel=req.total_parallel, kind=req.kind, lease_id=lease_id,
                 state="preparing" if machines else "serving",
@@ -1091,7 +1177,11 @@ class Workloads:
                 from ..certs import CertRefused
 
                 try:
-                    certificate, print_ = ca.sign(csr, req.name, req.hours)
+                    # Clips are fetched with it once the workload is over, for as long as one is
+                    # kept (D394): the certificate reaches nothing more then than the key does.
+                    keep = self.config.pool.videos.keep_s / 3600 if any(
+                        self.config.makes_only_clips(m, plan["builds"].get(m)) for m in plan["builds"]) else 0.0
+                    certificate, print_ = ca.sign(csr, req.name, req.hours + keep)
                 except Exception as exc:  # noqa: BLE001 - whatever failed, the lease must not outlive it
                     self.end(req.name, "its certificate could not be signed")
                     raise WorkloadRefused(str(exc) if isinstance(exc, CertRefused)
@@ -1107,7 +1197,7 @@ class Workloads:
             f"workload {req.name}: "
             # Every model not served by hosted APIs alone: a workload on reserved workers rents for
             # none of them, and is still named by them.
-            + "; ".join([f"{t.model} at {t.parallel} at once, {t.latency_s:g}s p95"
+            + "; ".join([f"{t.model} at {t.parallel} at once" + (f", {t.latency_s:g}s p95" if t.latency_s else "")
                          + (f", a run ended past {t.max_run_s:g}s" if t.max_run_s is not None else "")
                          for t in req.all_targets if t.model not in req.hosted_alone]
                         + ([f"{', '.join(req.hosted_alone)} by hosted APIs alone"] if req.hosted_alone else []))
@@ -1352,15 +1442,25 @@ class Workloads:
         )
         return key_id, key
 
-    def _ending(self, workload: Workload, reason: str) -> None:
-        # The keys are not expired: the router refuses every request of a workload that is not
+    def _ending(self, workload: Workload, reason: str, code: str = video_jobs.WORKLOAD_ENDED) -> None:
+        # The keys are not expired: the router refuses to start anything for a workload that is not
         # preparing or serving, and a key it still recognises lets it say why — "this workload
-        # has ended" — where an expired one could only say "unknown key" (workloads.md §3).
-        self.store.set_state(workload.name, "ending")
+        # has ended" — where an expired one could only say "unknown key" (workloads.md §3). With it
+        # its finished clips are read and removed until they expire (D394).
+        failed = video_jobs.VideoJobs(self.supervisor.db).end_workload(
+            workload.name, code, reason, self.config.pool.videos)
         self.supervisor.events.record(
-            "workload_ending", f"workload {workload.name}: {reason}; its hosts drain and its key reaches nothing",
-            numbers={"workload": workload.name}, lease_id=workload.lease_id,
+            "workload_ending", f"workload {workload.name}: {reason}; its hosts are released and its key starts nothing more"
+            + (f"; {failed} unfinished video job(s) failed {code}" if failed else ""),
+            numbers={"workload": workload.name, "code": code, "video_jobs_failed": failed}, lease_id=workload.lease_id,
         )
+
+    def lease_closed(self, name: Optional[str], reason: str) -> None:
+        """Told by the fleet as it closes a lease at its cap or its time (D394): the workload is over
+        before its machines go, so a job cut off fails with that and not as one whose machine was lost."""
+        workload = self.store.get(name) if name else None
+        if workload is not None and workload.state in ("preparing", "serving"):
+            self._ending(workload, f"its lease closed ({reason})", video_jobs.ending_code(reason))
 
     # --- every pass ---
 
@@ -1381,11 +1481,15 @@ class Workloads:
         mine = [counters[h.host_id] for h in hosts if h.host_id in counters]
         if any(c.busy > 0 for c in mine):
             return None
+        # So is a video job waiting or running, and one that has just come or ended (D394).
+        making, job_at = video_jobs.VideoJobs(self.supervisor.db).used_at(workload.name)
+        if making:
+            return None
         cutoff = (workload.idle_end_minutes or 15.0) * 60
         last = self.supervisor.db.query(
             "SELECT MAX(ts) AS t FROM request_log WHERE workload = ?", (workload.name,))[0]["t"]
         started = max((c.last_request_at or 0.0 for c in mine), default=0.0)
-        start = max(last or 0.0, started, workload.serving_at or workload.updated_at)
+        start = max(last or 0.0, started, job_at, workload.serving_at or workload.updated_at)
         return (now - start - cutoff) / 60 if now - start > cutoff else None
 
     async def advance(self) -> list[Workload]:
@@ -1407,7 +1511,8 @@ class Workloads:
                 self.supervisor.leases.close(lease.lease_id, "time limit reached")
                 lease = self.supervisor.leases.get(workload.lease_id)
             if workload.state in ("preparing", "serving") and (lease is None or not lease.is_open):
-                self._ending(workload, f"its lease closed ({lease.closed_reason if lease else 'gone'})")
+                self._ending(workload, f"its lease closed ({lease.closed_reason if lease else 'gone'})",
+                             video_jobs.ending_code(lease.closed_reason if lease else None))
                 continue
             ready_groups = [g for g in workload.groups
                             if any(h.state == "ready" and not self.fleet.models_aside(h) for h in hosts if g.holds(h.models))]
@@ -1437,6 +1542,44 @@ class Workloads:
         self._arm_rules(now, current)
         self._switch_steady(now, current)
         return [w for w in current if w.state in ("preparing", "serving", "ending")]
+
+    def note_machines(self) -> None:
+        """What each running workload's machines are doing as this pass leaves them (D394), per model of
+        each group: written for the router, which says it on the workload's status and on its queued
+        video jobs, and only where it changed — `since` is when it became so, across a restart."""
+        now = time.time()
+        for workload in self.store.active():
+            if workload.state not in ("preparing", "serving") or not workload.groups or self.fleet is None:
+                continue
+            stopped = {tuple(s["group"]) if s.get("group") else None
+                       for s in self.fleet.stops_of(workload.lease_id, workload.name)}
+            before, _ = self.store.told(workload.name)
+            held_back = {row.host_id for row in self.fleet.held_back_rows(workload.name)}
+            said: dict[str, Any] = {}
+            for group in workload.groups:
+                hosts = self.fleet.hosts_of(workload.name, group.key)
+                states = {h.host_id: h.state for h in hosts}
+                ready = [h for h in hosts if h.state == "ready"]
+                for model in group.models:
+                    # A machine that serves without this model (D395) is not ready for it: it is on its
+                    # way there while the first tries to give it the hub's token go on, and no longer.
+                    coming = [h for h, state in states.items() if state in ("scheduling", "preparing", "adopting")] + [
+                        h.host_id for h in ready
+                        if model in self.fleet.models_aside(h) and not self.fleet.short_of_a_model(h)]
+                    message = None
+                    if any(model in self.fleet.models_served(h) for h in ready):
+                        code = video_jobs.READY
+                    elif coming or held_back:
+                        code = video_jobs.MACHINE_STARTING
+                    elif stopped & {group.key, None}:
+                        code = video_jobs.RENTING_STOPPED
+                    else:
+                        code = video_jobs.NO_MACHINE_AVAILABLE
+                        message = video_jobs.NONE_WORDS.get(self.fleet.why_none.get((workload.name, group.key), ""))
+                    said[model] = _machines_said(before.get(model), code, message, coming, {*states, *held_back},
+                                                 workload.created_at, now)
+            if said != before:
+                self.store.note_machines(workload.name, said)
 
     def _mark_gaps(self, now: float, active: list[Workload]) -> None:
         """Mark each gap a serving plan covers (S19, D198), per group of a serving workload with
@@ -1804,9 +1947,10 @@ class Workloads:
             by_model[target.model] = {
                 "count": len(mine), "latency_s": target.latency_s, "parallel": target.parallel,
                 "p95_s": round(math_.p95(mine), 3) if mine else None,
-                "meets_target": (math_.p95(mine) <= target.latency_s) if mine else None,
+                "meets_target": (math_.p95(mine) <= target.latency_s) if mine and target.latency_s else None,
                 "cap_per_host": workload.cap(target.model),
             }
+        machines, ending = self.store.told(workload.name)
         ready_models = {m for h in hosts if h.state == "ready" for m in self.fleet.models_served(h)}
         borrowing_models = [
             m for m in workload.models
@@ -1817,6 +1961,10 @@ class Workloads:
         return {
             **{k: v for k, v in workload.as_dict().items() if k != "plan"},
             "plan": workload.plan,
+            # What each model's machines are doing, and why it is over (D394), as its key reads them.
+            "machines": [video_jobs.machine_said(m, machines.get(m), workload.created_at)
+                         for g in workload.groups for m in g.models] if ending is None else [],
+            "ending": ending,
             # Which role serves, where the next request goes, budgets and rules (§14.6).
             "now": self.now_line(workload, hosts, context),
             # What its hosted burst has spent, against its policy's budget (D165).
@@ -1874,7 +2022,7 @@ class Workloads:
                     all(m["meets_target"] for m in by_model.values() if m["meets_target"] is not None)
                     if any(m["meets_target"] is not None for m in by_model.values()) else None
                 ) if several else ((math_.p95(latencies) <= workload.latency_s)
-                                   if latencies and workload.on_machines else None),
+                                   if latencies and workload.on_machines and workload.latency_s else None),
                 "refused": int(refused),
                 "borrowed": int(borrowed),
                 "by_model": by_model,

@@ -244,7 +244,9 @@ async def test_offers_refused_by_the_policy_still_name_the_provider_not_asked(db
     fleet = make_fleet(db, {"bids": bids, "fixed": fixed_only()}, mode="interruptible")
     lease = fleet.leases.open(workers=4, max_hours=2, max_spend=5.0, allow_rent=True)
     assert await fleet.rent_one(lease, ["test"]) is None
-    assert fleet.last_refusal == f"1 offers seen, none passed the policy; fixed was not asked: it {UNDER_THE_MODE}"
+    assert fleet.last_refusal == (
+        "1 offers seen, none passed the policy; most often (1 of 1): accelerator: this machine does not say who made its "
+        f"cards, and cuda is required; fixed was not asked: it {UNDER_THE_MODE}")
     (no_offer,) = events(fleet, "no_offer")
     assert no_offer["summary"].endswith(f"rather than relaxing a filter; fixed was not asked: it {UNDER_THE_MODE}")
 

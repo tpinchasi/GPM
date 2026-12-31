@@ -2121,7 +2121,7 @@ class SpeechDrivenConfig(BaseModel):
     """Clips whose frames follow a speech track the job carries (`input_audio`, S27, D337):
     a picture made to speak. Off unless the operator turns it on, by a switch of its own — turning
     voices on (D253, D319) does not turn this on — and then for the shared workload's keys where
-    `shared` names them (video jobs take no workload's key in this release). Each job attests
+    `shared` names them (a workload's key starts none that carries one, D394). Each job attests
     consent (`consent: true`), and each app makes at most `max_per_day` such jobs a UTC day."""
 
     model_config = ConfigDict(extra="forbid")
@@ -2260,6 +2260,10 @@ class VideoJobsConfig(BaseModel):
     max_jobs_per_key: int = Field(default=4, ge=1, le=1000)
     #: Finished clips one key may have kept; a new job past it is `429` until one is removed.
     max_clips_per_key: int = Field(default=20, ge=1, le=10_000)
+    #: The same two for a workload (D394), whichever of its keys asks: jobs queued and running, and
+    #: finished clips kept. Apart from a shared key's: a workload is made for work sent all at once.
+    max_jobs_per_workload: int = Field(default=50, ge=1, le=1000)
+    max_clips_per_workload: int = Field(default=50, ge=1, le=10_000)
     #: The longest clip a job may ask for, and the most frames it may make (`seconds` × `fps`).
     max_seconds: int = Field(default=10, ge=1, le=600)
     max_frames: int = Field(default=241, ge=1, le=100_000)
@@ -2279,7 +2283,8 @@ class VideoJobsConfig(BaseModel):
     #: The longest an engine may say nothing — no step, no keep-alive — before its host is taken
     #: for lost and the job queued again.
     event_timeout_s: float = Field(default=900.0, gt=0, le=86400)
-    #: The longest a job may wait queued for a machine before it fails `no_capacity`.
+    #: The longest a job may wait queued for a machine before it fails `no_capacity` — but a
+    #: workload's, which waits as long as the workload lives (D394).
     max_queued_s: float = Field(default=6 * 3600.0, gt=0, le=7 * 86400)
     #: How long a finished job and its clip are kept, from when it finished, fetched or not
     #: (owner, 2026-12-04: 24 hours).
@@ -2946,7 +2951,9 @@ class TeardownConfig(BaseModel):
     max_park_hours: float = 72.0
     park_when_idle: bool = True
     #: A host that is still not ready after this is destroyed: something is wrong with it,
-    #: and it has been billing the whole time.
+    #: and it has been billing the whole time. An offer expected to take longer — its models' size
+    #: at its download speed, and the engine's load — is not rented at all (D394): raise this for a
+    #: model too large to fetch within it.
     max_preparing_minutes: float = 30.0
     #: A host still starting whose provider reports its image download retrying, with no layer
     #: finishing, for this long is given up and its machine avoided (D209): seen live, a machine
@@ -5855,6 +5862,14 @@ class PoolConfig(BaseModel):
                 raise ValueError(
                     f"{name!r} has a container build of `task: video-to-audio` beside builds that are not: a model "
                     "that gives a finished clip sound has no other build — give the other a name of its own")
+
+    def makes_only_clips(self, model: str, tag: Optional[str] = None) -> bool:
+        """Whether a model — by the build `tag` of it, else every build it has — makes clips and serves
+        nothing else (D394): its machines run one job at a time, and a latency target says nothing of it."""
+        entry = self.catalog.get(model)
+        builds = [v for v in entry.variants if tag is None or v.tag == tag] if entry is not None else []
+        return bool(builds) and all(
+            "video" in v.kinds() and v.kinds() <= {"video", "predict"} for v in builds)
 
     def video_to_audio(self, name: str) -> bool:
         """Whether a job naming `name` gives a finished clip sound (D354): its builds

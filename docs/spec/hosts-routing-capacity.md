@@ -1651,7 +1651,9 @@ machines (a hosted API's clips have their own room, below):
 1. **Claims** the oldest queued job no runner holds, in one guarded update — a job runs once,
    whichever router asks first — and takes a worker for it through the same dispatch as any request
    (§5): the shared workload's ready machines whose build makes clips, never a hosted API, waiting at
-   most 30 s at a time. None free, the job goes back to the queue untried and is looked at again in a
+   most 30 s at a time — or, for a workload's job (D394, [workloads.md](workloads.md) §15), claimed
+   only when a ready machine of that workload has nothing in hand, one job a machine, apart from
+   `videos.max_running`, and never failed `no_capacity`. None free, the job goes back to the queue untried and is looked at again in a
    while; one that has waited `videos.max_queued_s` since it last went into the queue fails
    `no_capacity`. Where no machine takes it, the rule its creation was held to (§4.4) is asked
    again: a job whose every build the catalog says refuses what it carries, or which every ready
@@ -1676,7 +1678,9 @@ machines (a hosted API's clips have their own room, below):
 Every few seconds it says it still runs its jobs (`heartbeat_at`); a job it no longer holds —
 removed, or queued again by another router — it stops, closing its engine's connection. A machine
 lost mid-job (a connection cut, a `5xx`, silence past `videos.event_timeout_s`, an answer with no
-clip) queues the job again, until `videos.max_attempts` runs, then fails it `host_lost`. A router
+clip) queues the job again, until `videos.max_attempts` runs, then fails it `host_lost` — a
+workload's job whose machine was taken away or destroyed has that run uncounted, three times at most
+(D394). A router
 that stops gives its jobs back at once; one that dies is found quiet after 30 s by any runner, which
 queues them again. A run that breaks off on anything unforeseen gives its job back the same way, and
 at each look the runner gives back any job its router holds with no run of its own: no job is held by

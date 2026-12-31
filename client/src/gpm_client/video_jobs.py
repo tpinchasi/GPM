@@ -65,12 +65,19 @@ class VideoJob:
     #: The app's own reference for the job, as it started it (`client_ref`, D387); None where it
     #: gave none.
     client_ref: Optional[str] = None
+    #: What a workload's queued job waits for: `{code, since, message}` — `machine_starting`,
+    #: `no_machine_available`, `renting_stopped` or `waiting_turn`. None for any other job.
+    waiting: Optional[dict] = None
     raw: dict = dataclasses.field(default_factory=dict, repr=False)
 
     @property
     def done(self) -> bool:
         """Whether the job has ended, made or not: nothing about it changes any more."""
         return self.status not in ACTIVE
+
+    @property
+    def waiting_code(self) -> Optional[str]:
+        return self.waiting.get("code") if isinstance(self.waiting, dict) else None
 
     @property
     def error_code(self) -> Optional[str]:
@@ -157,6 +164,7 @@ def job_from(data: Any) -> VideoJob:
         error=error if isinstance(error, dict) else None,
         cost_usd=_dollars_or_none(data.get("cost_usd")), cost_max_usd=_dollars_or_none(data.get("cost_max_usd")),
         client_ref=data.get("client_ref") if isinstance(data.get("client_ref"), str) else None,
+        waiting=data["waiting"] if isinstance(data.get("waiting"), dict) else None,
         raw=data)
 
 

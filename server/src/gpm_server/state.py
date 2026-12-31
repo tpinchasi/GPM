@@ -698,6 +698,15 @@ class RouterState:
                 return False
         return True
 
+    def workloads_machines_take(self, workload: str, tag: str, inputs: frozenset[str]) -> list[bool]:
+        """For each ready machine of a workload's that serves this build, whether it takes what a job
+        carries, by its catalog entry and its engine's word (D394, D143)."""
+        variant = self._by_tag.get(tag) or Variant(tag=tag)
+        return [takes(inputs, variant.accepts(), variant.unguided is True, host.observed_inputs.get(tag),
+                      engine_read=True) is not False
+                for host in self.hosts
+                if host.workload == workload and host.state is HostState.READY and tag in host.servable]
+
     def _said_unguided(self, tag: str) -> bool:
         """Whether a ready host's engine says this build draws without guidance (D326). Its
         agent reads that from the build's own files at its pinned commit (D297), so it holds

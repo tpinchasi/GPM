@@ -3263,6 +3263,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                              # tried, what one key may hold, what one router runs at once.
                              "settings": {"keep_s": settings.keep_s, "max_attempts": settings.max_attempts,
                                           "max_jobs_per_key": settings.max_jobs_per_key,
+                                          "max_jobs_per_workload": settings.max_jobs_per_workload,
+                                          "max_clips_per_workload": settings.max_clips_per_workload,
                                           "max_clips_per_key": settings.max_clips_per_key,
                                           "max_running": settings.max_running, "max_queued_s": settings.max_queued_s,
                                           "max_clip_mb": settings.max_clip_mb}})

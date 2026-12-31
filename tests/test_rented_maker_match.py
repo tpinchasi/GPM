@@ -178,7 +178,7 @@ async def test_a_market_of_other_makers_cards_rents_nothing_and_says_why(make_fl
     lease = open_lease(fleet)
     assert await fleet.rent_one(lease, []) is None
     assert fleet.provider.instances == {}, "nothing bills"
-    assert fleet.last_refusal == "2 offers seen, none passed the policy"
+    assert fleet.last_refusal == f"2 offers seen, none passed the policy; most often (2 of 2): {min(WRONG_MAKER, NO_MAKER)}"
     (said,) = [e for e in fleet.events.recent(50) if e["kind"] == "no_offer"]
     assert said["numbers"]["rejected"] == {"amd": [WRONG_MAKER], "unsaid": [NO_MAKER]}
     assert "cuda cards only" in said["numbers"]["asked_of_provider"]
