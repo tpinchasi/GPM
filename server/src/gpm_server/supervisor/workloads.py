@@ -678,11 +678,13 @@ class Workloads:
         # platform is left to search for, for any group (D303): no offer could pass — as its
         # rental would not ask one — and the plan says why.
         cannot = fleet.unsized_refusal(models, builds, cards) or (
-            None if platforms else fleet.no_platform_refusal(models, dict(builds), cards_per_copy=cards)) or (
+            None if platforms else fleet.no_platform_refusal(
+                models, dict(builds), self.config.rented.policy_of(profile), cards_per_copy=cards)) or (
             # Nor one whose image failed on a rented machine before (D331).
             fleet.failed_image_refusal(models, dict(builds))) or (
             # Nor one whose every image is known not to load a build's architecture (D366).
-            fleet.architecture_refusal(models, dict(builds), profile, fleet.workload_platform(models, builds, cards)))
+            fleet.architecture_refusal(models, dict(builds), profile,
+                                       fleet.workload_platform(models, builds, cards, profile)))
         found = await fleet._offers(search, kinds) if cannot is None else []
         # What this search alone did (D317): read off its answer, never the fleet's last search,
         # which a search run meanwhile replaces — and which may say where the pool rents.
@@ -851,7 +853,7 @@ class Workloads:
                                         "within every model's target"), "offers_passed": passed}
             # As the rental will choose (D131): the least expected cost per worker-hour, of any kind
             # the request allows, across every provider.
-            ordered, why = fleet.expected_costs(ranked, req.hours, sketch, models, group_builds)
+            ordered, why = fleet.expected_costs(ranked, req.hours, sketch, models, group_builds, policy=policy)
             kind_reasons = why[:1]
             if not ordered:
                 return {"refused": f"no machine holds {named} within every target", "offers_passed": len(ranked)}
@@ -891,7 +893,7 @@ class Workloads:
                 # Against the same offers as before, so the capacity an eviction loses is priced at
                 # the same on-demand rate; only this host's share of the group changes.
                 shared, _ = fleet.expected_costs(ranked, req.hours, sketch, models, group_builds,
-                                                 fixed_workers=per_host, have=per_host * (hosts - 1))
+                                                 fixed_workers=per_host, have=per_host * (hosts - 1), policy=policy)
                 first_cost = next((c for c in shared if (c.connection, c.offer_id, c.interruptible)
                                    == (first.connection, first.offer_id, first.interruptible)), first_cost)
             # Where the first host's provider keeps models between hosts (D139), the volume it would
@@ -913,6 +915,7 @@ class Workloads:
                 "kind_reasons": kind_reasons, "offers_passed": len(ranked),
                 "first_host": {
                     "offer_id": first.offer_id, "machine": first.machine_id, "hardware": first.hardware,
+                    "country": first.country,  # where its provider says it is (D392), or None
                     "kind": "interruptible" if first.interruptible else "on_demand",
                     "hourly": round(first_cost.hourly, 4), "expected_per_worker_hour": first_cost.per_worker_hour,
                     "reasons": first_cost.reasons,

@@ -170,6 +170,47 @@ def test_a_machine_not_accepting_ssh_yet_is_not_read_as_one_without_python(archi
         install(BootingHost(), archive)
 
 
+class TmuxAtLogin(FakeHost):
+    """A machine whose login opens a terminal multiplexer for its `first` to `last` command, none of
+    which runs — or, `anyway`, one that says so and runs each."""
+
+    def __init__(self, first=1, last=99, anyway=False):
+        super().__init__()
+        self.first, self.last, self.anyway, self.asked = first, last, anyway, 0
+
+    async def _through_login(self, answer):
+        self.asked += 1
+        refused = "open terminal failed: not a terminal\n"
+        if self.anyway:
+            code, output = await answer
+            return code, refused + output
+        if self.first <= self.asked <= self.last:
+            answer.close()
+            return 1, refused
+        return await answer
+
+    async def run(self, command: str):
+        return await self._through_login(super().run(command))
+
+    async def push(self, data: bytes, path: str):
+        return await self._through_login(super().push(data, path))
+
+
+@pytest.mark.parametrize("at", [1, 2, 3, 4])
+def test_a_login_that_opens_a_terminal_is_a_machine_not_ready_yet(archive, at):
+    """D391: whichever command it takes, none was run, so nothing was learned about the machine —
+    not that its agent cannot be copied, set up or started, which used up an attempt."""
+    host = TmuxAtLogin(first=at)
+    with pytest.raises(hostagent.HostNotReachable, match="opens a terminal"):
+        install(host, archive)
+    host.last = 0  # its start-up script has run
+    assert install(host, archive) == MINTED
+
+
+def test_a_login_that_says_so_and_still_runs_the_command_is_no_obstacle(archive):
+    assert install(TmuxAtLogin(anyway=True), archive) == MINTED
+
+
 def test_an_unreachable_machine_does_not_use_up_its_attempts(archive, tmp_path):
     """The pool tries a few times and then leaves a host without an agent — but only counting
     tries that learned something about the machine."""

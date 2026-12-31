@@ -47,6 +47,7 @@ from ..providers.base import ProviderAuthError, ProviderError, takes_credential
 from ..transports import SshTunnel, tunnel_maker
 from ..uploads import UploadStore, digest_of
 from . import agents
+from .card_watch import BEGAN, CardWatch
 from .make_room import RoomMaker
 from .renting import Fleet
 from .upgrades import EngineUpgrades
@@ -391,6 +392,8 @@ class Supervisor:
             unload=lambda host, tag: agents.unload_model(host.agent_endpoint, tag, transport=self._agent_transport),
         )
         self._room_task: Optional[asyncio.Task] = None
+        #: The machines' cards, watched for one that has slowed itself down (D396).
+        self.cards = CardWatch(self.events, lambda: self.config.pool.slowed_cards)
 
     def _build_fleet(self, config: PoolConfig, given: Optional[dict] = None) -> None:
         """The rented half of the pool, from the file's `rented` section: one plug-in per
@@ -956,6 +959,7 @@ class Supervisor:
             # A rented host is not trusted: nothing it says may stop this pass before the leases
             # are enforced and hosts are torn down below (the security review's finding).
             log.exception("probing rented hosts failed; the pass goes on")
+        self.cards.keep([*self.hosts, *(self.fleet.hosts if self.fleet is not None else ())])
         self._publish_all()
         try:
             # After the publish, so a hosted API it would take out is in the table; before renting,
@@ -1479,6 +1483,33 @@ class Supervisor:
         except Exception:  # noqa: BLE001 — what a host says must never stop a pass
             log.exception("%s: what its engine said about its builds' sizes could not be kept", host_id)
 
+    def _look_at_cards(self, host_id: str, facts: Optional[dict], rented: Any = None) -> None:
+        """What an agent's answer says of its machine's cards — None where it did not answer — and
+        what follows a card that has slowed itself down (D396): an event, and a rented machine put
+        aside for the next time one is rented. The host itself serves on, as it did."""
+        try:
+            # Hosts of the operator's on one machine say its cards once (D273); what a rented machine
+            # calls itself is never held against another.
+            shares = (facts or {}).get("machine_id") if rented is None else None
+            begun = self.cards.look(host_id, facts, shares if isinstance(shares, str) else None)
+            if rented is not None:
+                rented.card_slowed = self.cards.slowed(host_id)
+            if begun is None:
+                return
+            summary, numbers = f"{host_id}: {begun.why}", dict(begun.numbers)
+            if rented is not None:
+                until = self.fleet.avoid_slowed_machine(rented, numbers["why"])
+                numbers.update(machine=rented.offer.machine_id, hardware=rented.offer.hardware, avoid_until=until)
+                summary += (f"; it works on, and machine {rented.offer.machine_id} is not rented again for "
+                            f"{(until - time.time()) / 86400:.3g} days" if until is not None else
+                            "; it works on, and its machine is not put aside: " + (
+                                "avoid_slowed_machine_days is 0" if self.config.rented.teardown.avoid_slowed_machine_days <= 0
+                                else "its provider's id names a class of machine, not this one"))
+            self.events.record(BEGAN, summary, numbers=numbers, host_id=host_id,
+                               lease_id=rented.lease_id if rented is not None else None)
+        except Exception:  # noqa: BLE001 — what a host says must never stop a pass
+            log.exception("%s: what its agent said of its cards could not be read", host_id)
+
     async def _ask_agent(self, host: SupervisedHost) -> None:
         """Before the probe, so a platform the agent found decides which build the probe looks
         for. A silent agent changes nothing: the host is judged by its engine, as ever.
@@ -1502,6 +1533,7 @@ class Supervisor:
             host.platform_found = agents.platform_of(host.agent, host.platform_found) or host.platform_found
         if host.agent.reachable:
             self._keep_measurements(host.host_id, host.agent.facts)
+        self._look_at_cards(host.host_id, host.agent.facts if host.agent.reachable else None)
         if host.agent.reachable is not was_reachable:
             self.events.record(
                 "agent_reachable" if host.agent.reachable else "agent_unreachable",
@@ -2137,6 +2169,8 @@ class Supervisor:
                 self._rented_clients[host_id] = client
 
             await self.fleet.ask_agent(host)
+            if host.agent is not None:
+                self._look_at_cards(host_id, host.agent_facts, host)
             short = self.fleet.image_falls_short(host)
             if short is not None:
                 # Chosen because it claimed to carry what this host's builds need, and its agent

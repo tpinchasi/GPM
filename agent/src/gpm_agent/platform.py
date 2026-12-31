@@ -34,6 +34,7 @@ and can be named instead, so each branch is tested on any machine.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import platform as _stdlib_platform
 import re
@@ -47,6 +48,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, Callable, Mapping, Optional, Sequence
+
+log = logging.getLogger("gpm_agent")
 
 MACOS, LINUX, WINDOWS = "macos", "linux", "windows"
 
@@ -231,7 +234,8 @@ def program_environment(
 
 @dataclass(frozen=True)
 class Ran:
-    """What one of this module's commands said: its exit code and its output, both streams."""
+    """What one of this module's commands said: its exit code and its output — both streams, but
+    where only what it answers is wanted (`_run_briefly`)."""
 
     code: Optional[int]
     output: str
@@ -240,7 +244,8 @@ class Ran:
 Runner = Callable[..., Ran]
 
 
-def _run(argv: list[str], env: Optional[Mapping[str, str]] = None, timeout_s: float = COMMAND_TIMEOUT_S) -> Ran:
+def _run(argv: list[str], env: Optional[Mapping[str, str]] = None, timeout_s: float = COMMAND_TIMEOUT_S,
+         *, errors_too: bool = True) -> Ran:
     """Run one of this module's literal commands, without a shell. A command that cannot start or
     does not finish is an answer too — `code` None — never an exception.
 
@@ -254,11 +259,13 @@ def _run(argv: list[str], env: Optional[Mapping[str, str]] = None, timeout_s: fl
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return Ran(None, str(exc) or type(exc).__name__)
-    return Ran(done.returncode, (done.stdout or "") + (done.stderr or ""))
+    return Ran(done.returncode, (done.stdout or "") + ((done.stderr or "") if errors_too else ""))
 
 
 def _run_briefly(argv: list[str], env: Optional[Mapping[str, str]] = None) -> Ran:
-    return _run(argv, env, timeout_s=BRIEF_TIMEOUT_S)
+    """A command whose standard output is the answer, compared whole: a warning it writes beside
+    it — macOS's `ps` writes some when its malloc is being logged — is no part of the answer."""
+    return _run(argv, env, timeout_s=BRIEF_TIMEOUT_S, errors_too=False)
 
 
 def start(
@@ -372,7 +379,9 @@ def creation_time(pid: int, *, os_name: Optional[str] = None) -> Optional[int]:
 
 
 def alive(pid: int, *, os_name: Optional[str] = None) -> bool:
-    """Is process `pid` running? Says nothing about *which* program it is: `command_line`."""
+    """Is process `pid` running, and this user's? Says nothing about *which* program it is:
+    `command_line`. One this user may not signal is not one this agent started, whatever number it
+    has, and its command line may be hidden from this user for ever (D391)."""
     if (os_name or system()) == WINDOWS:
         return _windows_alive(pid)
     try:
@@ -380,7 +389,7 @@ def alive(pid: int, *, os_name: Optional[str] = None) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True  # there, and not this user's — which the command-line check then says
+        return False
     except OSError:
         return False
     return not _zombie(pid)
@@ -403,7 +412,11 @@ def command_line(pid: int, *, os_name: Optional[str] = None, run: Optional[Runne
     """A process's command line, or None where it cannot be read: from /proc where there is one,
     else `ps`; on Windows, the process's record from PowerShell. Asked only of a process this
     agent process did not start itself — one it finds in a record after a restart — before
-    signalling it, and to recognise it, a positive answer kept a moment (`started_with`)."""
+    signalling it, and to recognise it, a positive answer kept a moment (`started_with`).
+
+    `ps` that cannot read a process's arguments prints its name in parentheses instead, and exits
+    0 (macOS; seen of a process whose argument pages could not be read): that is not its command
+    line, and is None here too."""
     run = run or _run_briefly
     pid = int(pid)
     if (os_name or system()) == WINDOWS:
@@ -417,7 +430,10 @@ def command_line(pid: int, *, os_name: Optional[str] = None, run: Optional[Runne
     except OSError:
         pass
     said = run(["ps", "-ww", "-o", "command=", "-p", str(pid)])
-    return said.output.encode() if said.code == 0 else None
+    line = said.output.strip()
+    if said.code != 0 or not line or (line.startswith("(") and line.endswith(")")):
+        return None
+    return said.output.encode()
 
 
 def arguments(pid: int, *, os_name: Optional[str] = None) -> Optional[list[str]]:
@@ -486,6 +502,102 @@ def recognised(
         now = creation_time(pid, os_name=os_name)
         return now is not None and now == created
     return started_with(pid, argv, os_name=os_name, run=run)
+
+
+def find_started(argv: Sequence[str], *, os_name: Optional[str] = None, run: Optional[Runner] = None) -> Optional[int]:
+    """The one process of this user running exactly `argv` that was started as this agent starts
+    its servers — as the leader of a session of its own (`start`) — or None where there is none,
+    more than one, or it cannot be told. A command typed in a terminal leads no session, and a
+    process it forked is not the one started. Never on Windows, where a process this agent started
+    is known by its number and its creation time instead (`recognised`)."""
+    os_name = os_name or system()
+    run = run or _run_briefly
+    if os_name == WINDOWS or not argv:
+        return None
+    pids: list[int] = []
+    if Path("/proc/self/cmdline").exists():
+        for entry in Path("/proc").iterdir():
+            try:
+                if entry.name.isdigit() and entry.stat().st_uid == os.getuid():
+                    pids.append(int(entry.name))
+            except OSError:
+                continue  # gone meanwhile
+    else:
+        said = run(["ps", "-x", "-ww", "-U", str(os.getuid()), "-o", "pid=,command="])
+        joined = " ".join(argv)
+        for line in said.output.splitlines() if said.code == 0 else []:
+            number, _, command = line.strip().partition(" ")
+            if number.isdigit() and command.strip().endswith(joined):
+                pids.append(int(number))
+    found = [pid for pid in pids if _leads_session(pid) and started_with(pid, argv, os_name=os_name, run=run) is True]
+    return found[0] if len(found) == 1 else None
+
+
+def _leads_session(pid: int) -> bool:
+    try:
+        return os.getsid(pid) == pid
+    except OSError:
+        return False
+
+
+def taken_back(
+    record: Optional[Mapping[str, Any]], *, search: bool = True, os_name: Optional[str] = None,
+    run: Optional[Runner] = None,
+) -> Optional[dict[str, Any]]:
+    """The record to go on with for a server this agent started and lost hold of: `record`, its
+    last, naming the process that runs it now — or None where none of this user's processes does.
+
+    The process recorded, looked at again, first (`recognised`): one look that went wrong is never
+    the last word on it. Then, with `search`, any other running exactly the recorded argument list
+    (`find_started`) — which the caller asks for only where that list names what no other server
+    shares, its port among it. Nothing that merely resembles it is taken."""
+    argv = (record or {}).get("argv")
+    if record is None or not isinstance(argv, list) or not argv or not all(isinstance(part, str) for part in argv):
+        return None
+    pid, created = record.get("pid"), record.get("created")
+    found = None
+    if isinstance(pid, int) and alive(pid, os_name=os_name) and recognised(
+            pid, argv, created=created if isinstance(created, int) else None, os_name=os_name, run=run):
+        found = pid
+    elif search:
+        found = find_started(argv, os_name=os_name, run=run)
+    if found is None:
+        return None
+    kept = {name: value for name, value in record.items() if name not in ("stopped", "disowned")}
+    return {**kept, "pid": found}
+
+
+async def end_recorded(
+    record: Mapping[str, Any], looks: Callable[[int, dict[str, Any]], Optional[bool]], what: str, *,
+    process: Optional[Process] = None, os_name: Optional[str] = None, **stopping: float,
+) -> bool:
+    """End the server `record` names, and say whether its record is done with (D391): True once
+    none of it runs — its process ended here, or already gone. False where that number is a live
+    process that reads as another's, by `looks`: not signalled, and the one case in which a record is
+    worth keeping, since the look may be wrong. One that cannot be looked at now is neither: an OSError."""
+    pid = record["pid"]
+    if process is None:
+        if not alive(pid, os_name=os_name):
+            return True
+        said = looks(pid, dict(record))
+        if said is None:
+            raise OSError(f"whether process {pid} is the {what} it started could not be read now; it is not stopped")
+        if not said:
+            not_recognised(pid, record.get("argv") or [], what)
+            return False
+    await stop(pid, process=process, os_name=os_name, **stopping)
+    return True
+
+
+def not_recognised(pid: int, argv: Sequence[str], what: str) -> None:
+    """Say in the agent's log that a process recorded as `what` no longer reads as it — with what
+    program it reads as and how long its command line is, never its arguments, which may be
+    another program's secrets."""
+    said = (command_line(pid) or b"").replace(b"\0", b" ").decode(errors="replace").strip()
+    log.warning(
+        "process %s is recorded as the %s this agent started, and does not read as it now (its command line is "
+        "%d characters, beginning %r; %d were recorded): it is not stopped, and its record is kept",
+        pid, what, len(said), said.split(" ")[0][:80], len(" ".join(argv)))
 
 
 async def _until(done: Callable[[], bool], seconds: float, poll_s: float) -> bool:

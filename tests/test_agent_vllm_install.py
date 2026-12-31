@@ -489,6 +489,9 @@ class Started:
     def running_version(self):
         return self.started[-1][1] if self.started else None
 
+    def unread(self):
+        return False
+
     async def foreign(self):
         return False
 

@@ -21,6 +21,7 @@ from typing import Any, ClassVar, Optional
 
 import httpx
 
+from ..countries import country_of_place
 from .base import (
     AccountStatus,
     BidLost,
@@ -370,6 +371,13 @@ class VastProvider:
             # `gpu_arch` — the field `Offer.accelerator` is read from, so a row left out here is
             # one the pool would refuse: another maker's, or one that says none.
             body["gpu_arch"] = {"in": makers_of(query.accelerators)}
+        # By the offer's own `geolocation`, whose two-letter code is what `Offer.country` is read from
+        # (D392): a machine that says none is left out by the first, and refused by the pool after
+        # either.
+        if query.allowed_countries is not None:
+            body["geolocation"] = {"in": list(query.allowed_countries)}
+        elif query.excluded_countries is not None:
+            body["geolocation"] = {"notin": list(query.excluded_countries)}
         # Not `min_cuda_version`: each offer says its driver, which the pool judges (D301), and the
         # provider's own CUDA figure, read from that driver, is not asked to agree with it.
         avoided = [int(m) for m in query.avoid_machines if str(m).isdigit()]
@@ -445,6 +453,8 @@ class VastProvider:
             ram_gb=_gb(entry["cpu_ram"]) if entry.get("cpu_ram") else None,
             reliability=float(entry.get("reliability") or entry.get("reliability2") or 0),
             verified=str(entry.get("verification", "")).lower() == "verified",
+            # "California, US": the place, then its country's two-letter code (D392).
+            country=country_of_place(entry.get("geolocation")),
             # `dlperf` is the provider's own throughput index; it ranks, it does not benchmark.
             throughput_proxy=float(entry.get("dlperf") or entry.get("num_gpus") or 1),
             raw=entry,
@@ -478,7 +488,9 @@ class VastProvider:
         success = bool(payload.get("success", True))
         contract = payload.get("new_contract")
         if success and contract is not None:
-            return Instance(instance_id=str(contract), label=spec.label, machine_id=offer.machine_id)
+            # One machine, rented by its own listing: it is where the listing said (D392).
+            return Instance(instance_id=str(contract), label=spec.label, machine_id=offer.machine_id,
+                            country=offer.country)
 
         # Not a host. Three shapes, told apart because they mean different things:
         # - a refusal proper carries `error` and `msg` and no contract (the documented shape);
@@ -582,6 +594,7 @@ class VastProvider:
                     label=label,
                     machine_id=str(entry.get("machine_id")),
                     raw=entry,
+                    country=country_of_place(entry.get("geolocation")),
                 )
             )
         return found
@@ -620,6 +633,7 @@ class VastProvider:
             # one. The field is always present on this API, so its emptiness is an answer.
             startup_material=bool(entry["onstart"]) if "onstart" in entry else None,
             reported=_state_line(entry),
+            country=country_of_place(entry.get("geolocation")),
         )
 
     async def set_bid(self, instance: Instance, bid: float) -> None:

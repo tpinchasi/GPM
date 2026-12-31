@@ -345,7 +345,7 @@ wheels = [
 
 [[package]]
 name = "gpm-agent"
-version = "0.88.0"
+version = "0.90.0"
 source = { editable = "agent" }
 dependencies = [
     { name = "httpx" },
@@ -404,7 +404,7 @@ requires-dist = [
 
 [[package]]
 name = "gpm-server"
-version = "0.166.0"
+version = "0.169.0"
 source = { editable = "server" }
 dependencies = [
     { name = "cryptography" },

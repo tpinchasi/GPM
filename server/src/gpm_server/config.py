@@ -28,9 +28,17 @@ from typing import (
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
-from . import run_limits
+from . import countries, run_limits
 from .hosted_prices import PRICE_LIST_URL
 from .languages import DEFAULT as DEFAULT_LANGUAGE
 from .languages import is_language
@@ -1991,6 +1999,26 @@ class MakeRoomConfig(BaseModel):
     max_unloads: int = Field(default=4, ge=1, le=16)
 
 
+class SlowedCardsConfig(BaseModel):
+    """When a card counts as having slowed itself down (D396), from what its machine's agent says of
+    it at each pass: busy, far below its highest clock, held there by heat or a hardware slowdown,
+    for long enough. It is said once an episode; a rented machine is then not rented again for
+    `rented.teardown.avoid_slowed_machine_days`. The machine itself is never given up for it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    #: A card less busy than this is not judged: an idle one lowers its clock by design.
+    busy_percent: float = Field(default=50.0, ge=1, le=100)
+    #: Slowed is a core clock below this share of the card's highest.
+    clock_below: float = Field(default=0.5, gt=0, le=0.95)
+    #: For this many minutes of work more than it was not, over many looks — and as many to be over.
+    for_minutes: float = Field(default=5.0, ge=1, le=240)
+    #: Where the maker's tool does not say what holds the clock down, a card this hot (°C) is taken
+    #: to be held down by heat; below it, it is not.
+    hot_c: float = Field(default=85.0, ge=50, le=120)
+
+
 class AnswerCacheConfig(BaseModel):
     """Answers kept for a session and given again to the same request of it (D245). Off unless
     the operator turns it on: it is the one place the pool keeps what apps send and get."""
@@ -2325,6 +2353,8 @@ class PoolSettings(BaseModel):
     answer_cache: AnswerCacheConfig = Field(default_factory=AnswerCacheConfig)
     #: Room made across the engines of one machine after a `does_not_fit` refusal (D273).
     make_room: MakeRoomConfig = Field(default_factory=MakeRoomConfig)
+    #: A card held far below its clock by heat, noticed and said (D396).
+    slowed_cards: SlowedCardsConfig = Field(default_factory=SlowedCardsConfig)
     voices: VoicesConfig = Field(default_factory=VoicesConfig)
     #: Sound from words (S29, D346): how long a sound may be asked, and is where unsaid.
     sounds: SoundsConfig = Field(default_factory=SoundsConfig)
@@ -2701,6 +2731,10 @@ def cuda_major(version: str) -> int:
     return int(str(version).split(".", 1)[0])
 
 
+#: The two ways an offer policy limits the country a machine is in (D392): one or the other.
+COUNTRY_LIMITS = ("allowed_countries", "excluded_countries")
+
+
 class OfferPolicy(BaseModel):
     """Hard filters on the market. Never relaxed unattended (supervisor.md §6.1)."""
 
@@ -2778,6 +2812,12 @@ class OfferPolicy(BaseModel):
     #: Hardware names to refuse by substring, case-insensitive — a mining card passes every
     #: numeric filter and will not run the engine.
     exclude_hardware: list[str] = Field(default_factory=list)
+    #: The countries a machine may be in, or those it may not (D392): one list or the other, of
+    #: ISO 3166-1 two-letter codes and `EU`, its member states. With either set, a machine whose
+    #: provider does not say its country is refused. It says where a machine is, as its provider
+    #: reports it — never that a licence or a law is satisfied by it.
+    allowed_countries: Optional[list[str]] = Field(default=None, min_length=1)
+    excluded_countries: Optional[list[str]] = Field(default=None, min_length=1)
     #: The least CUDA version, "major.minor", a machine is **placed at** where its provider places
     #: machines by CUDA version and says no driver (D339) — set by the pool from the
     #: driver floors of the images the machine may start from, never by a file (`placed_at_cuda`).
@@ -2797,8 +2837,55 @@ class OfferPolicy(BaseModel):
         copied._placement_cuda = version
         return copied
 
+    @field_validator(*COUNTRY_LIMITS, mode="before")
+    @classmethod
+    def _countries_are_codes(cls, value: Any) -> Any:
+        return countries.listed(value)
+
+    @property
+    def limits_countries(self) -> bool:
+        """Does this policy limit the country a machine is in (D392)?"""
+        return self.allowed_countries is not None or self.excluded_countries is not None
+
+    def allows_country(self, country: Optional[str]) -> bool:
+        """May a machine in this country be rented (D392)? One not said is not, where a limit is set."""
+        if not self.limits_countries:
+            return True
+        if country is None:
+            return False
+        if self.allowed_countries is not None:
+            return country in countries.expanded(self.allowed_countries)
+        return country not in countries.expanded(self.excluded_countries or ())
+
+    def with_own(self, own: Mapping[str, Any]) -> "OfferPolicy":
+        """This policy with the fields a model profile states for itself (D393) in place of its
+        own — but for the countries, where both limits hold: a profile narrows where a machine may
+        be, and can never widen it. Raises ValueError where the two leave no country."""
+        if not own:
+            return self
+        allowed, excluded = countries.both_limits(self.allowed_countries, self.excluded_countries,
+                                                  own.get("allowed_countries"), own.get("excluded_countries"))
+        if allowed == [] or len(countries.expanded(excluded or ())) == len(countries.CODES):
+            raise ValueError(f"no country is left: machines may be {self.countries_said}, and this profile's "
+                             f"{OfferPolicy(**{field: own.get(field) for field in COUNTRY_LIMITS}).countries_said}; "
+                             "a machine must be within both")
+        return OfferPolicy(**{**self.model_dump(), **own, "allowed_countries": allowed,
+                              "excluded_countries": excluded}).placed_at_cuda(self._placement_cuda)
+
+    @property
+    def countries_said(self) -> str:
+        """Where this policy lets a machine be, in words (D392)."""
+        if self.allowed_countries is not None:
+            return f"in {', '.join(self.allowed_countries)} only"
+        if self.excluded_countries is not None:
+            return f"anywhere but {', '.join(self.excluded_countries)}"
+        return "in any country"
+
     @model_validator(mode="after")
     def _a_machine_can_pass(self) -> "OfferPolicy":
+        if self.allowed_countries is not None and self.excluded_countries is not None:
+            raise ValueError("allowed_countries and excluded_countries are both set: keep one — the countries a "
+                             "machine may be in, or those it may not (D392)")
         if self.max_gpus is not None and self.max_gpus < self.gpus_multiple_of:
             raise ValueError(f"max_gpus ({self.max_gpus}) is below gpus_multiple_of ({self.gpus_multiple_of}): "
                              "no machine could pass both")
@@ -2898,6 +2985,10 @@ class TeardownConfig(BaseModel):
     #: A machine a bid just lost is not bid on again for this long (D124): the listing shows its
     #: least bid, not the bid holding it, so the same bid would lose again.
     avoid_lost_bid_minutes: float = Field(default=30.0, ge=0)
+    #: A rented machine whose card slowed itself down (`pool.slowed_cards`, D396) is not rented again
+    #: for this many days — long enough for work sent once a day. 0 avoids none, those put aside
+    #: before included: how an operator has them back.
+    avoid_slowed_machine_days: float = Field(default=7.0, ge=0, le=90)
     #: How many times one model's download is tried before the host is given up. A cut
     #: download resumes from what arrived, so a retry is cheap; a host is not.
     pull_attempts: int = Field(default=4, ge=1, le=10)
@@ -3174,6 +3265,13 @@ class ProviderConnection(BaseModel):
     margin_without_reported_charges: Optional[float] = Field(default=None, ge=0, lt=1)
 
 
+def _said_by(exc: ValidationError) -> str:
+    """What a policy's own rules refuse, in one line: each field and why."""
+    return "; ".join(": ".join(filter(None, (".".join(str(part) for part in error["loc"]),
+                                             str(error["msg"]).removeprefix("Value error, "))))
+                     for error in exc.errors())
+
+
 class RentedConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -3237,6 +3335,13 @@ class RentedConfig(BaseModel):
     #: (D366): from the same closed list the engine declares (D100), held to the same
     #: rules — vLLM's `expert_parallel` for a mixture-of-experts model spread across its cards.
     profile_engine_options: dict[str, list[str]] = Field(default_factory=dict)
+    #: The offer-policy fields a profile states for itself, by profile (D393): `{chat:
+    #: {max_all_in_hourly: 3.0, min_gpu_memory_gb: 80}}`. Those it names replace the search in
+    #: force's for a machine bought as the profile — on the shared lease or for a workload that
+    #: names the profile; the rest are the search's. The countries alone are never replaced: a machine
+    #: must be within the search's limit and the profile's both. Only the fields stated are kept, so a
+    #: value left out is never mistaken for one stated. The pool's caps bound every machine as before.
+    profile_offer_policy: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _profiles_are_whole(self) -> "RentedConfig":
@@ -3283,7 +3388,8 @@ class RentedConfig(BaseModel):
             if len(set(platforms)) != len(platforms):
                 raise ValueError(f"rented.profile_accelerators.{name} names a platform twice")
         for field, said in (("profile_images", self.profile_images),
-                            ("profile_engine_options", self.profile_engine_options)):
+                            ("profile_engine_options", self.profile_engine_options),
+                            ("profile_offer_policy", self.profile_offer_policy)):
             for name in said:
                 if name not in self.model_profiles:
                     known = ", ".join(sorted(self.model_profiles)) or "none are defined"
@@ -3403,6 +3509,45 @@ class RentedConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _profiles_own_policies_hold(self) -> "RentedConfig":
+        """What a profile states of the offer policy for itself (D393) is held to the policy's own
+        rules, alone and over every search that may be in force."""
+        searches = {"offer_policy": self.offer_policy,
+                    **{f"search_profiles.{name}": policy for name, policy in self.search_profiles.items()}}
+        for name, own in list(self.profile_offer_policy.items()):
+            where = f"rented.profile_offer_policy.{name}"
+            if not own:
+                raise ValueError(f"{where} states nothing: name at least one field of the offer policy, or remove it")
+            if "accelerators" in own:
+                raise ValueError(f"{where}.accelerators: the platforms a profile's machines may be are said in "
+                                 f"rented.profile_accelerators.{name} (D328)")
+            if "max_all_in_hourly" in own and own["max_all_in_hourly"] is None:
+                raise ValueError(f"{where}.max_all_in_hourly must be a price: nothing bids without a ceiling (D108); "
+                                 "leave it out for the search's own")
+            try:
+                alone = OfferPolicy(**own)
+            except ValidationError as exc:
+                raise ValueError(f"{where}: {_said_by(exc)}") from None
+            if "min_disk_gb" in own and alone.min_disk_gb <= 0:
+                raise ValueError(f"{where}.min_disk_gb must be above zero: it is the disk a machine is rented with "
+                                 "(D108); leave it out for the search's own")
+            # Kept as read: a country's one spelling, a number written as text. No list of countries is
+            # nothing of its own, never no limit: the search's holds whatever a profile says.
+            self.profile_offer_policy[name] = {field: getattr(alone, field) for field in own
+                                               if field not in COUNTRY_LIMITS or getattr(alone, field) is not None}
+            if not self.profile_offer_policy[name]:
+                del self.profile_offer_policy[name]
+                continue
+            for search, policy in searches.items():
+                try:
+                    policy.with_own(self.profile_offer_policy[name])
+                except ValidationError as exc:
+                    raise ValueError(f"{where} over rented.{search}: {_said_by(exc)}") from None
+                except ValueError as exc:
+                    raise ValueError(f"{where} over rented.{search}: {exc}") from None
+        return self
+
+    @model_validator(mode="after")
     def _profile_exists(self) -> "RentedConfig":
         """A named profile that is not there would silently fall back to the default policy —
         and the operator would watch the pool buy from a market they thought they had left."""
@@ -3419,6 +3564,24 @@ class RentedConfig(BaseModel):
         if self.search_profile:
             return self.search_profiles[self.search_profile]
         return self.offer_policy
+
+    def policy_of(self, profile: Optional[str], search: Optional[OfferPolicy] = None) -> OfferPolicy:
+        """The offer policy a machine bought as this profile is searched for and held to (D393):
+        the search in force's (or the one given), with the fields the profile states for itself — its
+        countries within the search's, never in place of them. No
+        profile, or one the file no longer names: the search's alone."""
+        return (search or self.policy_in_force).with_own(self.profile_offer_policy.get(profile or "") or {})
+
+    @property
+    def highest_all_in_hourly(self) -> Optional[float]:
+        """The most any one machine may cost an hour (D393): the search in force's ceiling, or a
+        profile's own where that is above it. What a worst case is counted with. None while renting
+        is not set up."""
+        if self.max_all_in_hourly is None:
+            return None
+        return max(self.max_all_in_hourly,
+                   *(own["max_all_in_hourly"] for own in self.profile_offer_policy.values()
+                     if own.get("max_all_in_hourly") is not None), 0.0)
 
     @property
     def disk_gb(self) -> float:
@@ -4819,9 +4982,11 @@ class PoolConfig(BaseModel):
             if cards > 1:
                 raise ValueError(f"{said} — rented.split_across_cards.{profile} is {cards}; remove the split, or "
                                  f"search for {first} machines")
-            multiple = self._searches()[where].gpus_multiple_of
+            multiple = self.rented.policy_of(profile, self._searches()[where]).gpus_multiple_of
             if multiple > 1:
-                raise ValueError(f"{said} — rented.{where}.gpus_multiple_of is {multiple}; remove it, or search "
+                stated = (f"profile_offer_policy.{profile}"
+                          if "gpus_multiple_of" in self.rented.profile_offer_policy.get(profile or "", {}) else where)
+                raise ValueError(f"{said} — rented.{stated}.gpus_multiple_of is {multiple}; remove it, or search "
                                  f"for {first} machines")
 
     def _builds_needing_of_the_image(self, profile: Optional[str], engine: str) -> list[tuple[str, frozenset[str]]]:

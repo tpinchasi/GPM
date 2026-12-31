@@ -292,11 +292,13 @@ class VllmServer:
 
     def _current(self) -> Optional[dict[str, Any]]:
         if not self._record_read:
-            self._record_read = True
             try:
                 record = json.loads((self.state_dir / RECORD_FILE).read_text())
-            except (OSError, ValueError):
+            except (FileNotFoundError, ValueError):
                 record = None
+            except OSError:
+                return None  # not readable now: read again next time, never "nothing was started"
+            self._record_read = True
             if isinstance(record, dict) and isinstance(record.get("program"), str) and isinstance(record.get("models"), list):
                 self._record = record
         return self._record
@@ -355,19 +357,50 @@ class VllmServer:
             return False
         if not fresh and self._confirmed is not None and time.monotonic() - self._confirmed < IDENTITY_TRUSTED_S:
             return True
+        said = self._look(record)
+        if said:
+            self._confirmed = time.monotonic()
+            return True
+        if said is None and self._confirmed is not None:
+            return True
+        self._confirmed = None
+        return False
+
+    def _look(self, record: dict[str, Any]) -> Optional[bool]:
+        """Does any process the launcher started still run, by its command line read now? None where
+        one is there and none could be told."""
         unknown = False
         for pid, kind in self._launched():
             if not host_platform.alive(pid, os_name=self.os_name):
                 continue
             said = self._is_ours(pid, kind, record)
             if said:
-                self._confirmed = time.monotonic()
                 return True
             unknown = unknown or said is None
-        if unknown and self._confirmed is not None:
-            return True
-        self._confirmed = None
-        return False
+        return None if unknown else False
+
+    def unread(self) -> bool:
+        """Is a process of it there, and none could be looked at now — so neither ours nor another's?"""
+        record = self._current()
+        if self._starting or record is None or record.get("stopped") or record.get("port") != self.port:
+            return False
+        return not self.ours() and self._look(record) is None
+
+    def _take_back(self) -> bool:
+        """Hold again a vLLM recorded as stopped whose processes are found running after all: read
+        wrongly when it was to be stopped (D391). By the launcher's own record and each process's
+        whole command line, as ever (`_is_ours`)."""
+        record = self._current()
+        if record is None or not record.get("stopped") or record.get("port") != self.port or not self._look(record):
+            return False
+        back = {name: value for name, value in record.items() if name not in ("stopped", "stopped_at")}
+        try:
+            self._remember(back)
+        except OSError:
+            self._record = back  # held all the same; written at its next change
+        self._confirmed = time.monotonic()
+        log.info("took back the vLLM this agent started before")
+        return True
 
     def running_version(self) -> Optional[str]:
         record = self._current()
@@ -393,8 +426,11 @@ class VllmServer:
         return True
 
     async def foreign(self) -> bool:
-        """Something this agent did not start answers on the port."""
-        return not self.ours() and await self.listening()
+        """Something this agent did not start answers on the port — never its own vLLM whose
+        processes could not be looked at now, nor one it lost hold of, which is taken back (D391)."""
+        if self.ours() or self.unread() or not await self.listening():
+            return False
+        return not self.ours() and not self._take_back()
 
     async def _served(self) -> Optional[set[str]]:
         """The models the engine — or the router in front of several — serves now; None if it
@@ -553,6 +589,8 @@ class VllmServer:
         vllm-stop` — and remember that it stopped, with the models it ran. Whatever runs that is
         not its own is left alone. Where that cannot be told now, or the stop fails, it raises
         (an OSError, as an error from the system is), to be asked again."""
+        if (self._current() or {}).get("stopped"):
+            self._take_back()  # its processes run after all: its own to stop
         record = self._current()
         if record is None or record.get("stopped"):
             return

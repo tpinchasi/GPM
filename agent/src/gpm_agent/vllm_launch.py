@@ -662,7 +662,10 @@ def stop_previous(models_dir: Path, *, kill: Optional[Callable[[int, int], None]
     What an older launcher started is listed in the models directory, where it kept its state
     then: on a host upgraded in place those engines still hold the cards and ports. They are
     stopped too, by the same rule, since that file may equally have come from another machine
-    with the models (D139)."""
+    with the models (D139).
+
+    One whose command line cannot be read now is neither signalled nor forgotten: it stays in the
+    list, for the next stop to ask again."""
     models_dir = Path(models_dir)
     cmdline = cmdline or _cmdline
     pids_file = state_dir_for(models_dir) / PIDS_FILE
@@ -687,9 +690,22 @@ def stop_previous(models_dir: Path, *, kill: Optional[Callable[[int, int], None]
     pids += [p for p in older if p not in pids]
     # The helper's number is in the list too, and was dealt with above — or is no longer its.
     listed = [p for p in pids if p not in stopped and p != turns]
-    stopped += _stop([p for p in listed if _ours(p, cmdline, models_dir)], **signalled)
-    pids_file.unlink(missing_ok=True)
+    is_alive = alive or host_platform.alive
+    unread = [p for p in listed if p in pids and is_alive(p) and cmdline(p) is None]
+    stopped += _stop([p for p in listed if p not in unread and _ours(p, cmdline, models_dir)], **signalled)
+    if unread:
+        _write_json(pids_file, unread)
+    else:
+        pids_file.unlink(missing_ok=True)
     return stopped
+
+
+def _listed(pids_file: Path) -> list[int]:
+    """The processes a stop is still to end: the list as it stands."""
+    try:
+        return [int(p) for p in json.loads(pids_file.read_text())]
+    except (OSError, ValueError, TypeError):
+        return []
 
 
 def _alive_by_signal(pid: int, kill: Callable[[int, int], None] = os.kill) -> bool:
@@ -1022,7 +1038,8 @@ def launch(
         process = popen(argv, stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         started.proxy = {"port": port, "pid": getattr(process, "pid", None), "argv": argv}
 
-    (state / PIDS_FILE).write_text(json.dumps(started.pids()))
+    # With whatever the stop above could not read, so that the next one asks about it again.
+    (state / PIDS_FILE).write_text(json.dumps([*started.pids(), *_listed(state / PIDS_FILE)]))
     _record(models_dir, started)
     if helper is not None:
         # Handed over only now that the record it updates is written; through its standard
@@ -1215,10 +1232,11 @@ def stop(models_dir: str | Path, **kwargs: Any) -> list[int]:
     """Stop what the launcher last started here, and forget its record of it: nothing then runs,
     and nothing it started is a model that failed. For the agent that runs vLLM itself (D159), to
     switch versions or hand the port to another engine — run as `gpm-agent vllm-stop`, never in
-    the agent's own process (D63)."""
+    the agent's own process (D63). The record stays while a process in it could not be looked at."""
     models_dir = Path(models_dir).expanduser()
     stopped = stop_previous(models_dir, **kwargs)
-    (state_dir_for(models_dir) / STARTED_FILE).unlink(missing_ok=True)
+    if not _listed(state_dir_for(models_dir) / PIDS_FILE):
+        (state_dir_for(models_dir) / STARTED_FILE).unlink(missing_ok=True)
     return stopped
 
 
@@ -1226,6 +1244,11 @@ def main_stop(args: Any) -> int:
     """`gpm-agent vllm-stop`: what the last `vllm-start` began, stopped."""
     stopped = stop(args.models_dir)
     print(f"gpm-agent vllm-stop: stopped {len(stopped)} process{'' if len(stopped) == 1 else 'es'}")
+    left = _listed(state_dir_for(Path(args.models_dir).expanduser()) / PIDS_FILE)
+    if left:
+        print(f"gpm-agent vllm-stop: whether process {left[0]} is still one it started could not be read now; "
+              "it is not stopped", file=sys.stderr)
+        return 1
     return 0
 
 

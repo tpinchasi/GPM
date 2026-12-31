@@ -724,9 +724,10 @@ async def test_a_host_that_came_up_without_its_start_up_material_is_ended_at_onc
 # --- the agent the pool puts on a host it rents (D63) ---
 
 
-async def test_a_host_that_cannot_take_an_agent_still_prepares(fleet):
+async def test_a_host_that_cannot_take_an_agent_still_prepares(fleet, tmp_path):
     """No agent is never fatal: the host is prepared the way it always was, and the reason is
     recorded rather than left for someone to notice."""
+    fleet.state_dir = tmp_path  # the agent is packed there: not where another test may be packing it
     host = await fleet.prepare(max_spend=1.00, max_hours=2)
 
     async def no_interpreter(_host, command):

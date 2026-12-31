@@ -251,6 +251,19 @@ async function drawHost() {
   refill(document.getElementById("host-dialog-body"), ...hostPanel(detail).filter(Boolean));
 }
 
+// Each card's heat and clock as its agent last said them, and what the pool made of them (D396).
+function cardsHeat(cards) {
+  const said = (value, unit) => (value === null || value === undefined ? null : `${value}${unit}`);
+  return el("div", {},
+    cards.slowed ? el("div", { class: "error" },
+      `A card has slowed itself down since ${clock(cards.slowed_since)}: ${cards.slowed_why || ""}. The machine works on, slower.`) : null,
+    ...(cards.cards || []).map((c) => el("div", {}, `${c.card}: `,
+      [said(c.temperature_c, " °C"), said(c.junction_temperature_c, " °C at its hottest point"),
+        c.core_clock_mhz == null ? null : `${c.core_clock_mhz}${c.core_clock_max_mhz == null ? "" : ` of ${c.core_clock_max_mhz}`} MHz`,
+        said(c.busy_percent, "% busy")].filter(Boolean).join(" · "),
+      (c.held_by || []).length ? el("span", { class: "muted" }, ` · clock held by ${c.held_by.join(", ").replaceAll("_", " ")}`) : null)));
+}
+
 function hostPanel(d) {
   const engine = d.engine || {};
   const progress = Object.entries(d.progress || {});
@@ -267,6 +280,7 @@ function hostPanel(d) {
     facts.push(["lease", d.lease_id || "—"]);
   }
   if (d.provider) facts.push(["the provider says", `${d.provider.state}${d.provider.detail ? " · " + d.provider.detail : ""}`]);
+  if (d.cards) facts.push(["cards", cardsHeat(d.cards)]);
   if (d.tunnel) facts.push(["tunnel", `${d.tunnel.up ? "up" : "down"} on :${d.tunnel.local_port} · ${d.tunnel.restarts} restart(s)`]);
   facts.push(["engine", engine.answers
     ? `answers · ${(engine.on_disk || []).length} on disk, ${(engine.loaded || []).length} loaded`
@@ -659,6 +673,7 @@ function agentPanel(host) {
     el("div", { class: "kv" },
       el("div", { class: "k" }, "machine"), el("div", {}, `${facts.os} · ${facts.arch}`),
       el("div", { class: "k" }, "accelerators"), el("div", {}, accelerators),
+      ...(agent.cards ? [el("div", { class: "k" }, "cards now"), cardsHeat(agent.cards)] : []),
       el("div", { class: "k" }, "capabilities"), el("div", {},
         (host.capabilities || []).join(", ") || "—",
         el("span", { class: "muted" }, (host.configured_capabilities || []).length ? " — as configured" : " — found by the agent")),
@@ -2669,7 +2684,10 @@ function limitsPanel(status) {
   return el("div", { class: "panel" }, el("h2", {}, "Limits"),
     el("div", { class: "kv" },
       el("div", { class: "k" }, "max rented hosts"), el("div", {}, hostLimitControl(status.limits.max_rented_hosts)),
-      el("div", { class: "k" }, "per-host ceiling, all-in"), el("div", {}, rate(status.limits.per_host_ceiling)),
+      el("div", { class: "k" }, "per-host ceiling, all-in"), el("div", {}, rate(status.limits.per_host_ceiling),
+        // The highest any machine may cost: a profile may state its own ceiling (D393).
+        (((status.engine || {}).profiles) || []).some((p) => (p.offer_policy || {}).max_all_in_hourly != null)
+          ? el("span", { class: "muted" }, " — the highest, a profile stating its own") : null),
       el("div", { class: "k" }, "overall cap"), el("div", {}, status.limits.max_hourly_burn == null
         ? el("span", { class: "muted" }, `none — bounded at ${rate(status.limits.worst_case_hourly)} by hosts × ceiling`)
         : rate(status.limits.max_hourly_burn))),
@@ -2705,7 +2723,8 @@ async function rentedHostsTab(status) {
         // What this machine was bought to serve, and what runs it (D93, D94). A pool buying
         // the wrong thing used to look exactly like one buying the right thing.
         el("td", {}, boughtFor(host)),
-        el("td", { class: "muted" }, `${host.machine} · ${host.hardware || ""}`),
+        el("td", { class: "muted" }, `${host.machine} · ${host.hardware || ""}${host.country ? ` · ${host.country}` : ""}`,
+          host.card_slowed ? el("div", { class: "error" }, "its card has slowed itself down") : null),
         el("td", {}, pricedPill(host), host.connection ? el("div", { class: "muted" }, host.connection) : null),
         el("td", { class: "num" }, rate(host.bid_hourly)),
         el("td", { class: "num" }, rate(host.storage_hourly)),
@@ -2737,6 +2756,8 @@ const SEARCH_FIELDS = [
   ["offer_policy", "min_driver_version", "text", "the NVIDIA driver this engine image needs — below it the card sits idle and the CPU serves"],
   ["offer_policy", "min_rocm_driver_version", "text", "the same for a machine of AMD's cards, in AMD's own numbering — judged on AMD's cards alone"],
   ["offer_policy", "verified_only", "checkbox", "only machines the provider has verified"],
+  ["offer_policy", "allowed_countries", "countries", "only machines in these countries — two-letter codes, or EU for its member states; a machine whose provider does not say its country is then refused"],
+  ["offer_policy", "excluded_countries", "countries", "or anywhere but these — one list or the other, not both"],
   ["offer_policy", "exclude_hardware", "list", "refused by name, case-insensitive"],
   ["offer_policy", "avoid_machines", "list", "machine ids to skip — one that keeps failing, say"],
   ["bidding", "premium", "range", "added to the market floor when bidding", 0, 2, 0.01],
@@ -2785,6 +2806,7 @@ const TEARDOWN_FIELDS = [
   ["teardown", "pull_retry_after_s", "range", "wait before the second try; it doubles after", 1, 120, 1],
   ["teardown", "avoid_failed_machine_minutes", "range", "a machine that just failed is skipped for this long", 0, 240, 10],
   ["teardown", "avoid_lost_bid_minutes", "range", "a machine a bid just lost on is not bid on again for this long", 0, 240, 5],
+  ["teardown", "avoid_slowed_machine_days", "range", "a machine whose card slowed itself down for heat is not rented again for this many days; 0 has every such machine back", 0, 30, 1],
   ["teardown", "max_hours_without_deadman", "range", "the longest lease allowed where nothing on the host can stop it billing", 0.5, 12, 0.5],
 ];
 
@@ -2817,14 +2839,17 @@ function controlFor(kind, value, a, b, c) {
       el("option", { value: v, ...(String(value) === v ? { selected: true } : {}) }, v)));
     return { control: input, read: () => input.value };
   }
-  if (kind === "list" || kind === "text") {
-    const shown = value === null || value === undefined ? "" : (kind === "list" ? value.join(", ") : String(value));
+  if (kind === "list" || kind === "countries" || kind === "text") {
+    const shown = value === null || value === undefined ? "" : (kind === "text" ? String(value) : value.join(", "));
     const input = el("input", { type: "text", style: "width:17rem", value: shown });
     return {
       control: input,
       read: () => {
         const raw = input.value.trim();
-        if (kind === "list") return raw ? raw.split(",").map((t) => t.trim()).filter(Boolean) : [];
+        const listed = raw.split(",").map((t) => t.trim()).filter(Boolean);
+        if (kind === "list") return listed;
+        // No country named is no limit, which is null: an empty list is refused (D392).
+        if (kind === "countries") return listed.length ? listed : null;
         return raw === "" ? null : raw;
       },
     };
@@ -3288,19 +3313,29 @@ function needsLine(models, cards = 1) {
 
 const profileName = (model) => model.replace(/[^A-Za-z0-9 ._-]+/g, "-").slice(0, 40);
 
+// The offer-policy values a profile states for itself (rented.profile_offer_policy), in words.
+function ownPolicyWords(own) {
+  return Object.entries(own || {}).map(([key, value]) =>
+    `${key} ${value === null ? "none" : Array.isArray(value) ? value.join(", ") || "none" : value}`).join(", ");
+}
+
 // A profile's own image and engine options (rented.profile_images, rented.profile_engine_options),
+// and what it states of the offer policy for itself (rented.profile_offer_policy),
 // where the file names them: shown, and kept by a save; changed in the file. Where the engine's own
 // image would now do, the pool says the pin may be removed — it never removes it.
 function profileOwnLine(profile) {
   const own = profile.own;
-  if (!own || (!own.image && !own.options.length)) return null;
+  const policy = own ? ownPolicyWords(own.policy) : "";
+  if (!own || (!own.image && !own.options.length && !policy)) return null;
   return el("div", { class: "row" },
     own.image ? el("span", {}, el("span", { class: "muted" }, "starts from its own image "),
       el("span", { class: "mono" }, own.image.image),
       own.image.capabilities && own.image.capabilities.length
         ? el("span", { class: "muted" }, ` (carries ${own.image.capabilities.join(", ")})`) : null) : null,
     own.options.length ? el("span", { class: "muted" }, `${own.image ? " · " : ""}engine options: ${own.options.join(", ")}`) : null,
-    own.unneeded ? el("span", { class: "muted" }, ` · ${own.unneeded}`) : null);
+    own.unneeded ? el("span", { class: "muted" }, ` · ${own.unneeded}`) : null,
+    policy ? el("span", { class: "muted" }, `${own.image || own.options.length ? " · " : ""}its own offer policy: ${policy}`
+      + (own.countries ? ` — with the search's own limit, rented ${own.countries}` : "")) : null);
 }
 // The profiles in the file, or — before a pool has any — the placement in force written as
 // profiles, so that saving without touching them changes only the words, not what is rented.
@@ -3314,8 +3349,9 @@ function profilesFromStatus(status, rented) {
       migrated: false,
       profiles: e.profiles.map((p) => ({
         name: p.name, rented: p.rented, several: p.models.length > 1, cards: p.cards_per_copy || 1,
-        // Its own image and engine options, kept by the save as they are in the file.
-        own: { image: p.image || null, options: p.engine_options || [], unneeded: p.image_unneeded || null },
+        // Its own image, engine options and offer policy, kept by the save as they are in the file.
+        own: { image: p.image || null, options: p.engine_options || [], unneeded: p.image_unneeded || null,
+          policy: p.offer_policy || {}, countries: p.countries || null },
         models: p.models.map((m) => ({ ...row(m.model, m.build), size_gb: m.size_gb ?? about(m.model, m.build).size_gb ?? null })),
       })),
     };
@@ -4308,6 +4344,9 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   }
   const raised = searched.min_gpu_memory_gb > typed.min_gpu_memory_gb || searched.min_disk_gb > typed.min_disk_gb
     || (searched.gpus_multiple_of || 1) > (typed.gpus_multiple_of || 1);
+  // What the profile states for itself stands in place of the values here (D393).
+  const own = ownPolicyWords(next.own_policy);
+  if (own) onlyWhenRaised = false;
   if (onlyWhenRaised && !raised) return null;
   const what = next.profile ? `bought as ${next.profile}, holding ${next.models.join(", ")}` : `holding ${next.models.join(", ")}`;
   const cards = (needs.cards_per_copy || 1) > 1
@@ -4318,7 +4357,10 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
     raised ? ` — so the search asks for ≥ ${searched.min_gpu_memory_gb} GB of card and ${searched.min_disk_gb} GB of disk, above the ${typed.min_gpu_memory_gb} and ${typed.min_disk_gb} set here.`
       : " — within the minimums set here.",
     // The cards' platform its engine's image runs on (D303): asked for whatever is set here.
-    (searched.accelerators || []).length ? ` Only ${searched.accelerators.join(", ")} cards are searched for: the platform its engine's image runs on.` : "");
+    (searched.accelerators || []).length ? ` Only ${searched.accelerators.join(", ")} cards are searched for: the platform its engine's image runs on.` : "",
+    own ? ` Profile ${next.profile} states its own values, used in place of those here: ${own}.` : "",
+    // But a country limit here holds as well as the profile's: what the two leave (D393).
+    next.countries ? ` With the country limit here, its machines are rented ${next.countries}.` : "");
 }
 
 function searchSection(market) {
@@ -4732,7 +4774,7 @@ const marketPanel = (market) => {
   }
   const skipped = Object.entries(market.avoided || {});
   const avoidedNote = skipped.length ? el("p", { class: "muted" },
-    "Skipped for now because they just failed: ",
+    "Skipped for now, each for its own reason: ",
     skipped.map(([machine, why]) => `${machine} (${why})`).join(" · ")) : null;
   // "Could not ask" is not "nothing out there" — say which, or an operator reads a throttled
   // provider as an empty market and goes looking for the wrong problem (D44).
@@ -4795,7 +4837,7 @@ const marketPanel = (market) => {
         el("tbody", {}, (market.best || []).map((offer, index) => el("tr", {},
           el("td", {}, offer.would_rent ?? index === 0 ? el("strong", {}, offer.hardware) : offer.hardware,
             offer.would_rent ? el("span", { title: "what the pool would rent by itself now: the cheapest per worker-hour of the kinds its mode allows, across every provider" }, " ", pill("would rent", "ok")) : null,
-            el("div", { class: "muted mono" }, `${offer.machine} · ${offer.gpu_memory_gb}GB · `,
+            el("div", { class: "muted mono" }, `${offer.machine} · ${offer.gpu_memory_gb}GB · ${offer.country ? `${offer.country} · ` : ""}`,
               // A value the provider does not report is marked as assumed, never shown as measured (§6).
               (offer.assumed || []).includes("download_mbps")
                 ? el("span", { title: "assumed: this provider does not report download speed" }, `≈${offer.download_mbps}Mbps`)
@@ -4849,7 +4891,7 @@ async function rentThis(event, offer) {
         : priced === "spot"
           ? `At the spot price, ${rate(offer.would_bid)}, set by the provider. It can change while the host runs, and the host can be taken back at any time.`
           : `A bid of ${rate(offer.would_bid)} (floor ${rate(offer.floor)}). Cheaper, and it can be outbid at any moment.`),
-      el("p", {}, `Worst case: ${money(spend)} over ${hours}h, this one host. Machine ${offer.machine} · ${offer.gpu_memory_gb} GB · ${offer.workers} workers.`),
+      el("p", {}, `Worst case: ${money(spend)} over ${hours}h, this one host. Machine ${offer.machine}${offer.country ? ` in ${offer.country}` : ""} · ${offer.gpu_memory_gb} GB · ${offer.workers} workers.`),
       (offer.assumed || []).length ? el("p", { class: "muted" },
         `Not reported by the provider, and assumed: ${offer.assumed.map((f) => ({ download_mbps: "download speed", reliability: "reliability", verified: "verified", download_per_gb: "download price" })[f] || f).join(", ")}.`) : null,
       el("p", { class: "muted" }, "Cap and time limit come from the Prepare a host panel above. If this offer has gone, nothing else is rented in its place.")),

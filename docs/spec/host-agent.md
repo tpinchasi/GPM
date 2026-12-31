@@ -383,7 +383,7 @@ together with `install_engines`); the pool never sends a path or a command. Its 
   real server stops with it. The server
   outlives an agent restart and is recognised when the agent comes back by running exactly the
   argument list recorded for it (behind a script's interpreter, as the system runs one), looked
-  at again on every pass.
+  at again on every pass, and taken back if the agent lost hold of it (§2.3, D391).
 - **Facts.** The program's version as its installation names it (1.9.2 has no version flag),
   where it was found, whether `ffmpeg` is present (`--convert` needs it: without it the server
   exits at start), the file on disk, whether `GET /` answers, the build loaded only when the
@@ -1286,7 +1286,25 @@ On Windows, where a process number goes to the next program at once, the time Wi
 process was created is recorded at its start and compared, in one call, instead of reading its
 command line through PowerShell. A look that could not be made — a command that failed or ran out
 of time — is no answer: the last one stands, and a server that cannot be looked at is neither
-signalled nor forgotten. Why it stopped is its exit code and the last line of its log naming an
+signalled nor forgotten — just after the agent restarts there is no last one, and the engine is then neither
+loaded nor failed, nothing is started in its place, and the next look decides (D391). Only what the
+command writes on its standard output is read, and a name in parentheses, which macOS's `ps` prints
+for a process whose arguments it cannot read, is a look that could not be made.
+
+**A server the agent lost hold of is taken back (D391).** A record whose process is gone — or whose
+number is now a process this user may not signal, which is never one the agent started — is forgotten.
+One whose process runs and reads as another's is not signalled; its record is kept, marked `disowned`,
+and the agent's log says what was read, never the arguments. While the agent holds no server — before
+it starts or stops one, and when its port is answered — it looks at the process recorded again, and holds it if
+it reads as its own now; else it holds the one process of its user that runs exactly the recorded argument
+list as the leader of a session of its own, as the agent starts them, where there is exactly one. Then
+a restart asked for stops and starts it as any other, one no longer wanted is stopped, and a switch to
+another version that finds it running still is not made, and is not held against the new version. While a
+process recorded cannot be looked at, nothing is started, and the engine's error says so. Whatever else answers is another program's,
+reported and left alone. `ollama serve` names no port and may be another agent's, so there — and on
+Windows, where a number and a creation time name a process — only the process recorded is looked at.
+vLLM is known by its launcher's list, in which a process that could not be looked at stays. Why a
+server stopped is its exit code and the last line of its log naming an
 error, never a line about a request. The log begins afresh at every start; the one before is kept
 beside it (`ollama.log.1`, likewise `whisper-server.log.1`), its last 20 MB at most.
 
@@ -1652,10 +1670,9 @@ it keeps are cut off. Changing an agent's `engine` from `vllm` to another named 
 vLLM it started running — only an agent of `auto` hands over the engine it ran before; its owner
 stops it with `gpm-agent vllm-stop --models-dir <models>`. A start cancelled while the launcher
 runs (the agent stopped mid-start) can leave engines it had started but not yet recorded; nothing
-stops them until the machine restarts or its owner does. Where `/proc` is mounted with `hidepid`, a
-number from the launcher's record that has gone to another user's process within the same boot
-cannot be looked at: the stop is refused, saying so, a switch is reported as not stopped, and an
-`auto` agent's hand-over waits on it until that process ends or the machine restarts. Every NVIDIA
+stops them until the machine restarts or its owner does. A number from the launcher's record that has
+gone to another user's process, which this agent's user may not signal, counts as gone, also where
+`/proc` is mounted with `hidepid` and that process cannot be looked at (D391). Every NVIDIA
 card the machine has must be one vLLM runs on: a card below compute capability 7.5 (8.0 under
 `auto`) refuses the machine — under `auto`, chooses Ollama — even where its owner keeps that card
 from vLLM with `CUDA_VISIBLE_DEVICES`.
@@ -1907,6 +1924,25 @@ is, that make's cards unread, so a card that died with its tool stuck is not hid
 call, the engines' while the cards are looked at. Ollama's runner looks at the cards for its layout
 (§2.4) in a thread as well. As the agent stops, the tools a look runs are killed and no other is
 started.
+
+**How each card runs now** (D396), on its entry in `accelerators`, each figure only where it was
+read — one that was not is absent, never zero:
+
+| Field | Of an NVIDIA card (`nvidia-smi`) | Of an AMD card (the kernel's files, in its device's directory) |
+|---|---|---|
+| `temperature_c` | `temperature.gpu` | `hwmon`'s sensor labelled `edge` |
+| `junction_temperature_c` | — | `hwmon`'s sensor labelled `junction`, the card's hottest point, only where it gives no `edge` |
+| `core_clock_mhz` | `clocks.current.graphics` | `hwmon`'s `sclk`, else the starred line of `pp_dpm_sclk` |
+| `core_clock_max_mhz` | `clocks.max.graphics` | the highest of `pp_dpm_sclk` |
+| `busy_percent` | `utilization.gpu` | `gpu_busy_percent` |
+| `clock_held_by` | `clocks_event_reasons.active`, or `clocks_throttle_reasons.active`, its older name: a list of `idle`, `application_clocks`, `power_cap`, `hardware_slowdown`, `sync_boost`, `software_thermal_slowdown`, `hardware_thermal_slowdown`, `hardware_power_brake`, `display_clock`, `other`; empty where nothing holds it | — (the files read do not say) |
+
+An Apple card has none of them. NVIDIA's are read in the same run of the tool as the compute
+capability and the driver's version. The tool refuses a whole query for one field it does not know,
+so it is asked with the new name for the reasons, then the old, then without them, and the form it
+answered is kept for an hour; one that answers none is asked the capability and the driver as
+before, and such a card says none of these. They are part of the look at the cards (above), so they
+are as old as `cards_read_age_s` says, and only that look reads them: no engine's own look does.
 
 **AMD cards** (D302), on Linux: every PCI device the kernel's `amdgpu` driver holds — a device
 under `/sys/bus/pci/devices` whose `vendor` is `0x1002` and whose `driver` link ends in `amdgpu` —

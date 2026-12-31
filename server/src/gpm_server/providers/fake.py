@@ -60,6 +60,12 @@ class FakeInstance:
     interrupting: bool = False
     #: The most the pool said it would pay for a spot instance, where it said (D132).
     max_price: Optional[float] = None
+    #: Where it is (D392): its offer's country, or where a test landed or moved it.
+    country: Optional[str] = None
+
+
+#: A machine lands in the country its offer said, unless a test says another (`lands_in`).
+_AS_OFFERED = object()
 
 
 class FakeProvider:
@@ -135,6 +141,12 @@ class FakeProvider:
         #: the search asks for (`OfferQuery.accelerators`, D303) — as a provider that filters by
         #: card maker does. Off: every maker's offers are returned, and the pool refuses them.
         self.filters_by_maker = False
+        #: Scripted: the market leaves out, at the source, offers of countries the search does not
+        #: allow (D392) — as a provider that filters by country does. Off: the pool refuses them.
+        self.filters_by_country = False
+        #: Scripted: this market places its machines itself (D392) — the next ones land in the
+        #: country named here, whatever their offer said, or in one it does not say.
+        self.lands_in: Any = _AS_OFFERED
         #: Every query a search was asked with, for a test to read what the pool asked for.
         self.queries: list[OfferQuery] = []
         #: Scripted: the next instance comes up without the start-up material it was given.
@@ -271,6 +283,7 @@ class FakeProvider:
                 label=i.label,
                 machine_id=i.machine_id,
                 raw={"state": i.state},
+                country=i.country,
             )
             for i in self.instances.values()
             if i.label.startswith(label_prefix) and self._account() == self.home_account
@@ -297,6 +310,7 @@ class FakeProvider:
             and (offer.ram_gb is None or offer.ram_gb >= query.min_ram_gb)
             # Only where a test says this market filters by card maker (D303): by default every
             # maker's offers come back, so the pool's own refusal of them is what a test sees.
+            and (not self.filters_by_country or query.allows_country(offer.country))
             and (not self.filters_by_maker or query.accelerators is None or offer.accelerator in query.accelerators)
             # Two listings, as on a real marketplace: a query gets only the ones it asked for.
             and (query.interruptible if offer.interruptible else query.on_demand)
@@ -380,9 +394,10 @@ class FakeProvider:
             # Handed out in turn and put back, so a long run does not exhaust the market's
             # engines and start creating hosts that can never answer.
             engine_url=self._next_engine_url(),
+            country=offer.country if self.lands_in is _AS_OFFERED else self.lands_in,
         )
         return Instance(instance_id=instance_id, label=spec.label, machine_id=offer.machine_id, volume_id=volume_id,
-                        location=location)
+                        location=location, country=self.instances[instance_id].country)
 
     async def list_volumes(self, label_prefix: str) -> list[VolumeInfo]:
         self._guard("list_volumes")
@@ -443,6 +458,7 @@ class FakeProvider:
             startup_material=bool(found.spec.onstart),
             interrupting=found.interrupting if self.capabilities.interruption_notice else None,
             reported=found.reported,
+            country=found.country,
         )
 
     async def connection(self, instance: Instance) -> ConnectionInfo:

@@ -489,12 +489,13 @@ def test_events_renting_reads_back_and_those_of_open_leases_are_kept(db):
     events = EventLog(db)
     events.record("replaced_for_value", "a host replaced for value", host_id="h1", lease_id="closed-lease")
     events.record("machine_avoided", "a machine avoided", host_id="h1", numbers={"avoid_until": NOW + DAY_S})
+    events.record("card_slowed", "a card slowed", host_id="h1")  # D396: whether its episode is still open
     events.record("worker_adjusted", "of an open lease", host_id="h1", lease_id="open-lease")
     events.record("worker_adjusted", "of a closed lease", host_id="h1", lease_id="closed-lease")
     events.record("worker_adjusted", "of none")
     db.execute("UPDATE events SET ts = ?", (NOW - 40 * DAY_S,))
     stats.prune(NOW)
-    assert sorted(e["summary"] for e in events.recent(10)) == ["a host replaced for value", "a machine avoided",
+    assert sorted(e["summary"] for e in events.recent(10)) == ["a card slowed", "a host replaced for value", "a machine avoided",
                                                               "of an open lease"]
 
 
