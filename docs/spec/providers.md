@@ -280,6 +280,26 @@ condition does not — is passed over unseen rather than refused in words (on Va
 searches checked said it, 192 of 192: decisions, Verified facts). A provider plug-in whose offers
 say no `accelerator` rents nothing for any engine until they do.
 
+**Where a machine is, each plug-in says in a country's code or not at all** (D392,
+`Offer.country`). It matters only where the policy limits countries (supervisor §6.1): an offer that
+says none is then refused, so what a provider cannot say it does not rent.
+
+- **Vast** lists machines: the code its row's `geolocation` ends in. Its search is asked the same
+  limit by `geolocation`, so rows the pool would refuse are not returned against its quota.
+- **Verda** places a machine in the location asked for: that location's `country_code`, from
+  `GET /locations`, kept an hour and read when a machine is asked after too. While it cannot be read every offer says no
+  country.
+- **RunPod** sells a class of card and chooses the machine itself. Its data centers carry no country
+  field, so the country is read from a data center's name in the two forms its names take
+  (`US-KS-2`, `EU-RO-1`); another form says none. Where a limit is set, an allow list is asked of the
+  catalog by `countryCodes`; a type is offered once for each allowed country it is in stock in; and
+  the pod is created with that country's data centers as `dataCenterIds`, which RunPod calls
+  preferred. So the pod is then read for the data center it was given: in another country, or not
+  said within five reads two seconds apart, it is destroyed and the rental ends as `LandedElsewhere` — as it does where the pod could not be
+  destroyed, for the pool to end by its label.
+  A type that lists no data center in stock is refused while a limit is set. A kept volume (D139)
+  in another country than the offer's is not used for it: the offer is refused.
+
 **AMD's cards are rented for an engine or a container build whose image runs on them** (Ollama,
 D309; vLLM, from its own ROCm repository's image, one card a machine, D332; a container
 build that says `accelerators: [rocm]`), where the operator's lists leave `rocm`

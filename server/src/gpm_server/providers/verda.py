@@ -42,6 +42,7 @@ from typing import Any, ClassVar, Optional
 
 import httpx
 
+from ..countries import country_code
 from .base import (
     AccountStatus,
     Charges,
@@ -224,6 +225,12 @@ class VerdaProvider:
         #: The catalog changes when the provider changes its prices, not between passes.
         self._types: Optional[tuple[float, list[dict[str, Any]]]] = None
         self.types_cache_s = 600.0
+        #: The country of each location, by its code, as the provider's own list says (D392), and
+        #: when to ask again: data centers rarely change; a list not read is asked for again sooner.
+        self._countries: dict[str, str] = {}
+        self._countries_until: Optional[float] = None
+        self.locations_cache_s = 3600.0
+        self.locations_retry_s = 300.0
         self._ssh_keys: Optional[tuple[float, list[str]]] = None
         self.ssh_keys_cache_s = 600.0
 
@@ -406,6 +413,31 @@ class VerdaProvider:
         self._types = (now, rows)
         return rows
 
+    async def _read_countries(self) -> None:
+        """Which country each location is in, from the provider's `/locations` (D392). Not read, the
+        last known stay, and a location never read has none: its offers say no country, and are
+        refused where the search limits countries — never a reason to fail the search."""
+        now = time.monotonic()
+        if self._countries_until is not None and now < self._countries_until:
+            return
+        try:
+            rows = await self._list("/locations")
+        except ProviderError as exc:
+            log.warning("the provider's locations could not be read, so new ones have no country: %s", exc)
+            self._countries_until = now + self.locations_retry_s
+            return
+        self._countries = {str(row["code"]): country for row in rows
+                           if row.get("code") and (country := country_code(row.get("country_code")))}
+        self._countries_until = now + self.locations_cache_s
+
+    async def _country_at(self, location: Any) -> Optional[str]:
+        """The country of a machine's own location (D392). The locations are read where this one is not
+        known yet: after a restart a machine is asked after before any market is searched."""
+        code = str(location or "")
+        if code and code not in self._countries:
+            await self._read_countries()
+        return self._countries.get(code)
+
     async def search_offers(self, query: OfferQuery) -> list[Offer]:
         """One offer per instance type, location and kind that can be rented now.
 
@@ -419,6 +451,7 @@ class VerdaProvider:
         # Prices in dollars only: a row in another currency read as dollars would loosen every cap.
         types = {str(t.get("instance_type")): t for t in await self._instance_types()
                  if t.get("instance_type") and str(t.get("currency") or "usd").lower() == "usd"}
+        await self._read_countries()
         found: list[Offer] = []
         for spot in kinds:
             for entry in await self._list("/instance-availability", params={"is_spot": "true" if spot else "false"}):
@@ -450,6 +483,9 @@ class VerdaProvider:
         machine = f"{location}:{type_name}"
         if machine in query.avoid_machines:
             return None
+        country = self._countries.get(location)
+        if country is not None and not query.allows_country(country):
+            return None  # elsewhere (D392); a country not said is left for the pool to refuse, saying so
         # The instance type's `manufacturer` — its cards' maker on a type with cards; a CPU type,
         # whose maker is its processor's, never reaches here. Another maker's than the search asks
         # for, or one the catalog does not say, is not offered: the pool would refuse it (D303).
@@ -491,6 +527,7 @@ class VerdaProvider:
             interruptible=spot,
             bidding=False,
             assumed=("download_mbps", "reliability", "verified"),
+            country=country,
             raw={**row, "location_code": location},
         )
 
@@ -596,7 +633,9 @@ class VerdaProvider:
             await self._delete_script(script_id)
             raise
         return Instance(instance_id=instance_id, label=spec.label, machine_id=offer.machine_id,
-                        raw={"id": instance_id, "startup_script_id": script_id}, location=location)
+                        raw={"id": instance_id, "startup_script_id": script_id}, location=location,
+                        # Created in this one location, by the provider's own field for it (D392).
+                        country=self._countries.get(location))
 
     @staticmethod
     def _created_id(response: httpx.Response) -> Optional[str]:
@@ -678,7 +717,7 @@ class VerdaProvider:
             location = str(entry.get("location") or "") or None
             machine = f"{location}:{entry['instance_type']}" if location and entry.get("instance_type") else None
             found.append(Instance(instance_id=str(entry.get("id")), label=label, machine_id=machine, raw=entry,
-                                  location=location))
+                                  location=location, country=await self._country_at(location)))
         await self._tidy(label_prefix, found)
         return found
 
@@ -735,6 +774,7 @@ class VerdaProvider:
             # Not read from `startup_script_id`: whether a running instance still names its script
             # is not known, and a False here ends the host (D65). Unverified until a live check.
             startup_material=None,
+            country=await self._country_at(entry.get("location") or entry.get("location_code")),
         )
 
     async def connection(self, instance: Instance) -> ConnectionInfo:

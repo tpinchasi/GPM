@@ -66,6 +66,8 @@ MEASURED_ROWS = 20_000
 #: replacements for value (D75) and the machines it avoids, with when each may be tried again. An
 #: event of a lease still open is kept too, whatever its kind.
 KEPT_EVENT_KINDS = frozenset({*MACHINE_EVENT_KINDS, "replaced_for_value", "machine_avoided",
+                              # An episode open longer than a week must not be said again at a restart (D396).
+                              "card_slowed", "card_slowed_over",
                               # A month's budget alert must outlive a week's pruning, or it is said again (D375).
                               "hosted_budget_alert", "hosted_budget_reached"})
 

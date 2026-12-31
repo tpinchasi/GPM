@@ -104,6 +104,21 @@ def test_the_sdk_sends_a_profile_and_the_workload_takes_its_builds(pool):
     assert [b.get("profile") for b in asked_bodies(pool)] == ["speech-vllm", "speech-vllm"]
 
 
+def test_a_program_naming_a_profile_is_held_to_what_the_operator_states_for_it(pool):
+    """D393: the profile's own offer policy, never sent and never answered as something to set."""
+    key = grant(pool)
+    pool.supervisor.config.rented.profile_offer_policy = {"chat": {"max_all_in_hourly": 0.05}}
+    with provisioner(pool, key) as side:
+        assert side.plan_workload(BIG, **SPEC)["refused"] is None, "no profile named: the pool-wide ceiling"
+        assert "no machine on the market passes" in side.plan_workload(BIG, profile="chat", **SPEC)["refused"]
+    with httpx.Client(base_url=pool.url, headers={"Authorization": f"Bearer {key}"}) as http:
+        asked = http.post("/pool/provisioning/requests", json={
+            "kind": "plan", "model": BIG, "profile": "chat", "offer_policy": {"max_all_in_hourly": 1.0}, **SPEC})
+        pool.loop.run(pool.supervisor.provisioning.answer_pending())
+        answered = http.get(f"/pool/provisioning/requests/{asked.json()['request_id']}").json()
+    assert "no machine on the market passes" in answered["answer"]["plan"]["refused"], "values it sends are not taken"
+
+
 def test_without_a_profile_the_refusal_names_the_profile_that_holds_the_model(pool):
     key = grant(pool)
     with provisioner(pool, key) as side, pytest.raises(WorkloadRefused) as refused:

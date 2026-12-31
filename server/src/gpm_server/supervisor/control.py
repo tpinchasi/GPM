@@ -35,6 +35,7 @@ from ..app_keys import AppKeyRefused, AppKeyStore
 from ..catalog import variants_for_host
 from ..config import (
     AUTO_ENGINES,
+    COUNTRY_LIMITS,
     HOSTED_ENGINE,
     HUB_REPO,
     PYTORCH_ENGINE,
@@ -747,6 +748,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "image": (own.model_dump() if (own := rented.profile_images.get(name)) is not None else None),
                 "engine_options": list(rented.profile_engine_options.get(name) or []),
                 "image_unneeded": unneeded.get(name),
+                # The offer-policy values it states for itself, in place of the search's (D393).
+                "offer_policy": dict(rented.profile_offer_policy.get(name) or {}),
+                # Where its machines may be, by its own limit and the search's together, where it states one.
+                "countries": (rented.policy_of(name).countries_said
+                              if set(COUNTRY_LIMITS) & set(rented.profile_offer_policy.get(name) or {}) else None),
             })
         return view
 
@@ -932,6 +938,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "state_not_written": agents.state_not_written(view),
                     "asked_at": view.asked_at if view else None,
                     "facts": view.facts if view and view.reachable else None,
+                    # Its cards' heat and clock, checked and judged (D396); None where it says none.
+                    "cards": supervisor.cards.view(host.host_id),
                     "manages_models": host.config.agent.manage_models,
                     "wanted_engine_settings": agents.wanted_engine_settings(host.config.workers, len(host.required_tags)),
                     "models": view.models if view and view.reachable else None,
@@ -1002,6 +1010,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                         "image": host.instance.spec.image if getattr(host, "instance", None) and getattr(host.instance, "spec", None) else None,
                         "machine": host.offer.machine_id,
                         "hardware": host.offer.hardware,
+                        # Where its provider says it is (D392); null where it does not say.
+                        "country": host.offer.country,
+                        "card_slowed": host.card_slowed,
                         "bid_hourly": host.bid_hourly,
                         # A pool may hold both at once (D55): which can be outbid, which cannot.
                         "interruptible": host.interruptible,
@@ -1119,7 +1130,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "max_hourly_burn": supervisor.config.limits.max_hourly_burn,
                     # What the configured limits actually allow, whichever of them binds (D46).
                     "worst_case_hourly": supervisor.fleet.worst_case_hourly() if supervisor.fleet else 0.0,
-                    "per_host_ceiling": supervisor.config.rented.max_all_in_hourly if supervisor.config.rented else None,
+                    "per_host_ceiling": supervisor.config.rented.highest_all_in_hourly if supervisor.config.rented else None,
                 },
                 # A provider account can be in before renting is set up; until it is, nothing is
                 # rented (D172). None where the pool has no rented section at all.
@@ -1412,7 +1423,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             return []
         return [
             RentedNow(host_id=h.host_id, bid_hourly=h.bid_hourly, storage_hourly=h.offer.storage_hourly,
-                      provider=supervisor.fleet.connection_types.get(h.connection_name, ""))
+                      provider=supervisor.fleet.connection_types.get(h.connection_name, ""),
+                      profile=supervisor.fleet.policy_profile_of(h))
             for h in supervisor.fleet.hosts.values()
             if not h.released
         ] + [
@@ -1720,12 +1732,16 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             # watching a fixed-price host sit there could not say why it was never rented, and
             # the only way to change it was the raw configuration file (D80).
             straight = {key: body[key] for key in ("allocation", "mode", "search_profile") if body.get(key) is not None}
+            # A country list sent as null is one to take out (D392): left out as unset, as another
+            # field's null is, it would go on limiting — and refuse the other list.
+            no_countries = {k: None for k in COUNTRY_LIMITS if k in (body.get("offer_policy") or {})
+                            and body["offer_policy"][k] is None}
             # Save the values on the screen under a name, and switch to it (D87).
             save_as = body.get("save_profile_as")
             if save_as:
                 wanted = {k: v for k, v in (body.get("offer_policy") or {}).items() if v is not None}
                 base = supervisor.config.rented.policy_in_force.model_dump()
-                profile = {k: v for k, v in {**base, **wanted}.items() if v is not None}
+                profile = {k: v for k, v in {**base, **wanted, **no_countries}.items() if v is not None}
                 if _has_section(text, "search_profiles"):
                     text = set_values(text, ("rented", "search_profiles"), {str(save_as): profile})
                 else:
@@ -1746,11 +1762,12 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             rented_config = supervisor.config.rented
             in_force = body.get("search_profile", rented_config.search_profile if rented_config else None)
             edits = {k: v for k, v in (body.get("offer_policy") or {}).items() if v is not None}
-            if edits and in_force and not save_as:
+            if (edits or no_countries) and in_force and not save_as:
                 profile = rented_config.search_profiles.get(in_force) if rented_config else None
                 if profile is None:
                     return _error(400, "bad_request", f"there is no search profile named {in_force!r}")
-                merged = {k: v for k, v in {**profile.model_dump(), **edits}.items() if v is not None}
+                merged = {k: v for k, v in {**profile.model_dump(), **edits, **no_countries}.items()
+                          if v is not None}
                 text = set_values(text, ("rented", "search_profiles"), {str(in_force): merged})
             for section in ("offer_policy", "bidding", "dynamic", "workers_auto", "teardown"):
                 # Saving under a name puts those filter values in the *profile*; writing them
@@ -2121,6 +2138,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         options = {name: list(said) for name, said in config.rented.profile_engine_options.items() if name in profiles}
         if options != config.rented.profile_engine_options:
             rented["profile_engine_options"] = options
+        # And what each states of the offer policy for itself (D393).
+        policies = {name: dict(own) for name, own in config.rented.profile_offer_policy.items() if name in profiles}
+        if policies != config.rented.profile_offer_policy:
+            rented["profile_offer_policy"] = policies
         # One way to say what rented hosts hold (D111); the router in front of several engine
         # processes follows each profile's size, not a switch for the whole pool.
         if config.rented.models is not None:
@@ -3644,6 +3665,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - a detail view never fails over a detail
                 detail["provider"] = {"state": "unknown", "detail": str(exc)}
 
+        # Its cards' heat and clock, and whether one has slowed itself down (D396); None where its
+        # agent says nothing of them.
+        detail["cards"] = supervisor.cards.view(host_id)
         detail["required_tags"] = sorted(required)
         # This machine's own engine, not the pool's default (D93): asked with the wrong
         # adapter, a vLLM host read as "not answering: 405 /api/ps" while it was.
@@ -3997,7 +4021,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             await fleet.destroy(host, "operator asked")
         else:
             return _error(400, "unknown_action", f"{action!r} is not park, drain or release")
-        return JSONResponse({"host_id": host_id, "action": action})
+        # What was done: a host not worth keeping parked is released instead (D139, D396).
+        done = "release" if action == "park" and host.released else action
+        return JSONResponse({"host_id": host_id, "action": done})
 
     @app.post("/pool/down")
     async def down() -> JSONResponse:

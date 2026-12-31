@@ -21,12 +21,16 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 import yaml
 
+from . import countries
 from .config import (
     AUTO_ENGINE,
     AUTO_ENGINES,
+    COUNTRY_LIMITS,
     BestModels,
     ConfigError,
+    OfferPolicy,
     PoolConfig,
+    RentedConfig,
     best_as_written,
     load_config,
 )
@@ -112,6 +116,8 @@ class RentedNow:
     storage_hourly: float = 0.0
     #: The provider it is held at (D129, D133): a change that drops that provider is refused.
     provider: str = ""
+    #: The model profile whose offer policy it is held to (D393), its workload's or its own.
+    profile: Optional[str] = None
 
 
 def containers_turned_on(current: PoolConfig, candidate: PoolConfig) -> Optional[Change]:
@@ -479,6 +485,7 @@ _EXPLAINED = (
     "rented.teardown.idle_minutes", "rented.teardown.deadman_minutes",
     "rented.offer_policy.max_all_in_hourly", "rented.offer_policy.max_all_in_per_gpu",
     "rented.offer_policy.max_download_per_gb", "rented.offer_policy.min_disk_gb",
+    "rented.offer_policy.allowed_countries", "rented.offer_policy.excluded_countries", "rented.profile_offer_policy",
     "capacity_profiles",
 )
 _EXPLAINED_PER_HOST = ("transport", "workers", "disabled", "agent", "residency", "models", "model_residency",
@@ -754,6 +761,91 @@ def _price(cap: Optional[float], unit: str) -> str:
     return "no limit" if cap is None else f"${cap:.3f}{unit}"
 
 
+#: The price ceilings of an offer policy: raised or taken away, the pool may pay more, which is typed
+#: again; the search's own, and a profile's (D393).
+_CEILINGS = (
+    ("max_all_in_hourly", "the most the pool pays per host, all-in, bids included", "/h"),
+    ("max_all_in_per_gpu", "the most the pool pays per card, all-in", "/h"),
+    ("max_download_per_gb", "the download price the pool will accept", "/GB"),
+)
+
+
+def _policy_changes(old: OfferPolicy, new: OfferPolicy, held: Sequence[RentedNow], both_set_up: bool,
+                    profile: Optional[str] = None, fields: Optional[set[str]] = None) -> list[Change]:
+    """What changes of the prices, the disk and the countries one kind of machine is searched for by
+    (D108, D392): every machine's by the search in force, or — `profile` and the `fields` it states
+    — one profile's (D393). What loosens is typed again, whichever way it came about."""
+    changes: list[Change] = []
+    whose = f" for machines of profile {profile}" if profile is not None else ""
+    also = "; a workload created naming the profile, by a provisioning key too, is held to it as well" if profile else ""
+    for field, what, unit in _CEILINGS:
+        old_cap, new_cap = getattr(old, field), getattr(new, field)
+        if (old_cap == new_cap or (field == "max_all_in_hourly" and not both_set_up)
+                or (fields is not None and field not in fields)):
+            continue  # renting set up, or refused unset, is said apart
+        loosened = new_cap is None or (old_cap is not None and new_cap > old_cap)
+        detail = f"{what}{whose} goes from {_price(old_cap, unit)} to {_price(new_cap, unit)}"
+        if not loosened:
+            detail += "; offers above it are rejected from the next pass"
+            if field == "max_all_in_hourly":
+                over = [h for h in held if h.bid_hourly + h.storage_hourly > new_cap]
+                if over:
+                    names = ", ".join(
+                        f"{h.host_id} at ${h.bid_hourly + h.storage_hourly:.3f}" for h in over
+                    )
+                    detail += f"; {names} already costs more, and keeps its bid until it is re-bid"
+        changes.append(Change(
+            f"{field}_{'raised' if loosened else 'lowered'}", detail + also,
+            requires_retype=("none" if new_cap is None else f"{new_cap:.3f}") if loosened else None,
+        ))
+    if (both_set_up and old.min_disk_gb != new.min_disk_gb and (fields is None or "min_disk_gb" in fields)):
+        changes.append(Change(
+            "disk",
+            f"hosts are rented with {new.min_disk_gb:g} GB of disk{whose}, from "
+            f"{old.min_disk_gb:g} GB, and only machines offering that much are "
+            "considered; hosts already running keep theirs",
+        ))
+    if (any(getattr(old, f) != getattr(new, f) for f in COUNTRY_LIMITS)
+            and (fields is None or fields & set(COUNTRY_LIMITS))):
+        # Loosened where any country, or one not said, was refused and no longer is.
+        loosened = any(new.allows_country(c) and not old.allows_country(c) for c in (None, *countries.CODES))
+        changes.append(Change(
+            f"countries_{'widened' if loosened else 'narrowed'}",
+            f"machines{f' of profile {profile}' if profile is not None else ''} are rented {new.countries_said}, where "
+            f"they were rented {old.countries_said}; it applies to hosts rented from now on{also}",
+            requires_retype="countries" if loosened else None,
+        ))
+    return changes
+
+
+def _profile_policy_changes(old: RentedConfig, new: RentedConfig, held: Sequence[RentedNow],
+                            both_set_up: bool) -> list[Change]:
+    """What changes of the offer policy each profile states for itself (D393): by what its machines
+    are held to before and after, so a ceiling taken out of a profile where the search's is higher
+    is as much a loosening as one raised — and one that only follows the search's is said by it."""
+    changes: list[Change] = []
+    for name in sorted(set(old.profile_offer_policy) | set(new.profile_offer_policy)):
+        was, now = old.profile_offer_policy.get(name, {}), new.profile_offer_policy.get(name, {})
+        stated = set(was) | set(now)
+        before, after = old.policy_of(name), new.policy_of(name)
+        said = _policy_changes(before, after, [h for h in held if h.profile == name], both_set_up, name, stated)
+        changes.extend(said)
+        in_words = {*(field for field, _, _ in _CEILINGS), "min_disk_gb", *COUNTRY_LIMITS}
+        for field in sorted(stated):
+            if (field in was) == (field in now) and was.get(field) == now.get(field):
+                continue
+            if field in in_words and getattr(before, field) != getattr(after, field) and said:
+                continue  # said above, in its own words
+            told = (f"its own {field}, {now[field]!r}" if field in now
+                    else f"the search's {field}, {getattr(after, field)!r}, not one of its own")
+            changes.append(Change("profile_setup", f"machines of profile {name} are searched for by {told}; it applies "
+                                  "to hosts rented from now on"))
+        if was and name not in new.model_profiles and any(change.requires_retype for change in said):
+            changes.append(Change("profile_setup", f"profile {name} is gone, and what it stated of the offer policy with "
+                                  "it: a workload created naming it is held to the search's own from now on"))
+    return changes
+
+
 def _limit_changes(current: PoolConfig, candidate: PoolConfig, rented: Sequence[RentedNow]) -> list[Change]:
     changes: list[Change] = []
     old_limits, new_limits = current.limits, candidate.limits
@@ -780,7 +872,7 @@ def _limit_changes(current: PoolConfig, candidate: PoolConfig, rented: Sequence[
         if loosened:
             detail = f"the overall hourly burn cap goes from {says(old_burn)} to {says(new_burn)}"
             if new_burn is None and candidate.rented is not None and candidate.rented.set_up:
-                ceiling = candidate.rented.max_all_in_hourly
+                ceiling = candidate.rented.highest_all_in_hourly
                 bound = new_limits.max_rented_hosts * ceiling
                 detail += (f"; spending is then bounded per host — {new_limits.max_rented_hosts} host(s) × "
                            f"${ceiling:.2f}/h = ${bound:.2f}/h at most")
@@ -819,50 +911,30 @@ def _limit_changes(current: PoolConfig, candidate: PoolConfig, rented: Sequence[
         elif not old_rented.set_up and new_rented.set_up:
             policy = new_rented.policy_in_force
             models = candidate._rented_models()
+            highest = new_rented.highest_all_in_hourly
             changes.append(Change(
                 "renting_set_up",
                 f"renting is set up: machines with {policy.min_disk_gb:g} GB of disk, at most "
-                f"${policy.max_all_in_hourly:.2f}/h each all-in, running {candidate.rented_engine()}"
+                f"${policy.max_all_in_hourly:.2f}/h each all-in"
+                + (f" (${highest:.2f}/h for a profile that states its own)" if highest > policy.max_all_in_hourly else "")
+                + f", running {candidate.rented_engine()}"
                 + (f", for {', '.join(models)}" if models else "")
                 + " — a lease with a dollar cap is still what rents one",
-                requires_retype=f"{policy.max_all_in_hourly:.2f}",
+                requires_retype=f"{highest:.2f}",
             ))
         # The search in force is what the pool rents with (D108) — the file's own policy, or the
         # profile it names — so switching profile can raise the price as surely as editing it.
         old_policy, new_policy = old_rented.policy_in_force, new_rented.policy_in_force
         both_set_up = old_rented.set_up and new_rented.set_up
         # Raising or removing a price ceiling lets the pool pay more, so it is loosening, and
-        # loosening is typed again.
-        for field, what, unit in (
-            ("max_all_in_hourly", "the most the pool pays per host, all-in, bids included", "/h"),
-            ("max_all_in_per_gpu", "the most the pool pays per card, all-in", "/h"),
-            ("max_download_per_gb", "the download price the pool will accept", "/GB"),
-        ):
-            old_cap, new_cap = getattr(old_policy, field), getattr(new_policy, field)
-            if old_cap == new_cap or (field == "max_all_in_hourly" and not both_set_up):
-                continue  # renting set up, or refused unset, is said above
-            loosened = new_cap is None or (old_cap is not None and new_cap > old_cap)
-            detail = f"{what} goes from {_price(old_cap, unit)} to {_price(new_cap, unit)}"
-            if not loosened:
-                detail += "; offers above it are rejected from the next pass"
-                if field == "max_all_in_hourly":
-                    over = [h for h in rented if h.bid_hourly + h.storage_hourly > new_cap]
-                    if over:
-                        names = ", ".join(
-                            f"{h.host_id} at ${h.bid_hourly + h.storage_hourly:.3f}" for h in over
-                        )
-                        detail += f"; {names} already costs more, and keeps its bid until it is re-bid"
-            changes.append(Change(
-                f"{field}_{'raised' if loosened else 'lowered'}", detail,
-                requires_retype=("none" if new_cap is None else f"{new_cap:.3f}") if loosened else None,
-            ))
-        if both_set_up and old_policy.min_disk_gb != new_policy.min_disk_gb:
-            changes.append(Change(
-                "disk",
-                f"hosts are rented with {new_policy.min_disk_gb:g} GB of disk, from "
-                f"{old_policy.min_disk_gb:g} GB, and only machines offering that much are "
-                "considered; hosts already running keep theirs",
-            ))
+        # loosening is typed again — for one profile's machines (D393) as for every machine.
+        stated = {name for name, own in new_rented.profile_offer_policy.items() if "max_all_in_hourly" in own}
+        changes.extend(_policy_changes(old_policy, new_policy, [h for h in rented if h.profile not in stated], both_set_up))
+        changes.extend(_profile_policy_changes(old_rented, new_rented, rented, both_set_up))
+        if new_rented.search_profile and any(getattr(old_rented.offer_policy, f) != getattr(new_rented.offer_policy, f)
+                                             for f in COUNTRY_LIMITS):
+            changes.append(Change("setting", "rented.offer_policy, not the search in force, would rent machines "
+                                  f"{new_rented.offer_policy.countries_said}"))
 
         if candidate.rented_image() != current.rented_image():
             changes.append(Change("image", f"the engine image changes to {candidate.rented_image()}; it applies to hosts rented from now on"))

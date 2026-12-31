@@ -127,7 +127,8 @@ limit. A lease belongs to a workload ([workloads.md](workloads.md), D115): one o
 belongs to the shared workload; `gpm workload create` opens one bound to the workload it makes. The models are the pool's own set. `--allow-rent` is what permits money to be spent;
 without it the lease is served by local and fixed hosts only. **A lease that can rent must carry
 a dollar cap.** Inside an open lease the supervisor may bid, recover and replace unattended;
-with no lease, or a lease exhausted, rented hosts are drained and released. A lease may tighten
+with no lease, or a lease exhausted, rented hosts are drained and released. Right before a provider is
+asked for a machine the lease is read again: one closed since the rental began rents nothing (D396). A lease may tighten
 the pool's configured limits, never loosen them. An abandoned lease expires by its time limit.
 
 **A rented host is watched while it comes up** (D54). `teardown.max_starting_minutes`: its
@@ -345,6 +346,60 @@ restarted before the file is written, it reads the word before, until the pool's
 supervisor restarted meanwhile says it too. The plan of removing a host out of service, or its agent, or switching `manage_models` off
 while it is out, says the same: its agent will not be told it is back.
 
+### 3.5 A card that has slowed itself down (D396)
+
+A card that runs too hot lowers its own clock, and work on it takes several times longer while every
+health check passes. The pass already asks each machine's agent for its facts; what they say of each
+card (host-agent.md §3) is checked — bounded, and dropped where it is not a figure a card can have —
+and judged by a pure function that returns its reasons (`card_heat`). One look finds a card
+
+- **slowed** where it is at least `busy_percent` (50) busy, its core clock is below `clock_below`
+  (0.5) of its highest, **and** it is held there by heat or a hardware slowdown
+  (`software_thermal_slowdown`, `hardware_thermal_slowdown`, `hardware_slowdown`,
+  `hardware_power_brake`). A power cap or a set clock alone is not one. Where the maker's tool does
+  not say what holds the clock, a card at `hot_c` (85 °C) or more is taken to be held by heat, and the
+  reasons say that it was taken so;
+- **not slowed** where it is as busy and not so;
+- **not judged** where it is less busy — an idle card lowers its clock by design — or a figure is missing.
+
+The looks add up to one figure for each card, in seconds, kept between 0 and `for_minutes` (5): a
+look that finds it slowed adds the time since the look before, one that finds it not slowed takes the
+same away, each a minute at most, and one that does not judge it changes nothing. The card counts as
+slowed once the figure reaches the top, and no longer once it is back at 0 — so a card slowed for
+most of its work is noticed though it recovers for a moment between two jobs, in as long as
+slowed work takes to outweigh the rest by five minutes; one hot for moments is not, the work between
+them taking away what they added. After no look has judged a card that does not count for longer than
+`for_minutes` and a minute, its figure is 0 again. So a card that is always slowed, but works for less
+than `for_minutes` at a time with longer gaps than that between, is not noticed. A card that counts
+keeps its figure through any rest: healthy work ends the episode, in pieces however far apart, and a
+card that only idles never ends it. The same look at the cards answered twice
+(`cards_read_age_s`) is one. Nothing is asked more often than it was: the pass's own looks are the
+samples. An AMD card that gives only its hottest point's temperature is not judged: `hot_c` is about
+the edge, and its files give no reason.
+
+**What follows.** One event an episode, `card_slowed`, with the figures and the reasons — said once
+for the operator's hosts that share a machine (D273), and not again by a supervisor restarted
+meanwhile, which takes the episode over with its cards still counted — and `card_slowed_over` once no card counts any
+more. Both are kept when the log is pruned (§4.1). For a **rented** machine, the machine (never the
+offer) is not rented again for `rented.teardown.avoid_slowed_machine_days` (7), by the avoid list
+(§6.1): from when it was noticed, and from its release where a card still counts then. Where the
+provider's id names a class of machine (`machine_ids_are_machines` false) it is not put aside, and
+the event says so. A host whose card counts as slowed, or whose machine is put aside for one, is
+released where it would be parked — by an operator's *Park* too, which then answers `release` — and one
+already parked is released by the next pass, before the pass reads the leases it rents under: it would
+come back to the same card, and parked it bills for its disk. One that is outbid is not bid for
+again: it is released, and its lease rents another where it still needs one. As with any release, a
+**prepared** host's lease closes with its last host, where parking would have kept it open.
+**An operator has such machines back** by setting `avoid_slowed_machine_days` to 0: none is then
+skipped, parked or not, those put aside before included; set above 0 again, those whose days are not
+over are skipped again. These avoidances are kept apart from every other (`slowed_card` in the
+event's numbers), so lifting them lifts no other, and neither shortens the other. **No machine is
+given up for it**: its host serves on. On the operator's own machines it is an event only.
+
+The host's detail and the console show each card's figures, what they were judged and why. An agent
+that says none of this — an older one, an Apple card's — changes nothing. `pool.slowed_cards.enabled:
+false` turns it off.
+
 ## 4. Cost controls
 
 Ordered by value — idle time, not the hourly rate, dominates cost.
@@ -353,15 +408,36 @@ Ordered by value — idle time, not the hourly rate, dominates cost.
 |---|---|
 | Idle release | A rented host with nothing routed for `idle_minutes` (default **2**, D58) is drained, then parked if a lease is still open, else destroyed |
 | Lease expiry | Time or dollar limit reached → drain → destroy. The budget is a hard stop |
-| **Spend is reconciled, not just estimated** | The pool's own figure (bid × time) misses storage while stopped, per-gigabyte download charges and provider rounding. Each pass the supervisor also reads **provider-reported charges** and records both. Each host (and volume) counts at **whichever of its two figures is higher**, and a cap holds back a margin of it, so a lease stops *before* its limit (next row). A gap above a threshold is logged and shown in the console. A provider that cannot report charges must declare so. A read that fails is taken as no figure and said once per connection and words — again only after a pass has read every one of that connection's hosts — as a `charges_unreadable` event in the provider's words (D318). **A charge read after a release** (D323): a provider's billing can lag a machine's use (RunPod's records do), so once a rented machine is released — destroyed and verified, found gone during a pass, or found gone at a restart's adoption — its provider is still asked for its charge, where its plug-in declares `reports_charges`: every 10 minutes (`CHARGES_AFTER_RELEASE_EVERY_S`), until a figure the plug-in says is whole (`Charges.final`) has been read, or for 48 hours after the release (`CHARGES_AFTER_RELEASE_S`), read a last time then — a machine past its window goes only once it was asked in that turn, so one whose connection's turn a failure cut short is asked the next. What is awaited is kept in the database (`charges_awaited`), so a restart reads on. A release also writes the pool's estimate to the moment the machine went; both are written after the release's own bookkeeping (its `released` event, its prepare lease closed) and never in its way — a failure to write either is logged, and the release stands. A connection's machines are asked in a row, each turn starting at the next one, and its first failure ends its turn: a plug-in that bills every instance in one list (RunPod's, Vast's) is called once per connection each time, however many machines it awaits, and one machine whose read always fails holds back the others for a turn, never for good. A figure read is the machine's `reported` figure on its lease, as a live one is — the provider's figure less what was a lease before's (`charges_base`, kept through a restart) — written where it changed, as the running totals it would have been read as while the machine ran: what it adds to the last figure read is spread over the hours the machine's estimate rose in, in proportion, each row at that hour's last estimate and the last row the figure itself, each with `read_at`, when it was read. So an hour's and a day's spend (the stats, a burst's daily budget) count it when the machine ran, and a machine that ran across midnight is counted once. The connection has then reported a charge (next row): margins are worked out live, so every lease open on it is held back at the narrow margin at once, as after a live read, and may rent within its cap. The lease's spend takes the figure as any figure, and a lease still open is held to its cap by the same pass; a figure read after a release never itself starts a rental, and never reopens a closed lease. A figure above the pool's estimate by more than `drift_alert` of it and by more than a cent (`LATE_DRIFT_FLOOR_USD`), and above what was counted for the machine, is a `spend_drift` event in figures (`after_release: true`) — once per machine and lease, and again only once it has risen a further such step since it was said (the event log says what was, so a restart does not repeat it); a figure past a cap is recorded as charged — a cap bounds what the pool starts, not what a provider already charged. A read that fails is said once per connection and words (`charges_unreadable`, `after_release: true`), apart from the live reads', and asked again next time; a window that ends with no figure ever read for the machine is a `charges_not_reported` event, its lease keeping the estimate. A connection no longer configured, or whose plug-in no longer reports charges, is not asked: its machines wait out their window |
+| **Spend is reconciled, not just estimated** | The pool's own figure is the time at the machine's price (its disk's while parked) and what the machine downloaded at its offer's price per gigabyte, counted as it arrives (D391, below the table); it misses provider rounding, and what the provider's own machine fetches — the engine's image. Each pass the supervisor also reads **provider-reported charges** and records both. Each host (and volume) counts at **whichever of its two figures is higher**, and a cap holds back a margin of it, so a lease stops *before* its limit (next row). A gap above a threshold is logged and shown in the console. A provider that cannot report charges must declare so. A read that fails is taken as no figure and said once per connection and words — again only after a pass has read every one of that connection's hosts — as a `charges_unreadable` event in the provider's words (D318). **A charge read after a release** (D323): a provider's billing can lag a machine's use (RunPod's records do), so once a rented machine is released — destroyed and verified, found gone during a pass, or found gone at a restart's adoption — its provider is still asked for its charge, where its plug-in declares `reports_charges`: every 10 minutes (`CHARGES_AFTER_RELEASE_EVERY_S`), until a figure the plug-in says is whole (`Charges.final`) has been read, or for 48 hours after the release (`CHARGES_AFTER_RELEASE_S`), read a last time then — a machine past its window goes only once it was asked in that turn, so one whose connection's turn a failure cut short is asked the next. What is awaited is kept in the database (`charges_awaited`), so a restart reads on. A release also writes the pool's estimate to the moment the machine went; both are written after the release's own bookkeeping (its `released` event, its prepare lease closed) and never in its way — a failure to write either is logged, and the release stands. A connection's machines are asked in a row, each turn starting at the next one, and its first failure ends its turn: a plug-in that bills every instance in one list (RunPod's, Vast's) is called once per connection each time, however many machines it awaits, and one machine whose read always fails holds back the others for a turn, never for good. A figure read is the machine's `reported` figure on its lease, as a live one is — the provider's figure less what was a lease before's (`charges_base`, kept through a restart) — written where it changed, as the running totals it would have been read as while the machine ran: what it adds to the last figure read is spread over the hours the machine's estimate rose in, in proportion, each row at that hour's last estimate and the last row the figure itself, each with `read_at`, when it was read. So an hour's and a day's spend (the stats, a burst's daily budget) count it when the machine ran, and a machine that ran across midnight is counted once. The connection has then reported a charge (next row): margins are worked out live, so every lease open on it is held back at the narrow margin at once, as after a live read, and may rent within its cap. The lease's spend takes the figure as any figure, and a lease still open is held to its cap by the same pass; a figure read after a release never itself starts a rental, and never reopens a closed lease. A figure above the pool's estimate by more than `drift_alert` of it and by more than a cent (`LATE_DRIFT_FLOOR_USD`), and above what was counted for the machine, is a `spend_drift` event in figures (`after_release: true`) — once per machine and lease, and again only once it has risen a further such step since it was said (the event log says what was, so a restart does not repeat it); a figure past a cap is recorded as charged — a cap bounds what the pool starts, not what a provider already charged. A read that fails is said once per connection and words (`charges_unreadable`, `after_release: true`), apart from the live reads', and asked again next time; a window that ends with no figure ever read for the machine is a `charges_not_reported` event, its lease keeping the estimate. A connection no longer configured, or whose plug-in no longer reports charges, is not asked: its machines wait out their window |
 | **Each provider's own margin** (D318) | What is spent on a connection is held back at **its** margin: `cap_safety_margin` (default 10 %) once its plug-in declares `reports_charges` and it has actually reported a charge, else `margin_without_reported_charges` (default 25 %) — also while it is paused (D174), or for a record whose connection is no longer configured. Each may be set on the connection's entry (`rented.providers.<name>`, each at least 0 and below 1); unset, `rented.spend`'s. A connection has *reported* while its last figure is under 30 days old — one read since the supervisor started, or the spend ledger's newest `reported` row for it, by when it was read (a row naming no connection is the legacy one's): a restart keeps a margin earned, a rename while running keeps it too, and a provider whose reports stopped falls back to its wide margin 30 days after its last figure, whether or not the supervisor restarted. **A lease's cap** is reached once Σ over its connections of spend ÷ (1 − that connection's margin) is at `max_spend` — with one margin everywhere, spend at the cap less that margin. What it may still spend on a connection, in that provider's dollars, is (`max_spend` − that sum) × (1 − its margin): whether anything is left is the same answer everywhere; how much depends on where. A figure needed before a connection is chosen takes the widest margin among the connections searched. A burst's budget (D165) is held the same way. Opening a lease answers where it stops on each provider and why, in a sentence (`stops_at`, `stop_line`, [console-and-control-api.md](console-and-control-api.md) §4) |
 | Orphan sweep | Any provider instance carrying this pool's label that the database does not know → alert, destroy after a grace period. Covers instances that bill storage while never running |
 | Verified release | A release counts only once the provider's listing no longer shows the instance; retried with back-off |
 | Rate caps | Maximum rented hosts at once; maximum hourly burn; per-offer bid, all-in and download-price ceilings |
 | Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301). **A machine that says no driver** (D339): an offer of NVIDIA's cards that reports no driver but says the CUDA it runs meets a driver floor — `min_driver_version`, or an image's `min_driver` — where that CUDA is at or above the floor's: the least CUDA major whose least driver is not below the floor (`cuda_for_driver`: 580 at 13.0, 550 at 13.0 too, never looser). The search for a machine of NVIDIA's cards asks for the least CUDA an image it may start from runs at (`placement_cuda_version`; none where the image needs no driver), so a provider that places machines by CUDA says in each offer the CUDA it would be placed at — not a hard filter: an offer that reports its driver is judged by it — and such a machine is created held to the CUDA its offer said (`InstanceSpec.min_cuda_version`), so it lands only where its image runs. **Each maker's driver by its own floor** (D309): `min_driver_version` is NVIDIA's numbering, judged on every offer but one of AMD's cards; `min_rocm_driver_version` is AMD's, judged on AMD's alone, in the same words with *on AMD's cards* added — a machine that does not say its driver is refused where its maker's floor is set. Unset by default: no provider seen reports an AMD machine's driver, so a floor the pool raised would rent none. Ollama's ROCm image needs AMD's ROCm v7 driver; vLLM's ROCm image's is not yet known (decisions, Unverified assumptions; D332) |
 | Replace only when it is cheaper | Re-bidding in place beats replacing whenever the download cost of a new host exceeds the price difference over the hours left (§6) |
-| Spend ledger | Append-only cost events per host and lease: each row a **running total** for its host, lease and source (`estimate`, `reported`), never an increment — a lease's spend is each host's newest figure, a burst's today and this month the rises of its totals dated since then, in the order written, as the stats' fold reads them — a total that went down was re-based and takes nothing back (D165, D323); each host's rows are read from the first dated in the period on, and the one before it (index `spend_period`), never its whole ledger. A provider's figure read after its machine was released is written as the running totals it would have been read as while the machine ran — spread over the hours its estimate rose in — with `read_at` when it was read (D323). A machine moved to another lease (`move_to_lease`) charges the lease before the provider's figure last read and the estimate for the time since — or, where none was read on that lease, the share before and that lease's whole estimate; the share, what it has cost its current lease and from when, and the figure last read with the estimate then are kept through a restart |
+| Spend ledger | Append-only cost events per host and lease: each row a **running total** for its host, lease and source (`estimate`, `reported`), never an increment — a lease's spend is each host's newest figure, a burst's today and this month the rises of its totals dated since then, in the order written, as the stats' fold reads them — a total that went down was re-based and takes nothing back (D165, D323); each host's rows are read from the first dated in the period on, and the one before it (index `spend_period`), never its whole ledger. A provider's figure read after its machine was released is written as the running totals it would have been read as while the machine ran — spread over the hours its estimate rose in — with `read_at` when it was read (D323). A machine moved to another lease (`move_to_lease`) leaves the lease before what it downloaded until then (D391), and charges it the provider's figure last read and the estimate for the time since — or, where none was read on that lease, the share before and that lease's whole estimate; the share, what it has cost its current lease and from when, and the figure last read with the estimate then are kept through a restart |
 | Account balance | What is left in each provider account — read from the provider where its API says it (every 15 minutes, in the background), else typed by the operator — counted down by the spend records since. Nothing new is rented on an account it would not cover an hour of what the pool would run there; running machines are never stopped for it. A hosted API at $0 leaves routing (D188, providers.md §12) |
+
+**What a machine downloaded is in the pool's estimate (D391).** Each byte of a model seen arriving —
+in the agent's report on each pass, or as the engine's own pull says it — adds its offer's download
+price to what the machine has cost its lease, so a cap sees a large download while it runs, at most a
+pass behind. It is counted by the furthest each model was seen to get: a pull cut and resumed, or a
+model found still on disk after a restart or a parking, adds nothing, and one found gone and fetched
+again is paid for again. It belongs to the lease open when it arrived; what is a lease before's
+(`download_base`) and what of each model was seen are in the machine's record, so a pool started again
+counts nothing twice. A machine whose record is from before this is charged once for the download it
+names — or, where it had moved from another lease, not at all.
+
+A rented machine is not trusted, so all its downloads together are bounded, whatever it reports, by the
+disk it was rented with: once, and at most once more for everything it ever fetched again. That is the
+disk the pool asked for, not its offer's, which may be all the machine has free; a record that does not
+say it takes the search's `min_disk_gb`. A machine that lies can so add up to two rented disks' worth
+of download to its lease's estimate, and no more.
+
+Three things are not counted: the engine's image, which the provider's own machine fetches; the
+libraries an agent installs an engine from on a rented machine (ONNX Runtime, PyTorch); and a partial
+download that was lost and began again from nothing, which looks like one resumed. What parking or a
+replacement is weighed against is what fetching its models once more would cost.
 
 ### 4.1 Stats kept, and what is pruned (D194, D195)
 
@@ -397,7 +473,7 @@ lock of the prune's own — folding and `GET /pool/stats` go on beside it:
 | Table | Pruned after | Never pruned |
 |---|---|---|
 | `request_log` | `stats.keep_requests_days` (30, at least 7) | a row not yet folded; a row with a hosted cost younger than 32 days — the UTC month and a provisioner's rolling 30 days are read from them; per build, the newest 20 000 answers a latency curve is made of (D156), and the newest 20 000 chat answers the machine record folds (D69) — the readers' own predicates and limit (`stats.MEASURED_ROWS`); a hosted cost since the moment an account's balance in force was typed or read (D188) |
-| `events` | `stats.keep_requests_days` | the machine record's kinds — `rented`, `prepared`, `eviction`, `released`, `host_gone` and the failures the history counts (D69), which sizing and burst spend read back; `replaced_for_value` and `machine_avoided`, from which a lease's replacements and avoid list are restored; any event of a lease still open |
+| `events` | `stats.keep_requests_days` | the machine record's kinds — `rented`, `prepared`, `eviction`, `released`, `host_gone` and the failures the history counts (D69), which sizing and burst spend read back; `replaced_for_value` and `machine_avoided`, from which a lease's replacements and avoid list are restored; `card_slowed` and `card_slowed_over`, which say whether an episode is still open (§3.5); any event of a lease still open |
 | `spend` | `stats.keep_requests_days` | per lease, host and source: the newest row, the newest before the start of today and of this month (UTC), the newest already folded, and each row whose next is dated across one of those starts or is lower, or that is lower than the one before (a figure read after a release is dated back, a total may be re-based: D323) — every figure lease and burst enforcement reads, which read the same after a prune; and the newest before each moment an account's balance is counted down from (D188) |
 | the hourly tables | `stats.keep_rollups_days` (400) | — |
 
@@ -574,8 +650,8 @@ changes, its figures aside — not for a machine already on its way, nor with no
 
 1. **Hard filters** — memory, memory-bandwidth band, provider verification, reliability,
    download speed, disk, excluded hardware, per-gigabyte download-price ceiling, all-in hourly
-   ceiling, the cards' maker (below, D303), "the model set fits at the pool's context length",
-   the time it would take to be ready (below, D394),
+   ceiling, the cards' maker (below, D303), the country the machine is in (below, D392), "the
+   model set fits at the pool's context length", the time it would take to be ready (below, D394),
    and the machine avoid list —
    which always includes every machine the pool already rents: it is still listed, to be outbid,
    and the tenant it would outbid is the pool (D59).
@@ -590,6 +666,32 @@ changes, its figures aside — not for a machine already on its way, nor with no
    platform (D206; each platform searched keeps its own, D328). A rental tried on a
    connection forgets its last answers there; winning back or restarting a machine already
    held asks the market fresh.
+   **The filters are the policy of the machine wanted** (D393): the search in force, with the values
+   its profile states for itself (`rented.profile_offer_policy`, hosts-routing-capacity.md §3.1) in
+   place of the pool-wide ones, but for the countries, where both limits hold; a machine wanted for no
+   profile is held to the search in force.
+   **Where a machine may be** (D392): `offer_policy.allowed_countries` or
+   `offer_policy.excluded_countries`, not both, in ISO 3166-1 alpha-2 codes and the one group `EU`,
+   its member states — not their territories with codes of their own (`RE`, `GP`, `MQ`, `GF` …), which
+   are named themselves; `UK` is read as `GB`. In YAML, Norway is written `"NO"`, in quotes. With either
+   set, an offer whose provider does not say its country, or not in a form understood, is refused
+   (reason `country`), so a provider that cannot say it for an offer rents nothing there. The
+   supervisor checks it again after the strategy returns, before the bid; on the machine as created,
+   by what its provider says of the machine itself — where the provider chose the machine and does
+   not say where it is, that is a refusal; and each pass, by its status. A machine found elsewhere is
+   out of service at once and destroyed (`country_refused`), again every pass until its provider lists
+   it no more, through a restart too; and it, or its class where the provider sells classes, is not
+   asked for again for an hour at least by a search that limits countries — any other may still rent
+   it. Its start-up script may have run for the seconds before; no request ever reaches it, and what
+   it cost is charged to its lease (D323). A change of the policy ends no running machine; a parked or outbid
+   one it no longer allows is released, not restarted or bid for. **While a machine the pool has given
+   up could not be ended**, for whatever reason it was given up, nothing new is rented on its
+   connection: it is no host any cap counts. Said once to each lease it holds back (`rent_refused`)
+   and in the shared lease's plan, it lifts when
+   the provider no longer lists the machine. Other connections rent as before, and a parked machine
+   there may still be restarted, one whose country is not known only once its provider has answered.
+   This is where a provider says a machine is: the pool cannot verify it, and it settles nothing
+   about a licence, a contract or a law.
    **Ready in time (D394)**: an offer whose machine is expected to take longer than
    `max_preparing_minutes` to be ready — the models' size at the offer's download speed, and
    `workloads.engine_load_s` — is rejected, its reason naming the setting and the speed it would
@@ -599,7 +701,8 @@ changes, its figures aside — not for a machine already on its way, nor with no
    second bound.
    A bid that loses puts its machine aside for `avoid_lost_bid_minutes` and ends the round (D124);
    a create refused as gone that made an instance anyway (found under its label and destroyed)
-   puts its machine aside for `avoid_failed_machine_minutes`. Every machine put aside is read back
+   puts its machine aside for `avoid_failed_machine_minutes`. One whose card slowed itself down is
+   put aside for `avoid_slowed_machine_days` (§3.5). Every machine put aside is read back
    from the event log after a restart, until its time is up. A refusal is recorded with the
    provider's own answer (`provider_response`), credential-named fields redacted, whichever
    provider gave it.
@@ -655,10 +758,10 @@ changes, its figures aside — not for a machine already on its way, nor with no
 
    Every strategy is clamped by **two ceilings**: the search's `max_all_in_hourly` — the most a
    host may cost per hour, all-in, so the bid stops at it less the storage the host is billed
-   beside the bid (D108) — and `on_demand_crossover` (default 0.8) × the on-demand price of an
+   beside the bid (D108); a profile's own where it states one (D393) — and `on_demand_crossover` (default 0.8) × the on-demand price of an
    equivalent offer. Past the second an interruptible host has the eviction risk without the
    discount. The same all-in maximum filters the market, holds every re-bid after an eviction,
-   and times `max_rented_hosts` bounds the pool's hourly spend: one number, not a search limit
+   and times `max_rented_hosts` bounds the pool's hourly spend (the highest any profile states, D393): one number, not a search limit
    beside a separate bid limit that could disagree with it.
 
    **What is searched for is what is rented (D108).** Each offer is priced for the disk the host
@@ -1000,6 +1103,15 @@ neither probe it, install an agent, nor end it early — it bills until the givi
 closes. Writing the key once is a guess about boot ordering on somebody else's image; putting
 it back for as long as the machine is still settling is not. The loop ends on its own, so a
 long-lived host carries nothing extra.
+
+**Its login opens no terminal (D391).** Some machines' logins open a terminal multiplexer for every
+sign-in, a command's too, and the command fails with *open terminal failed: not a terminal*. Before
+the key goes in, the start-up script writes the empty file that turns this off, `.no_auto_tmux` in the
+login user's home, on every provider; elsewhere nothing reads it. A machine still answering so while
+its agent is installed has not run its script that far: it is asked again on a later pass, and no
+attempt at the agent is used up. One that never stops is ended by `max_starting_minutes`, where only
+an agent can prepare it.
+
 ## 8. Preparing a rented host on request
 
 Overflow-driven renting answers "demand exceeded what I have". **Prepare a host** answers "get
@@ -1132,6 +1244,12 @@ pool:
     recently_loaded_s: 120                     # a model loaded more lately is never unloaded
     refusal_max_age_s: 120                     # a refusal older than this when first read is left alone
     max_unloads: 4                             # the most models one round unloads
+  slowed_cards:                                # §3.5, D396: a card held far below its clock by heat
+    enabled: true
+    busy_percent: 50                           # a card less busy is not judged
+    clock_below: 0.5                           # of its highest core clock
+    for_minutes: 5                             # of work, over many looks
+    hot_c: 85                                  # taken for heat at this and over, where the tool gives no reason
 
 router:
   listen: 127.0.0.1:11435
@@ -1206,13 +1324,16 @@ rented:
     # is rented (D172); search_profiles always name both.
     offer_policy: { min_vram_gb: 64, min_disk_gb: 60,          # the disk each host is rented with
                     max_all_in_hourly: 0.60,                   # the most per host-hour, all-in; bids stop here
-                    max_download_per_gb: 0.01 }
+                    max_download_per_gb: 0.01,
+                    allowed_countries: [EU, US] }              # or excluded_countries (D392); unset: anywhere
+    profile_offer_policy: { <profile>: { max_all_in_hourly: 1.20 } }   # its own values, the rest inherited (D393)
     scale:    { scale_up_after_s: 120, scale_down_after_s: 600, min_useful_hours: 1, one_at_a_time: true }
     bidding:  { strategy: floor_plus_premium, premium: 0.02,
                 on_demand_crossover: 0.8, attempts: 3, retry_market_every_min: 10 }
     spend:    { cap_safety_margin: 0.10, margin_without_reported_charges: 0.25, drift_alert: 0.15 }  # a connection's own where set
     prepare:  { max_park_hours: 72, default_when_ready: join }
-    teardown: { idle_minutes: 2, destroy_idle_minutes: 5, drain_timeout_s: 300, deadman_minutes: 20, deadman_action: destroy }
+    teardown: { idle_minutes: 2, destroy_idle_minutes: 5, drain_timeout_s: 300, deadman_minutes: 20, deadman_action: destroy,
+                avoid_slowed_machine_days: 7 }  # D396; 0 avoids none, and has back those put aside
 
 capacity_profiles:                             # workers per hardware class; first match wins
   - match: { hardware: "1x RTX PRO 6000 Max-Q" }  # the offer's hardware, compared whole

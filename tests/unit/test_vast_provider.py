@@ -906,3 +906,41 @@ async def test_a_search_no_cards_platform_could_pass_asks_nothing():
     seen = []
     assert await provider(listings(seen)).search_offers(OfferQuery(accelerators=())) == []
     assert seen == []
+
+
+# --- the country a machine is in (D392) ---
+
+
+@pytest.mark.parametrize("said, country", [("California, US", "US"), ("Sweden, SE", "SE"), ("DE", "DE"),
+                                           ("Somewhere", None), ("", None), (None, None)])
+async def test_an_offer_says_its_country_as_the_listing_does_or_none(said, country):
+    (offer,) = await provider(market(bid_offers=({**OFFER, "geolocation": said},))).search_offers(OfferQuery())
+    assert offer.country == country
+
+
+@pytest.mark.parametrize("limit, asked", [
+    ({"allowed_countries": ("CA", "US")}, {"in": ["CA", "US"]}),
+    ({"excluded_countries": ("CN",)}, {"notin": ["CN"]}),
+    ({}, None),
+])
+async def test_a_search_limited_by_country_asks_the_market_for_it(limit, asked):
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.read()))
+        return httpx.Response(200, json={"offers": []})
+
+    await provider(handler).search_offers(OfferQuery(**limit))
+    assert seen[0].get("geolocation") == asked
+
+
+async def test_an_instance_says_the_country_it_is_in():
+    entry = {"id": 7, "label": "p/rented-1", "machine_id": 999, "actual_status": "running",
+             "intended_status": "running", "geolocation": "Quebec, CA"}
+
+    def handler(request):
+        return httpx.Response(200, json={"instances": [entry] if request.url.path.endswith("/instances/") else entry})
+
+    p = provider(handler)
+    (instance,) = await p.list_instances("p/")
+    assert instance.country == "CA" and (await p.status(instance)).country == "CA"

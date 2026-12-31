@@ -617,6 +617,21 @@ def accelerator_refusal(offer: Offer, applied: Sequence[str]) -> Optional[str]:
     return None
 
 
+def country_refusal(country: Optional[str], policy: OfferPolicy) -> Optional[str]:
+    """Why a machine in this country may not be rented (D392), or None. One whose provider does not
+    say its country is refused wherever a limit is set: a place not known is not an allowed one. The
+    same words for an offer, for the machine it became, and for one whose provider moved it."""
+    if policy.allows_country(country):
+        return None
+    if policy.allowed_countries is not None:
+        limit = f"only {', '.join(policy.allowed_countries)} {'is' if len(policy.allowed_countries) == 1 else 'are'} allowed"
+    else:
+        limit = f"{', '.join(policy.excluded_countries or ())} {'is' if len(policy.excluded_countries or ()) == 1 else 'are'} excluded"
+    if country is None:
+        return f"country: the provider does not say which country this machine is in, and {limit}"
+    return f"country: {country}, and {limit}"
+
+
 def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0) -> list[str]:
     """Hard filters. **Never relaxed unattended** — an empty result means stay paused."""
     # Each reason is "<filter>: <what happened>". The filter name is stable, so the console
@@ -705,6 +720,9 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
             reasons.append(f"machine memory: {offer.ram_gb:g}GB, below the {policy.min_ram_gb:g}GB minimum")
     if policy.verified_only and not offer.verified:
         reasons.append("verification: the provider has not verified this machine")
+    refused = country_refusal(offer.country, policy)
+    if refused:
+        reasons.append(refused)
     if offer.machine_id in policy.avoid_machines:
         reasons.append(f"avoid list: machine {offer.machine_id} is on it")
     excluded = next(
@@ -882,19 +900,22 @@ def decide_eviction(
     lease: Optional[LeaseView],
     cfg: BiddingConfig,
     policy: OfferPolicy,
+    not_wanted: Optional[str] = None,
 ) -> EvictionDecision:
     """Outbid: win the machine back if a bid within the ceilings can, and otherwise let it go
     (D109). The machine already holds the disk and the models it was prepared with; a bid that
     wins it back is worth more than anything a new rental could give sooner. Whether that bid
     won is judged after it is placed — the supervisor releases a host its re-bid did not bring
-    back."""
+    back. `not_wanted`: why the machine is not to be won back at any price (D396)."""
     if lease is None or not lease.allow_rent:
         return EvictionDecision(
             "destroy", None, ["no lease allows renting, so the host is not replaced"]
         )
 
     reasons: list[str] = []
-    if same_machine_offer is None:
+    if not_wanted is not None:
+        reasons.append(f"not won back: {not_wanted}")
+    elif same_machine_offer is None:
         reasons.append("the machine's price could not be read, so there is nothing to bid against")
     else:
         rebid = price_bid(same_machine_offer, cfg, policy, lease.max_all_in_hourly)
