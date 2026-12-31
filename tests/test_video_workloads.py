@@ -10,24 +10,34 @@ predict server for the machines' engines and a stand-in for their agents. Nothin
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import httpx
 import pytest
+import uvicorn
+from fakes.browser import a_browser, open_page
 from fakes.fake_predict_server import FAKE_CLIP
-from fakes.harness import APP_KEY, EngineSpec, ServerHandle, pool_harness
-from gpm_client import VideoFailed, WorkloadProvisioner, WorkloadRefused
-from gpm_server import sealing, video_jobs
-from gpm_server.config import VideoJobsConfig
-from gpm_server.db import Database
+from fakes.harness import APP_KEY, EngineSpec, ServerHandle, pool_harness, unused_port
+from gpm_client import PoolRequestError, VideoFailed, WorkloadProvisioner, WorkloadRefused
+from gpm_server import cli, sealing, video_jobs
+from gpm_server.cli import listener_options
+from gpm_server.config import CatalogEntry, VideoJobsConfig
+from gpm_server.db import Database, HostRow, HostTable
 from gpm_server.providers import default_offer
 from gpm_server.router import videos
+from gpm_server.router.app import create_app
 from gpm_server.supervisor import hostagent
 from gpm_server.supervisor.control import create_control_app
 from gpm_server.supervisor.service import Supervisor
-from gpm_server.workload_store import WorkloadStore
+from gpm_server.supervisor.workloads import _machines_said
+from gpm_server.workload_store import WorkloadStore, fingerprint
+from test_console_workloads import HELPERS
+from test_provisioning import _server_certificate, make_ca
 
 ADMIN = "gpmx_clips_admin"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -55,6 +65,9 @@ class Agents:
         self.downloaded.set()
         self.engines: dict[str, object] = {}
         self.loaded: dict[str, list[str]] = {}
+        #: What a build's running server says it takes besides text, by its tag: said only by a server
+        #: that was already running when asked, as a real one's is.
+        self.inputs: dict[str, list[str]] = {}
         self.transport = httpx.MockTransport(self.answer)
 
     def answer(self, request):
@@ -68,12 +81,14 @@ class Agents:
         if path.endswith("/engine/version"):
             return httpx.Response(200, json={"allowed": True, "running": "2.15.0.3"})
         if path.endswith("/models"):
-            here = self.downloaded.is_set() or at not in self.engines
+            here, ran = self.downloaded.is_set() or at not in self.engines, list(loaded)
             if here and at in self.engines:
                 self.engines[at].start(body["tags"])
                 loaded[:] = body["tags"]
             return httpx.Response(200, json={"engine_answers": here, "surplus": [], "models": [
-                {"tag": t, "on_disk": here, "loaded": here, "size_bytes": 1000} for t in body.get("tags") or ["clipper"]]})
+                {"tag": t, "on_disk": here, "loaded": here, "size_bytes": 1000,
+                 **({"inputs": self.inputs[t]} if t in self.inputs and t in ran else {})}
+                for t in body.get("tags") or ["clipper"]]})
         return httpx.Response(404)
 
 
@@ -84,17 +99,17 @@ def machine(offer_id, **said):
 
 
 @contextmanager
-def clips(monkeypatch, *, videos_settings=None, offers=2, extra=None):
+def clips(monkeypatch, *, videos_settings=None, offers=2, extra=None, builds=(CLIPPER,)):
     """A pool whose own machine `mac` makes clips with the same build a workload would rent for, a
-    market of two machines, and a control API an operator reaches."""
+    market of machines, and a control API an operator reaches."""
     monkeypatch.setenv("CLIP_AGENT_KEY", "test-agent-key")
     with pool_harness(
         [EngineSpec(id="mac", resident={"clipper"}, engine="pytorch"), EngineSpec(id="box", resident={"chatter:7b"})],
         host_overrides={"mac": {"models": ["clips"], "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "CLIP_AGENT_KEY"}},
                         "box": {"models": ["chatter"]}},
-        rentable=[EngineSpec(id=f"market-{n}", resident=set(), engine="pytorch") for n in (1, 2)],
+        rentable=[EngineSpec(id=f"market-{n}", resident=set(), engine="pytorch") for n in range(1, max(offers, 3) + 1)],
         model_set=["clips", "chatter"],
-        catalog={"clips": {"variants": [CLIPPER]}, "other-clips": {"variants": [OTHER], "workloads_only": True},
+        catalog={"clips": {"variants": list(builds)}, "other-clips": {"variants": [OTHER], "workloads_only": True},
                  "chatter": {"variants": [{"tag": "chatter:7b"}]}},
         rented={"provider": "fake", "engine": "pytorch", "workers": 4, "models": ["clips"],
                 "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.0}, "bidding": {"premium": 0.02},
@@ -110,6 +125,7 @@ def clips(monkeypatch, *, videos_settings=None, offers=2, extra=None):
         pool.wire()
         pool.supervisor.fleet.provider.offers = [machine(f"o-{n}") for n in range(1, offers + 1)]
         control = ServerHandle(create_control_app(pool.supervisor, pool.config), pool.loop)
+        pool.control_url = control.base_url
         pool.control = httpx.Client(base_url=control.base_url, headers={"Authorization": f"Bearer {ADMIN}"}, timeout=30)
         try:
             yield pool
@@ -165,8 +181,8 @@ def passes(pool, condition, within_s=30.0):
 
 
 def rows(pool):
-    return pool.database.query("SELECT id, status, attempts, host_id, error_code, error_message, claimed_by, workload "
-                               "FROM video_jobs ORDER BY created_at, rowid")
+    return pool.database.query("SELECT id, status, attempts, host_id, error_code, error_message, claimed_by, workload, "
+                               "given_back FROM video_jobs ORDER BY created_at, rowid")
 
 
 def machines_of(pool, name):
@@ -375,15 +391,51 @@ def test_a_machine_taken_away_costs_the_job_no_try_and_the_next_one_makes_it(mon
             pool.loop.run(pool.supervisor.fleet.drain(host, "the provider is taking it back"))
             host.drain_until = 0.0
         engine.running = False
+        published, publish = [], pool.supervisor._publish_rented
+
+        def publishing():
+            published.append(rows(pool)[0]["given_back"])
+            publish()
+
+        monkeypatch.setattr(pool.supervisor, "_publish_rented", publishing)
         pool.reprobe()
         (row,) = rows(pool)
-        assert (row["status"], row["attempts"], row["claimed_by"]) == ("queued", 0, None)
+        assert (row["status"], row["attempts"], row["claimed_by"], row["given_back"]) == ("queued", 0, None, 1)
+        assert published == [0], "given back only once the host table says its machine is gone"
+        assert host.host_id not in {r.host_id for r in pool.supervisor.table.all() if r.state == "ready"}
         for each in pool.rentable.values():
             each.fake.video_gate.set()
         done = passes(pool, lambda: (lambda j: j if j.done else None)(w.client.video_status(job)))
         assert done.status == "completed", done
         (row,) = rows(pool)
         assert row["attempts"] == 1 and row["host_id"] != host.host_id
+
+
+@pytest.mark.timeout(120)
+def test_a_router_that_has_not_yet_read_that_a_machine_is_gone_sends_it_nothing(monkeypatch):
+    with clips(monkeypatch, videos_settings={"max_attempts": 1}) as pool, program(pool) as side, \
+            side.workload("clips", machines="interruptible", **SPEC) as w:
+        (host,) = ready(pool, w)
+        hold(pool)
+        send(w, 3)
+        passes(pool, lambda: rows(pool)[0]["status"] == "in_progress")
+
+        async def stale(*asked, **named):
+            """This router reads the host table no more."""
+
+        with monkeypatch.context() as behind:
+            behind.setattr(pool.state.registry, "refresh", stale)
+            pool.supervisor.fleet.provider.offers = []
+            pool.supervisor.fleet.provider.end(host.instance.instance_id)
+            pool.reprobe()
+            pool.app.state.videos.passed_over.clear()
+            time.sleep(1.0)
+            assert any(h.host_id == host.host_id and h.state.value == "ready" for h in pool.state.hosts), "as it still reads"
+            assert [(r["status"], r["attempts"], r["claimed_by"]) for r in rows(pool)] == [("queued", 0, None)] * 3
+        for engine in pool.rentable.values():
+            engine.fake.video_gate.set()
+        pool.supervisor.fleet.provider.offers = [machine("o-9")]
+        passes(pool, lambda: {r["status"] for r in rows(pool)} == {"completed"})
 
 
 @pytest.mark.timeout(120)
@@ -580,12 +632,17 @@ def test_a_key_minted_later_finds_the_jobs_and_opens_what_finishes_after_it(monk
             passes(pool, lambda: app.get(f"/v1/videos/{during}").json()["status"] == "completed")
             assert app.get(f"/v1/videos/{during}/content").content == FAKE_CLIP, "sealed to both"
             shut = app.get(f"/v1/videos/{before}/content")
-            assert (shut.status_code, shut.json()["reason"]) == (409, "video_sealed_to_earlier_key")
+            assert (shut.status_code, shut.json()["reason"]) == (409, "video_sealed_to_another_key")
+            assert "before this key was made" in shut.json()["detail"]
         with pool.client(key=old) as app:
             assert app.get(f"/v1/videos/{before}/content").content == FAKE_CLIP, "kept for the key it opens with"
             assert app.get(f"/v1/videos/{during}/content").content == FAKE_CLIP
         with pool.client() as app:
             assert app.get(f"/v1/videos/{during}/content").status_code == 404
+        kept = videos.store_for(pool.app.state.pool).path(during)
+        kept.write_bytes(kept.read_bytes()[:-1] + b"?")
+        with pool.client(key=new) as app:  # not the key that started it, and sealed to all the same
+            assert app.get(f"/v1/videos/{during}/content").json()["reason"] == "video_gone"
 
 
 def test_a_result_sealed_to_several_opens_with_each_and_no_other():
@@ -602,6 +659,553 @@ def test_a_result_sealed_to_several_opens_with_each_and_no_other():
     assert sealing.open_sealed(first, "video_1", alone) == b"clip", "to one key, as any job's"
 
 
+# --- a job its workload's own build does not make ---
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (512).to_bytes(4, "big") * 2 + b"\x08\x02\x00\x00\x00" + b"\x00" * 64
+#: The build a workload rents for (named first), beside one of the same model that takes everything.
+PLAIN = {**CLIPPER, "inputs": [], "unguided": True}
+TAKES_ALL = {**CLIPPER, "tag": "pictured", "inputs": ["image"], "size_gb": 12.0,
+             "weights": {"hub": "owner/pictured-model", "revision": COMMIT}}
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("carried", [{"input_reference": PNG}, {"guidance": 6.0}, {"negative_prompt": "blur"}])
+def test_what_another_build_takes_is_refused_by_the_build_the_workload_runs(monkeypatch, carried):
+    with clips(monkeypatch, builds=(PLAIN, TAKES_ALL)) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        assert pool.supervisor.workloads.get(w.name).builds == {"clips": "clipper"}
+        refresh(pool)
+        for name in ("clips", "clipper"):
+            with pytest.raises(PoolRequestError) as refused:
+                w.client.create_video(name, "a", seconds=1, size="480x832", **carried)
+            assert (refused.value.status_code, refused.value.body["reason"]) == (400, "input_not_accepted")
+        assert rows(pool) == []
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("carried", [{"input_reference": PNG}, {"guidance": 6.0}])
+def test_a_queued_job_its_build_does_not_take_fails_when_its_machine_is_ready(monkeypatch, carried):
+    """Queued while its build was not known to refuse it: failed once claimed, and the next is made."""
+    with clips(monkeypatch, builds=(CLIPPER, TAKES_ALL)) as pool, program(pool) as side, \
+            side.workload("clips", **SPEC) as w:
+        pool.agents.downloaded.clear()
+        refresh(pool)
+        job = w.client.create_video("clips", "a", seconds=1, size="480x832", **carried)
+        (after,) = send(w)
+        build = pool.app.state.pool.config.catalog["clips"].variants[0]
+        monkeypatch.setattr(build, "inputs", [])
+        monkeypatch.setattr(build, "unguided", True)
+        pool.app.state.pool.apply(pool.app.state.pool.config)
+        pool.agents.downloaded.set()
+        passes(pool, lambda: w.client.video_status(after).status == "completed")
+        failed = w.client.video_status(job)
+        assert (failed.status, failed.error_code) == ("failed", "input_not_accepted")
+        assert rows(pool)[0]["attempts"] == 0, "never sent to a machine"
+
+
+@pytest.mark.timeout(120)
+def test_what_the_machines_own_engine_says_it_does_not_take_fails_a_job_too(monkeypatch):
+    """The catalog says nothing of pictures: the build's running server does, once it is here."""
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        pool.agents.downloaded.clear()
+        pool.agents.inputs = {"clipper": []}
+        refresh(pool)
+        job = w.client.create_video("clips", "a", seconds=1, size="480x832", input_reference=PNG)
+        (after,) = send(w)
+        pool.agents.downloaded.set()
+        passes(pool, lambda: w.client.video_status(after).status == "completed")
+        failed = w.client.video_status(job)
+        assert (failed.status, failed.error_code) == ("failed", "input_not_accepted"), failed
+        assert rows(pool)[0]["attempts"] == 0 and "this workload's machines" in failed.error_message
+        with pytest.raises(PoolRequestError) as refused:
+            w.client.create_video("clips", "a", seconds=1, size="480x832", input_reference=PNG)
+        assert refused.value.body["reason"] == "input_not_accepted"
+        # Known again after the supervisor starts anew, whatever it had been told before.
+        pool.restart_supervisor()
+        pool.wire()
+        passes(pool, lambda: [h.state for h in machines_of(pool, w.name)] == ["ready"])
+        assert [r.observed for r in pool.supervisor.table.all() if r.workload] == [{"clipper": ()}]
+
+
+@pytest.mark.timeout(120)
+def test_a_job_named_by_its_builds_tag_says_what_it_waits_for(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        ready(pool, w)
+        hold(pool)
+        send(w, 1)
+        passes(pool, lambda: rows(pool)[0]["status"] == "in_progress")
+        (by_tag,) = send(w, 1, model="clipper")
+        assert w.client.video_status(by_tag).waiting_code == "waiting_turn"
+
+
+# --- a job that takes its machine down ---
+
+
+@pytest.mark.timeout(120)
+def test_an_on_demand_machine_that_stops_counts_against_the_job_it_was_making(monkeypatch):
+    with clips(monkeypatch, videos_settings={"max_attempts": 2}, offers=4) as pool, program(pool) as side:
+        pool.supervisor.fleet.provider.offers = [machine(f"o-{n}", interruptible=False) for n in range(4)]
+        w = side.workload("clips", machines="on_demand", **SPEC)
+        ready(pool, w)
+        hold(pool)
+        (job,) = send(w)
+        used = []
+        for _ in range(2):
+            passes(pool, lambda: rows(pool)[0]["status"] == "in_progress")
+            host = next(h for h in machines_of(pool, w.name) if h.host_id == rows(pool)[0]["host_id"])
+            assert not host.interruptible
+            used.append(host.host_id)
+            pool.supervisor.fleet.provider.evict(host.instance.instance_id)  # it reads stopped
+            engine_of(pool, host).running = False
+            passes(pool, lambda: rows(pool)[0]["status"] != "in_progress")
+        done = passes(pool, lambda: (lambda j: j if j.done else None)(w.client.video_status(job)))
+        assert done.error_code == "host_lost" and len(set(used)) == 2
+        (row,) = rows(pool)
+        assert (row["attempts"], row["given_back"]) == (2, 0)
+        w.end()
+
+
+@pytest.mark.timeout(120)
+def test_two_routers_make_one_clip_at_a_time_on_one_machine(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        (host,) = ready(pool, w)
+        second = ServerHandle(create_app(pool.config, database=pool.database), pool.loop)
+        try:
+            hold(pool)
+            send(w, 6)
+            passes(pool, lambda: any(r["status"] == "in_progress" for r in rows(pool)))
+            for _ in range(10):
+                pool.reprobe()
+                time.sleep(0.05)
+            assert sum(r["claimed_by"] is not None for r in rows(pool)) == 1
+            assert engine_of(pool, host).video_asked == 1
+            engine_of(pool, host).video_gate.set()
+            passes(pool, lambda: {r["status"] for r in rows(pool)} == {"completed"})
+        finally:
+            second.stop()
+
+
+@pytest.mark.timeout(120)
+def test_the_ready_replacement_takes_the_next_job_while_the_old_machine_finishes(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", machines="interruptible", **SPEC) as w:
+        (old,) = ready(pool, w)
+        hold(pool)
+        send(w, 2)
+        passes(pool, lambda: [r["status"] for r in rows(pool)] == ["in_progress", "queued"] and pool.database.query(
+            "SELECT busy FROM host_counters WHERE host_id = ? AND busy = 1", (old.host_id,)))
+        pool.loop.run(pool.supervisor.fleet.drain(old, "the provider is taking it back"))
+        passes(pool, lambda: [r["status"] for r in rows(pool)] == ["in_progress", "in_progress"])
+        assert rows(pool)[0]["host_id"] == old.host_id != rows(pool)[1]["host_id"] and old.state == "draining"
+
+
+# --- machines that cannot be ready in time ---
+
+
+def without_a_machine(pool, w, offers):
+    """The workload's machine goes, and the market now has `offers`."""
+    provider = pool.supervisor.fleet.provider
+    provider.offers = offers
+    for held in list(provider.instances):
+        provider.end(held)
+    passes(pool, lambda: not machines_of(pool, w.name))
+    (job,) = send(w)
+    for _ in range(4):
+        pool.reprobe()
+    return w.client.video_status(job)
+
+
+@pytest.mark.timeout(120)
+def test_a_machine_too_slow_to_be_ready_in_time_is_not_rented_and_the_plan_says_so(monkeypatch):
+    slow = [machine("o-7", download_mbps=20.0), machine("o-8", download_mbps=30.0)]
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        ready(pool, w)
+        waiting = without_a_machine(pool, w, slow).waiting
+        assert not pool.supervisor.fleet.provider.instances
+        assert waiting["code"] == "no_machine_available" and "longer to fetch the model" in waiting["message"]
+        assert w.state()["machines"][0]["message"] == waiting["message"]
+        why = pool.supervisor.fleet.not_in_time(slow[0], 10.0)
+        assert "rented.teardown.max_preparing_minutes" in why and "20Mbps" in why and "would need 49Mbps" in why, why
+        with pytest.raises(WorkloadRefused, match="ready in time") as refused:
+            side.plan_workload("clips", **SPEC)
+            side.workload("clips", **SPEC)
+        assert "30Mbps" in str(refused.value) and "max_preparing_minutes" in str(refused.value), "the quickest, and the setting"
+
+
+def test_a_size_or_speed_not_known_is_not_judged_and_the_shared_lease_is(monkeypatch):
+    with clips(monkeypatch) as pool:
+        fleet = pool.supervisor.fleet
+        quick, slow, unsaid = machine("o-1"), machine("o-2", download_mbps=20.0), machine("o-3", download_mbps=None)
+        rejected = {}
+        kept = fleet.in_time([(o, 1.0) for o in (quick, slow, unsaid)], rejected, 10.0)
+        assert [o.offer_id for o, _ in kept] == ["o-1", "o-3"] and "max_preparing_minutes" in rejected["o-2"][0]
+        assert [o.offer_id for o, _ in fleet.in_time([(slow, 1.0)], {}, 0.0)] == ["o-2"], "no size: as before"
+        assert fleet.in_time([(slow, 1.0)], {}, 10.0, 2.0, lambda offer: True), "copied, not downloaded"
+        fleet.provider.offers = [slow]
+        opened = pool.control.post("/pool/leases", json={"workers": 1, "max_spend": 2.0, "allow_rent": True})
+        assert opened.status_code in (200, 201), opened.text
+        (lease,) = pool.supervisor.leases.open_leases()
+
+        async def rent():
+            async with pool.supervisor.pass_lock:
+                return await fleet.rent_one(lease, ["asked for by the test"])
+
+        assert pool.loop.run(rent()) is None and not fleet.provider.instances
+        fleet.provider.offers = [quick]
+        assert pool.loop.run(rent()) is not None
+
+
+@pytest.mark.timeout(120)
+def test_machines_never_ready_in_time_stop_its_renting_and_the_job_says_how_many(monkeypatch):
+    with clips(monkeypatch, offers=4) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        pool.agents.downloaded.clear()
+        (job,) = send(w)
+        first = w.client.video_status(job).waiting
+        for given_up in range(2):
+            (host,) = passes(pool, lambda: [h for h in machines_of(pool, w.name) if h.state == "preparing"])
+            said = w.client.video_status(job).waiting
+            assert said["code"] == "machine_starting"
+            if given_up:
+                assert "the one after 1 that was given up" in said["message"] and said["since"] > first["since"]
+            time.sleep(1.1)  # its moments are whole seconds
+            host.preparing_since = time.time() - 31 * 60
+            host.engine_seen_at = time.time()
+            passes(pool, lambda gone=host: gone.released)
+        passes(pool, lambda: w.client.video_status(job).waiting_code == "renting_stopped")
+        for _ in range(3):
+            pool.reprobe()
+        assert not pool.supervisor.fleet.provider.instances and w.client.video_status(job).status == "queued"
+        (stop,) = pool.supervisor.fleet.stops_of(workload=w.name)
+        assert "max_preparing_minutes" in stop["words"]
+
+
+def test_only_a_workloads_machines_count_as_failed_for_not_being_ready_in_time(monkeypatch):
+    with clips(monkeypatch) as pool:
+        fleet = pool.supervisor.fleet
+        assert fleet.given_up_unready(SimpleNamespace(workload=None)) is None
+        assert "max_preparing_minutes" in fleet.given_up_unready(SimpleNamespace(workload="a"))
+
+
+@pytest.mark.timeout(120)
+def test_nothing_is_rented_that_could_not_be_ready_before_the_workload_is_over(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        ready(pool, w)
+        # Four minutes left; this build takes over five from an offer: ten gigabytes, and its engine's load.
+        pool.database.execute("UPDATE leases SET opened_at = ? WHERE workload = ?", (time.time() - 7200 + 240, w.name))
+        waiting = without_a_machine(pool, w, [machine("o-5")]).waiting
+        assert not pool.supervisor.fleet.provider.instances
+        assert waiting["code"] == "no_machine_available" and "what is left of this workload's hours" in waiting["message"]
+
+
+@pytest.mark.timeout(120)
+def test_what_a_download_costs_is_part_of_what_a_machine_costs(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        def proposed():
+            asked = {"name": "other", "model": "clips", "parallel": 1, "hours": 2}
+            return pool.control.post("/pool/workloads/plan", json=asked).json()["plan"]["max_spend"]
+
+        cheap = proposed()
+        pool.supervisor.fleet.provider.offers = [machine(f"o-{n}", download_per_gb=0.10) for n in (1, 2)]
+        assert proposed() == pytest.approx(cheap + 0.90, abs=0.03), \
+            "ten gigabytes at $0.10 rather than $0.01"
+        ready(pool, w)
+        waiting = without_a_machine(pool, w, [machine("o-6", download_per_gb=0.30)]).waiting
+        assert not pool.supervisor.fleet.provider.instances, "$3.00 of its $3.00 to download"
+        assert waiting["code"] == "no_machine_available" and "dollars" in waiting["message"]
+        assert "to download its models" in pool.supervisor.fleet.last_refusal
+
+
+# --- what its key may ask, and what its clips say ---
+
+
+@pytest.mark.timeout(120)
+def test_a_clip_model_answers_no_predict_to_a_workloads_key(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        (host,) = ready(pool, w)
+        body = {"model": "clips", "inputs": {"prompt": "a", "frames": 24, "width": 480, "height": 832}}
+        with pool.client(key=w.key) as app:
+            refused = app.post("/v1/predict", json=body)
+            assert (refused.status_code, refused.json()["reason"]) == (400, "kind_not_served"), refused.text
+            assert "/v1/videos" in refused.json()["detail"]
+        assert engine_of(pool, host).video_asked == 0
+
+
+@pytest.mark.timeout(120)
+def test_a_clip_that_does_not_open_says_the_true_reason(monkeypatch):
+    with clips(monkeypatch) as pool:
+        made = pool.control.post("/pool/workloads", json={"name": "team", "model": "clips", "parallel": 1, "hours": 2,
+                                                          "max_spend": 3.0})
+        first = made.json()["connection"]["api_key"]
+        # As a key minted before the pool kept anything to seal a clip to.
+        pool.database.execute("UPDATE workload_keys SET clip_key = NULL")
+        second = pool.control.post("/pool/workloads/team/keys").json()["connection"]["api_key"]
+        refresh(pool)
+        with pool.client(key=second) as app:
+            job = app.post("/v1/videos", json={"model": "clips", "prompt": "a", "seconds": "1", "size": "480x832"}).json()["id"]
+            passes(pool, lambda: app.get(f"/v1/videos/{job}").json()["status"] == "completed")
+            assert app.get(f"/v1/videos/{job}/content").content == FAKE_CLIP
+        with pool.client(key=first) as app:
+            shut = app.get(f"/v1/videos/{job}/content")
+            assert (shut.status_code, shut.json()["reason"]) == (409, "video_sealed_to_another_key")
+            assert "only with the key that started it" in shut.json()["detail"]
+        kept = videos.store_for(pool.app.state.pool).path(job)
+        kept.write_bytes(kept.read_bytes()[:-1] + b"?")
+        with pool.client(key=second) as app:
+            gone = app.get(f"/v1/videos/{job}/content")
+            assert (gone.status_code, gone.json()["reason"]) == (404, "video_gone") and "damaged" in gone.json()["detail"]
+        assert kept.exists(), "never removed for it"
+
+
+@pytest.mark.timeout(120)
+def test_a_workloads_clip_is_given_sound_with_any_key_that_opens_it(monkeypatch):
+    """`source_video` with a workload's key: opened with the key presented, judged by the clip's own size
+    whatever its seal adds. One engine runs on a workload's machines, so no plan holds both models yet:
+    the second is written into this workload's row."""
+    from test_source_video import FOLEY, FOLEY_IMAGE
+
+    with clips(monkeypatch) as pool:
+        made = pool.control.post("/pool/workloads", json={"name": "team", "model": "clips", "parallel": 1, "hours": 2,
+                                                          "max_spend": 3.0})
+        first = made.json()["connection"]["api_key"]
+        pool.control.post("/pool/workloads/team/keys")  # sealed to two
+        refresh(pool)
+        body = {"model": "clips", "prompt": "a", "seconds": "1", "size": "480x832"}
+        with pool.client(key=first) as app, pool.client() as shared:
+            job = app.post("/v1/videos", json=body).json()["id"]
+            passes(pool, lambda: app.get(f"/v1/videos/{job}").json()["status"] == "completed")
+            later = pool.control.post("/pool/workloads/team/keys").json()["connection"]["api_key"]
+            state = pool.app.state.pool
+            monkeypatch.setitem(state.config.catalog, "sounds", CatalogEntry.model_validate({"variants": [FOLEY]}))
+            monkeypatch.setattr(state, "refusal_for", lambda *asked: None)  # no host of this pool holds it
+            (row,) = pool.database.query("SELECT builds, targets, groups FROM workloads")
+            targets, groups = json.loads(row["targets"]), json.loads(row["groups"])
+            groups[0]["models"].append("sounds")
+            groups[0]["builds"]["sounds"] = FOLEY_IMAGE
+            pool.database.execute("UPDATE workloads SET builds = ?, targets = ?, groups = ?, updated_at = ?", (
+                json.dumps({**json.loads(row["builds"]), "sounds": FOLEY_IMAGE}),
+                json.dumps([*targets, {**targets[0], "model": "sounds"}]), json.dumps(groups), time.time()))
+            refresh(pool)
+            foley = state.config.pool.videos.foley
+            monkeypatch.setattr(foley, "max_mb", len(FAKE_CLIP) / 1e6)  # the clip's own size, to the byte
+            sound = {"model": "sounds", "source_video": job}
+            started = app.post("/v1/videos", json=sound)
+            assert started.status_code == 202, started.text
+            assert (started.json()["seconds"], started.json()["size"]) == ("1", "480x832")
+            assert shared.post("/v1/videos", json=sound).json()["reason"] == "source_video_not_found"
+            with pool.client(key=later) as newer:
+                assert newer.post("/v1/videos", json=sound).json()["reason"] == "video_sealed_to_another_key"
+            kept = videos.store_for(state).path(job)
+            kept.write_bytes(kept.read_bytes()[:-1] + b"?")
+            gone = app.post("/v1/videos", json=sound)
+            assert (gone.status_code, gone.json()["reason"]) == (410, "source_video_gone")
+            monkeypatch.setattr(foley, "max_mb", (len(FAKE_CLIP) - 1) / 1e6)
+            assert app.post("/v1/videos", json=sound).json()["reason"] == "invalid_field"
+
+
+def test_what_a_seal_adds_is_known_from_its_first_bytes():
+    clip = b"c" * 100
+    for count in (1, 2, 5):
+        keys = [sealing.public_key(f"gpmw_{n}", "video_1") for n in range(count)]
+        sealed = sealing.seal_to_each(keys, clip, "video_1")
+        assert len(sealed) - sealing.overhead_of(sealed[:16]) == len(clip), count
+
+
+@pytest.mark.timeout(120)
+def test_a_list_cut_short_says_there_is_more(monkeypatch):
+    monkeypatch.setattr(videos, "WORKLOAD_LIST_LIMIT", 2)
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        refresh(pool)
+        with pool.client(key=w.key) as app:
+            for count, more in ((2, False), (3, True)):
+                while len(rows(pool)) < count:
+                    send(w)
+                said = app.get("/v1/videos").json()
+                assert (len(said["data"]), said["has_more"]) == (2, more)
+
+
+@pytest.mark.timeout(120)
+def test_an_expired_key_reads_and_starts_nothing_and_clips_are_not_sealed_to_it(monkeypatch):
+    with clips(monkeypatch) as pool:
+        made = pool.control.post("/pool/workloads", json={"name": "team", "model": "clips", "parallel": 1, "hours": 2,
+                                                          "max_spend": 3.0})
+        old = made.json()["connection"]["api_key"]
+        new = pool.control.post("/pool/workloads/team/keys").json()["connection"]["api_key"]
+        refresh(pool)
+        body = {"model": "clips", "prompt": "a", "seconds": "1", "size": "480x832"}
+        with pool.client(key=old) as app:
+            job = app.post("/v1/videos", json=body).json()["id"]
+        now = time.time()
+        pool.database.execute("UPDATE workload_keys SET not_after = ?, updated_at = ? WHERE hashed = ?",
+                              (now - 1, now, fingerprint(old)))
+        refresh(pool)
+        with pool.client(key=old) as app:
+            for answer in (app.post("/v1/videos", json=body), app.get("/v1/videos"), app.get(f"/v1/videos/{job}"),
+                           app.get(f"/v1/videos/{job}/content"), app.delete(f"/v1/videos/{job}")):
+                assert answer.status_code == 401, answer.text
+        assert len(WorkloadStore(pool.database).clip_keys("team")) == 1
+        with pool.client(key=new) as app:
+            passes(pool, lambda: app.get(f"/v1/videos/{job}").json()["status"] == "completed")
+            assert app.get(f"/v1/videos/{job}/content").content == FAKE_CLIP
+
+
+@pytest.mark.timeout(120)
+def test_one_reference_is_one_job_across_a_workloads_keys(monkeypatch):
+    with clips(monkeypatch) as pool:
+        made = pool.control.post("/pool/workloads", json={"name": "team", "model": "clips", "parallel": 1, "hours": 2,
+                                                          "max_spend": 3.0})
+        keys = [made.json()["connection"]["api_key"],
+                pool.control.post("/pool/workloads/team/keys").json()["connection"]["api_key"]]
+        refresh(pool)
+        body = {"model": "clips", "prompt": "a", "seconds": "1", "size": "480x832", "client_ref": "scene:1"}
+        answers = []
+        for key in keys:
+            with pool.client(key=key) as app:
+                answers.append(app.post("/v1/videos", json=body))
+                assert [j["client_ref"] for j in app.get("/v1/videos", params={"client_ref": "scene:1"}).json()["data"]] == [
+                    "scene:1"]
+        assert [a.status_code for a in answers] == [202, 409] and answers[1].json()["reason"] == "client_ref_in_use"
+        with pool.client() as app:
+            assert app.post("/v1/videos", json=body).status_code == 202, "another owner's is its own"
+
+
+@pytest.mark.timeout(120)
+def test_starts_side_by_side_never_pass_the_limit(monkeypatch):
+    with clips(monkeypatch, videos_settings={"max_jobs_per_workload": 5}) as pool, program(pool) as side, \
+            side.workload("clips", **SPEC) as w:
+        refresh(pool)
+        body = {"model": "clips", "prompt": "a", "seconds": "1", "size": "480x832"}
+        with pool.client(key=w.key) as app, ThreadPoolExecutor(8) as threads:
+            answers = list(threads.map(lambda _: app.post("/v1/videos", json=body), range(16)))
+        assert sorted(a.status_code for a in answers) == [202] * 5 + [429] * 11
+        assert {a.json()["limit"] for a in answers if a.status_code == 429} == {"jobs_per_workload"} and len(rows(pool)) == 5
+
+
+@pytest.mark.timeout(120)
+def test_a_clip_workload_that_requires_a_certificate_is_reached_only_with_it(monkeypatch, tmp_path):
+    server_ca = _server_certificate(tmp_path)
+    client_ca, client_key = make_ca(tmp_path / "client-ca")
+    listen = {"host": "127.0.0.1", "port": unused_port(), "tls_certfile": str(tmp_path / "server.pem"),
+              "tls_keyfile": str(tmp_path / "server.key"), "client_ca_certfile": str(client_ca)}
+    extra = {"listen": listen, "provisioning": {
+        "enabled": True, "max_spend_per_day": 50.0, "request_poll_s": 0.05,
+        "client_ca_certfile": str(client_ca), "client_ca_keyfile": str(client_key)}}
+    with clips(monkeypatch, extra=extra) as pool:
+        app = create_app(pool.config, database=pool.database)
+        server = uvicorn.Server(uvicorn.Config(app, **listener_options(pool.config), log_level="warning"))
+        running = pool.loop.spawn(server.serve())
+        while not server.started:
+            time.sleep(0.01)
+        url = f"https://127.0.0.1:{listen['port']}"
+        try:
+            made = pool.control.post("/pool/provisioners", json={
+                "name": "secure", "models": ["clips"], "max_spend": 5.0, "max_spend_per_day": 8.0, "certs": "required"})
+            assert made.status_code == 201, made.text
+            pool.loop.run(app.state.pool.registry.refresh())
+            with WorkloadProvisioner(url, made.json()["key"], verify=str(server_ca), poll_s=0.05) as side, \
+                    side.workload("clips", certs=True, **SPEC) as w:
+                pool.loop.run(app.state.pool.registry.refresh())
+                (job,) = send(w)
+                passes(pool, lambda: w.client.video_status(job).status == "completed")
+                assert w.client.video_content(job).content == FAKE_CLIP
+                with httpx.Client(base_url=url, verify=ssl.create_default_context(cafile=str(server_ca)),
+                                  headers={"Authorization": f"Bearer {w.key}"}) as bare:
+                    for method, path in (("POST", "/v1/videos"), ("GET", "/v1/videos"), ("GET", f"/v1/videos/{job.id}"),
+                                         ("GET", f"/v1/videos/{job.id}/content"), ("DELETE", f"/v1/videos/{job.id}")):
+                        refused = bare.request(method, path, **({"json": {"model": "clips", "prompt": "a"}}
+                                                                if method == "POST" else {}))
+                        assert (refused.status_code, refused.json()["reason"]) == (403, "client_certificate_required"), path
+                assert w.client.video_status(job).status == "completed", "nothing done to it"
+        finally:
+            server.should_exit = True
+            running.result(timeout=10)
+
+
+# --- what the supervisor keeps from other rules ---
+
+
+@pytest.mark.timeout(120)
+def test_a_clip_machine_is_one_clip_wide_whatever_its_card_and_never_has_its_workers_moved(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        (host,) = ready(pool, w)
+        fleet, spec = pool.supervisor.fleet, pool.supervisor.workloads.get(w.name)
+        assert fleet._workers_for_card(host.offer)[0] > 1
+        assert fleet.per_model_on(host.offer, spec, ["clips"], spec.builds) == {"clips": 1}
+        pool.supervisor.config.rented.workers_auto.enabled = True
+        assert pool.supervisor._worker_readings() == []
+        monkeypatch.setattr(fleet, "makes_only_clips", lambda host: False)
+        assert [r.host_id for r in pool.supervisor._worker_readings()] == [host.host_id], "that rule alone keeps it out"
+
+
+@pytest.mark.timeout(120)
+def test_a_machine_held_back_at_a_restart_is_still_on_its_way(monkeypatch):
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        (host,) = ready(pool, w)
+        fleet, workloads = pool.supervisor.fleet, pool.supervisor.workloads
+        (row,) = [r for r in pool.supervisor.table.all() if r.host_id == host.host_id]
+        with monkeypatch.context() as restarted:
+            restarted.setattr(fleet, "hosts", {})
+            workloads.note_machines()
+            assert w.state()["machines"][0]["code"] == "no_machine_available"
+            restarted.setattr(fleet, "pending_adoption", {"fake": [row]})
+            workloads.note_machines()
+            assert w.state()["machines"][0]["code"] == "machine_starting"
+
+
+def test_what_is_said_of_a_models_machines_from_pass_to_pass():
+    said = lambda was, code, coming=(), here=(), now=0.0: _machines_said(  # noqa: E731
+        was, code, None, coming, here or coming, 100.0, now)
+    starting, none = video_jobs.MACHINE_STARTING, video_jobs.NO_MACHINE_AVAILABLE
+    first = said(None, starting, ["h1"], now=105.0)
+    assert first == {"code": starting, "since": 100.0, "coming": ["h1"]}, "on its way since the workload was made"
+    assert said(first, starting, ["h1"], now=110.0) == first
+    second = said(first, starting, ["h2"], now=120.0)
+    assert (second["since"], second["given_up"]) == (120.0, 1) and "after 1 that was given up" in second["message"]
+    between = said(second, none, now=130.0)
+    assert (between["code"], between["given_up"]) == (none, 2)
+    third = said(between, starting, ["h3"], now=140.0)
+    assert (third["since"], third["given_up"]) == (140.0, 2) and "after 2 that were given up" in third["message"]
+    assert said(third, video_jobs.READY, here=["h3"], now=150.0) == {"code": "ready", "since": 150.0}
+
+
+# --- the command line and the console ---
+
+
+@pytest.mark.parametrize("latencies, body", [
+    ([], [None, None]), (["chatter"], [None, 30.0]), (["clips"], [30.0, None]), (["clips", "chatter"], [30.0, 30.0])])
+def test_the_command_line_leaves_a_clip_models_latency_out(monkeypatch, latencies, body):
+    sent = []
+    monkeypatch.setattr(cli, "_control_json", lambda args, method, path, body: (
+        sent.append(body) or (400, {"detail": "seen"})))
+    typed = [part for model in ("clips", "chatter") for part in (
+        "--model", model, "--parallel", "1", *(["--latency", "30"] if model in latencies else []))]
+    assert cli.main(["workload", "plan", "mixed", *typed, "--hours", "2"]) == 1
+    assert [m.get("latency_s") for m in sent[0]["models"]] == body
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.skipif(a_browser() is None, reason="no browser here")
+def test_the_console_asks_no_latency_of_a_clip_model_and_hands_over_none(monkeypatch):
+    with clips(monkeypatch) as pool, open_page(f"{pool.control_url}/ui/#workloads") as page:
+        page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+        page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN)};"
+                "document.getElementById('key-form').requestSubmit(); true")
+        page.js(HELPERS)
+        page.until("__text().includes('New workload')", within=30, what="the workloads screen")
+        page.js("__set('Name', 'scenes')")
+        page.js("__set('Model', 'chatter')")
+        assert page.js("__field('Answer latency (p95, s)').value") == "30"
+        page.js("__set('Model', 'clips')")
+        assert page.js("__field('Answer latency (p95, s)').value") == ""
+        page.js("__set('Answers at once', '1')")
+        page.js("__set('Hours', '2')")
+        page.js("__set('Budget ($)', '3')")
+        page.js("__click('Plan')")
+        page.until("__text().includes('starts on')", within=30, what="the plan")
+        page.js("__click('Create — up to')")
+        page.until("document.getElementById('confirm-dialog').open", within=10, what="the confirmation")
+        page.js("__confirm('')")
+        page.until("__text().includes('The key is shown this once')", within=30, what="the key")
+        assert "0 s" not in page.js("document.querySelector('.key-panel').textContent")
+
+
 # --- the table's own rules ---
 
 
@@ -614,6 +1218,10 @@ def table(tmp_path):
             "INSERT INTO workloads (name, model, builds, latency_s, parallel, kind, lease_id, state, workers_per_host, "
             "hosts_at_start, plan, created_at, updated_at, ends_at) VALUES (?, 'clips', '{}', 0, 1, 'roi', ?, 'serving', 1, "
             "1, '{}', ?, ?, ?)", (name, f"lease-{name}", now, now, now + 3600))
+    for n in range(1, 8):
+        HostTable(database).publish(HostRow(host_id=f"h{n}", kind="rented-interruptible", transport_type="http", priority=20,
+                                            dial_url="http://127.0.0.1:9", state="ready", workers=1, capabilities=(), variants={}, resident=frozenset(),
+                                            workload="a"))
     return video_jobs.VideoJobs(database)
 
 
@@ -643,8 +1251,8 @@ def test_a_clip_is_completed_before_the_ending_or_never(table):
     settings = VideoJobsConfig()
     whole, late = write(table), write(table)
     for _ in range(2):
-        row = table.claim_for("a", frozenset({"clips"}), "r1")
-        assert table.dispatched(row["id"], "r1", "h1", "clipper")
+        row = table.claim_for("a", frozenset({"clips"}), ["h1", "h2"], "r1")
+        assert table.dispatched(row["id"], "r1", row["host_id"], "clipper")
     assert complete(table, whole, settings) == "kept"
     assert table.end_workload("a", video_jobs.WORKLOAD_CAP_REACHED, "its lease closed", settings) == 1
     assert complete(table, late, settings) == "gone", "whole a moment too late: it stays failed"
@@ -678,18 +1286,60 @@ def test_runs_lost_with_a_machine_taken_away_are_given_back_and_others_are_not(t
     job = write(table)
 
     def run(host):
-        row = table.claim_for("a", frozenset({"clips"}), "r1")
-        assert row["id"] == job and table.dispatched(job, "r1", host, "clipper")
+        row = table.claim_for("a", frozenset({"clips"}), [host], "r1")
+        assert row["id"] == job and row["host_id"] == host and table.dispatched(job, "r1", host, "clipper")
 
-    def attempts():
-        return table.db.query("SELECT attempts, status FROM video_jobs WHERE id = ?", (job,))[0]
+    def row():
+        return table.db.query("SELECT * FROM video_jobs WHERE id = ?", (job,))[0]
 
     run("h1")
     table.lost(job, "r1", "its machine stopped answering", settings, 0.0)
     run("h2")
     table.lost(job, "r1", "its machine stopped answering", settings, 0.0)
-    assert (attempts()["attempts"], attempts()["status"]) == (2, "queued"), "its verdict waits for the supervisor's word"
-    assert table.machine_taken("a", "h1") == 0, "only the last machine's runs"
-    assert table.machine_taken("a", "h2") == 1 and attempts()["attempts"] == 1
-    assert table.machine_taken("a", "h2") == 0, "once"
+    assert (row()["attempts"], row()["status"]) == (2, "queued"), "its verdict waits for the supervisor's word"
+    assert table.machine_taken("a", "h1", settings) == 0, "only the last machine's runs"
+    HostTable(table.db).remove("h2")
+    assert table.machine_taken("a", "h2", settings) == 1 and row()["attempts"] == 1
+    assert table.machine_taken("a", "h2", settings) == 0, "once"
+    assert table.claim_for("a", frozenset({"clips"}), ["h2"], "r1") is None, "gone, whatever its router still reads"
+    run("h3")
+    assert table.machine_taken("a", "h3", settings, counted=True) == 0 and row()["status"] == "queued"
+    assert (row()["attempts"], row()["given_back"]) == (2, 1), "stopped by nothing its provider did: it counts"
+    row_ = table.claim_for("a", frozenset({"clips"}), ["h4"], "r1")
+    assert table.machine_taken("a", "h4", settings) == 0 and not table.dispatched(job, "r1", "h4", "clipper"), \
+        "claimed for a machine that went before it was sent: let go, untried"
+    assert row_["id"] == job and (row()["claimed_by"], row()["attempts"]) == (None, 2)
     assert table.claim("r1") is None, "never taken as a shared job"
+
+
+def test_a_job_whose_machines_keep_going_waits_behind_the_others_and_then_fails(table):
+    settings = VideoJobsConfig(max_attempts=2)
+    bad = write(table, now=time.time() - 9)
+    others = [write(table) for _ in range(2)]
+    order = []
+    for n in range(1, 8):
+        row = table.claim_for("a", frozenset({"clips"}), [f"h{n}"], "r1")
+        if row is None:
+            break
+        order.append(row["id"])
+        assert table.dispatched(row["id"], "r1", f"h{n}", "clipper")
+        if row["id"] == bad:
+            table.machine_taken("a", f"h{n}", settings)
+        else:
+            assert complete(table, row["id"], settings) == "kept"
+    assert order == [bad, *others, bad, bad, bad], "behind those not yet tried; and no machine after the fourth"
+    (end,) = table.db.query("SELECT * FROM video_jobs WHERE id = ?", (bad,))
+    assert (end["status"], end["error_code"], end["given_back"]) == ("failed", "host_lost", video_jobs.MOST_GIVEN_BACK)
+    assert "4 times" in end["error_message"]
+
+
+def test_a_machine_has_one_job_whichever_router_asks(table):
+    for _ in range(3):
+        write(table)
+    mine = table.claim_for("a", frozenset({"clips"}), ["h1"], "r1")
+    assert table.claim_for("a", frozenset({"clips"}), ["h1"], "r2") is None
+    theirs = table.claim_for("a", frozenset({"clips"}), ["h1", "h2"], "r2")
+    assert (mine["host_id"], theirs["host_id"]) == ("h1", "h2")
+    assert table.claim_for("a", frozenset({"clips"}), ["h1", "h2"], "r1") is None
+    table.unclaim(mine["id"], "r1", 0.0)
+    assert table.claim_for("a", frozenset({"clips"}), ["h1", "h2"], "r2")["host_id"] == "h1", "free again"

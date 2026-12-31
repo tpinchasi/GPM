@@ -867,6 +867,8 @@ _ADDED_COLUMNS = {
         # Of `attempts`, the runs in a row on `host_id`: given back where the provider took that
         # machine away. A workload's job alone counts them.
         ("host_runs", "INTEGER NOT NULL DEFAULT 0"),
+        # How many times its runs were given back so (D394): a bounded number, then it has failed.
+        ("given_back", "INTEGER NOT NULL DEFAULT 0"),
     ],
     "host_counters": [
         # Of `busy`, how many serve a workload's request on a lent host (D115): load the shared

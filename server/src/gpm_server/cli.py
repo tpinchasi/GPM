@@ -573,6 +573,29 @@ def _say_connection(connection: dict) -> None:
     print("  Any OpenAI-compatible client takes these two; the pool's own SDK too.", file=sys.stderr)
 
 
+class _ForTheLastModel(argparse.Action):
+    """`--latency`, kept with how many `--model`s came before it, so one left out for a model that only
+    makes clips (D394) leaves the others' where they were typed."""
+
+    def __call__(self, parser: Any, namespace: argparse.Namespace, values: Any, option_string: Optional[str] = None) -> None:
+        said = [*(getattr(namespace, self.dest) or []), (len(namespace.model or []), values)]
+        setattr(namespace, self.dest, said)
+
+
+def _latency_of_each(said: list[tuple[int, float]], models: int) -> Optional[list[Optional[float]]]:
+    """Each model's latency, None where none was given (the pool refuses it where one is needed): one
+    for each, in the models' order; or fewer, each for the `--model` before it. None where they fit
+    neither way."""
+    if len(said) == models:
+        return [latency for _, latency in said]
+    each: list[Optional[float]] = [None] * models
+    for after, latency in said:
+        if not 1 <= after <= models or each[after - 1] is not None:
+            return None
+        each[after - 1] = latency
+    return each
+
+
 def _hosted_policy(args: argparse.Namespace) -> Optional[dict]:
     """`bursts` from the --hosted-… and --rent-… flags (D165), or None where none was given."""
     bursts: dict = {}
@@ -668,10 +691,10 @@ def _workload(args: argparse.Namespace) -> int:
         return _control(args, "POST", f"/pool/workloads/{name}/policy", {"bursts": bursts})
     if args.action in ("plan", "create"):
         models, parallels = args.model or [], args.parallel or []
-        latencies = args.latency or [None] * len(models)  # none given: the pool refuses it where one is needed (D394)
-        if not name or not models or args.hours is None or not (len(models) == len(latencies) == len(parallels)):
+        latencies = _latency_of_each(args.latency or [], len(models))
+        if not name or not models or args.hours is None or latencies is None or len(models) != len(parallels):
             print("give a name, --hours, and for each model --model, --latency and --parallel "
-                  "(repeat the three for several models; a model that only makes clips needs no --latency)",
+                  "(repeat the three for several models; leave --latency out for a model that only makes clips)",
                   file=sys.stderr)
             return 2
         # Each model's longest run (D314), in step with --model where given at all: every model
@@ -1047,8 +1070,9 @@ def main(argv: list[str] | None = None) -> int:
     workload.add_argument("name", nargs="?", default=None)
     # Repeated in step for several models (D118): --model a --latency 20 --parallel 8 --model b ...
     workload.add_argument("--model", action="append", default=None, help="a model it serves; repeat for several")
-    workload.add_argument("--latency", type=float, action="append", default=None,
-                          help="that model's whole answer at p95, in seconds; not needed for models that only make clips")
+    workload.add_argument("--latency", type=float, action=_ForTheLastModel, default=None,
+                          help="that model's whole answer at p95, in seconds; left out for a model that only makes clips: "
+                               "with several models, each --latency is then the one of the --model before it")
     workload.add_argument("--parallel", type=int, action="append", default=None, help="that model's answers at once")
     workload.add_argument("--max-run", action="append", default=None, metavar="SECONDS|unlimited",
                           help="that model's longest run: past it the pool stops it and answers 504 (D314); "

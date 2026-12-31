@@ -69,14 +69,16 @@ class ClipStore:
     def commit(self, staged: Path, job_id: str) -> None:
         os.replace(staged, self.path(job_id))
 
-    def read(self, job_id: str) -> Optional[bytes]:
-        """The sealed result, or None where there is none (removed, or never written)."""
+    def read(self, job_id: str, most: int = -1) -> Optional[bytes]:
+        """The sealed result — or its first `most` bytes — or None where there is none (removed, or
+        never written)."""
         try:
             path = self.path(job_id)
             found = os.lstat(path)
             if not stat.S_ISREG(found.st_mode):
                 return None
-            return path.read_bytes()
+            with path.open("rb") as kept:
+                return kept.read(most)
         except (OSError, ValueError):
             return None
 

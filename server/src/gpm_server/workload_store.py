@@ -378,6 +378,12 @@ class WorkloadStore:
             "SELECT clip_key FROM workload_keys WHERE workload = ? AND clip_key IS NOT NULL "
             "AND (not_after IS NULL OR not_after > ?) ORDER BY created_at DESC LIMIT 16", (workload, time.time()))]
 
+    def key_facts(self, key: str) -> tuple[float, bool]:
+        """(when this key was made, whether clips are sealed to it besides the ones it starts — D394)."""
+        rows = self.db.query("SELECT created_at, clip_key IS NOT NULL AS sealed_to FROM workload_keys WHERE hashed = ?",
+                             (fingerprint(key),))
+        return (float(rows[0]["created_at"]), bool(rows[0]["sealed_to"])) if rows else (time.time(), False)
+
     def note_machines(self, name: str, machines: dict[str, Any]) -> None:
         """What the machines of each of its models are doing (D394), for its jobs and its status to
         say. Read from the row where it is asked, so the routers' copy of the table is not stirred."""

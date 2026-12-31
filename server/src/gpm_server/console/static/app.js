@@ -5550,8 +5550,10 @@ const PLACEMENT_HINTS = {
   apart: "each model scales on hosts that hold only it",
 };
 
-// One model's target as the API takes it: its longest run only where one is typed (D314).
-const workloadTarget = (r) => ({ model: r.model, latency_s: Number(r.latency), parallel: Number(r.parallel),
+// One model's target as the API takes it: its latency only where one is typed — a model that only makes
+// clips has none (D394), and the pool refuses any other without it — and its longest run likewise (D314).
+const workloadTarget = (r) => ({ model: r.model,
+  ...(r.latency.trim() !== "" ? { latency_s: Number(r.latency) } : {}), parallel: Number(r.parallel),
   ...((r.maxRun || "").trim() !== "" ? { max_run_s: Number(r.maxRun) } : {}) });
 
 function workloadBody() {
@@ -5576,6 +5578,13 @@ function byRentedEngine(status, model) {
   if (!builds || !builds.length) return true;
   const engine = (status.engine || {}).rented;
   return builds.some((b) => b.engine == null || b.engine === engine);
+}
+
+// Whether every build of the model makes clips and nothing else (D394): no answer's latency says
+// anything of it.
+function onlyClips(status, model) {
+  const builds = (status.catalog || {})[model] || [];
+  return builds.length > 0 && builds.every((b) => (b.kinds || []).includes("video") && b.kinds.every((k) => k === "video" || k === "predict"));
 }
 
 // The model profiles a workload may name (D211): each one the pool defines whose engine a rented
@@ -5621,7 +5630,11 @@ function workloadForm(status) {
   const firstFree = () => models.find((m) => fits(m) && !d.rows.some((r) => r.model === m))
     || models.find((m) => rentable(status, m) && !d.rows.some((r) => r.model === m))
     || models.find((m) => !d.rows.some((r) => r.model === m)) || models[0];
-  for (const row of d.rows) if (!row.model && models.length) row.model = firstFree();
+  for (const row of d.rows) {
+    if (row.model || !models.length) continue;
+    row.model = firstFree();
+    if (onlyClips(status, row.model)) row.latency = "";
+  }
   workloadProfileChoice(status);
   const label = (m) => `${m}${onlyForWorkloads.includes(m) ? " (workloads only)" : ""}${rentable(status, m) ? "" : " (no build for rented hosts)"}`;
   let planButton, planHolder, errorHolder, nameCheck, dupNote, profileSelect, profileHint;
@@ -5677,7 +5690,16 @@ function workloadForm(status) {
   };
   const rowInput = (row, key, attrs) => el("input", { ...attrs, value: row[key], oninput: (e) => { row[key] = e.target.value; changed(); } });
   const rowSelect = (row) => {
-    const select = el("select", { onchange: (e) => { row.model = e.target.value; changed(); } },
+    const select = el("select", { onchange: (e) => {
+      const was = onlyClips(status, row.model);
+      row.model = e.target.value;
+      changed();
+      if (onlyClips(status, row.model) !== was) {
+        row.latency = was ? "30" : "";
+        d.focusRow = d.rows.indexOf(row);
+        drawWorkloadForm();
+      }
+    } },
       ...models.map((m) => el("option", { value: m, ...(m === row.model ? { selected: true } : {}) }, label(m))));
     rowSelects.push(select);
     return select;
@@ -5686,7 +5708,8 @@ function workloadForm(status) {
   const modelRows = d.rows.map((row, i) => el("div", { class: "model-row", role: "group",
     "aria-label": several ? `Model ${i + 1} of ${d.rows.length}` : "Model" },
     rowField("Model", rowSelect(row)),
-    rowField("Answer latency (p95, s)", rowInput(row, "latency", { type: "number", min: "0.1", step: "any" })),
+    rowField("Answer latency (p95, s)", rowInput(row, "latency", { type: "number", min: "0.1", step: "any",
+      ...(onlyClips(status, row.model) ? { placeholder: "none: it makes clips" } : {}) })),
     rowField("Answers at once", rowInput(row, "parallel", { type: "number", min: "1", step: "1" })),
     rowField("Longest run (s)", rowInput(row, "maxRun", { type: "number", min: "0", step: "any", placeholder: "no limit" })),
     several ? el("button", { class: "small", "aria-label": `Remove model ${i + 1}`,
@@ -5694,7 +5717,7 @@ function workloadForm(status) {
     "Remove") : null));
   const full = d.rows.length >= mostModels;
   const addModel = el("button", { class: "small", disabled: full,
-    onclick: () => { d.rows.push({ model: firstFree(), latency: "30", parallel: "4", maxRun: "" }); d.plan = null; d.focusRow = d.rows.length - 1; drawWorkloadForm(); } },
+    onclick: () => { d.rows.push({ model: "", latency: "30", parallel: "4", maxRun: "" }); d.plan = null; d.focusRow = d.rows.length - 1; drawWorkloadForm(); } },
   "Add model");
   const placementHint = el("small", { class: "muted" }, PLACEMENT_HINTS[d.placement]);
   const placementSelect = select("placement", Object.entries(PLACEMENT_LABELS));
@@ -5719,7 +5742,7 @@ function workloadForm(status) {
         autocomplete: "off", pattern: "[a-z0-9][a-z0-9-]{0,39}" }), "lower-case letters, digits and -"), nameCheck)),
     el("div", { class: "model-rows", role: "group", "aria-label": "Models" }, ...modelRows,
       el("small", { class: "muted", id: rowHints },
-        "Latency: the whole answer at p95, as the app receives it. Answers at once: the most answers of this model at the same time, across its hosts. Longest run: past it the pool stops the model and the app is answered 504 run_limit_exceeded; empty, no limit. A workloads-only model is never fetched by the shared hosts."),
+        "Latency: the whole answer at p95, as the app receives it; left empty for a model that only makes clips. Answers at once: the most answers of this model at the same time, across its hosts. Longest run: past it the pool stops the model and the app is answered 504 run_limit_exceeded; empty, no limit. A workloads-only model is never fetched by the shared hosts."),
       el("div", { class: "row" }, addModel,
         full ? el("small", { class: "muted" }, models.length <= d.rows.length ? "every model is already in it"
           : `at most ${mostModels} models in one workload`) : null, dupNote)),
@@ -6142,10 +6165,10 @@ function servingCode() {
   const targets = body.models || [{ model: body.model, latency_s: body.latency_s, parallel: body.parallel, max_run_s: body.max_run_s }];
   const several = targets.length > 1;
   const models = several
-    ? `models={${targets.map((t) => `${JSON.stringify(t.model)}: {"latency_s": ${t.latency_s}, "parallel": ${t.parallel}`
+    ? `models={${targets.map((t) => `${JSON.stringify(t.model)}: {${t.latency_s ? `"latency_s": ${t.latency_s}, ` : ""}"parallel": ${t.parallel}`
         + `${t.max_run_s !== undefined ? `, "max_run_s": ${t.max_run_s}` : ""}}`).join(", ")}},\n    `
       + `placement=${JSON.stringify(body.placement || "auto")},\n    `
-    : `${JSON.stringify(targets[0].model)}, latency_s=${targets[0].latency_s}, parallel=${targets[0].parallel},`
+    : `${JSON.stringify(targets[0].model)},${targets[0].latency_s ? ` latency_s=${targets[0].latency_s},` : ""} parallel=${targets[0].parallel},`
       + `${targets[0].max_run_s !== undefined ? ` max_run_s=${targets[0].max_run_s},` : ""}\n    `;
   const spend = body.max_spend !== undefined
     ? `max_spend=${body.max_spend},`
@@ -6162,7 +6185,7 @@ function servingCode() {
   ].join("\n");
   // --max-run once for each model or not at all (D314): `unlimited` for one with none.
   const anyLimit = targets.some((t) => t.max_run_s !== undefined);
-  const flags = targets.map((t) => `--model ${t.model} --latency ${t.latency_s} --parallel ${t.parallel}`
+  const flags = targets.map((t) => `--model ${t.model}${t.latency_s ? ` --latency ${t.latency_s}` : ""} --parallel ${t.parallel}`
     + (anyLimit ? ` --max-run ${t.max_run_s !== undefined ? t.max_run_s : "unlimited"}` : "")).join(" ");
   const confirm = body.max_spend !== undefined ? ""
     : d.plan && d.plan.max_spend !== undefined ? ` --confirm-max-spend ${d.plan.max_spend.toFixed(2)}` : null;
@@ -6472,7 +6495,7 @@ function keyPanel() {
   const handoff = [
     `base_url: ${c.base_url}`, `api_key: ${c.api_key}`, `${several ? "models" : "model"}: ${shown.model}`,
     shown.endsAt ? `valid until: ${until(shown.endsAt)} (while the workload runs)` : null,
-    ...targets.map((t) => `${several ? `${t.model}: ` : ""}at most ${t.parallel} answers at once, target ${t.latency_s} s per answer`),
+    ...targets.map((t) => `${several ? `${t.model}: ` : ""}at most ${t.parallel} answers at once${t.latency_s ? `, target ${t.latency_s} s per answer` : ""}`),
   ].filter(Boolean).join("\n");
   const heading = el("h2", { tabindex: "-1" }, shown.rotated ? `New key for ${shown.name}` : `${shown.name} is created — give its app owner these`);
   const panel = el("div", { class: "panel key-panel", "aria-live": "polite" },
@@ -6485,7 +6508,7 @@ function keyPanel() {
       several
         ? el("div", {}, ...targets.map((t) => el("div", { class: "row" }, el("code", {}, t.model),
           copyButton(t.model, "Copy", `Copy model name ${t.model}`),
-          el("span", { class: "muted" }, `up to ${t.parallel} at once, p95 ${t.latency_s} s`))))
+          el("span", { class: "muted" }, `up to ${t.parallel} at once${t.latency_s ? `, p95 ${t.latency_s} s` : ""}`))))
         : el("div", { class: "row" }, el("code", {}, shown.model), copyButton(shown.model, "Copy", "Copy model name"))),
     el("p", { class: "muted" },
       several ? "One URL and one key for all its models; each request names its model. "

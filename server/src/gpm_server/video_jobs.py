@@ -23,7 +23,7 @@ import math
 import re
 import secrets
 import time
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 from . import audio_header, request_tag
 from .engines import GUIDANCE, NO_SOUND, SOURCE_VIDEO, SPEECH_TRACK, multipart, openai_api
@@ -115,6 +115,20 @@ _WAITING_WORDS = {
     RENTING_STOPPED: "this workload's machines failed one after another the same way, so the pool rents no more for it",
     WAITING_TURN: "the workload's machines are making other clips; the job waits its turn",
 }
+#: Why no machine is rented for a workload where its own hours, dollars or model are the reason, said
+#: in place of `NO_MACHINE_AVAILABLE`'s own words: what the renting found, in words an application reads.
+NONE_IN_TIME, NONE_READY_SOON_ENOUGH, NONE_WITHIN_BUDGET = "hours", "preparing", "budget"
+NONE_WORDS = {
+    NONE_IN_TIME: "no machine could be ready within what is left of this workload's hours, so none is rented",
+    NONE_READY_SOON_ENOUGH: "every machine on offer would take longer to fetch the model than this pool gives one to "
+                            "be ready, so none is rented; the pool keeps looking",
+    NONE_WITHIN_BUDGET: "what is left of this workload's dollars does not pay for a machine to the end of its hours, so "
+                        "none is rented",
+}
+#: The most a job's machine may be taken from under it with its runs given back (D394). A job that takes
+#: its machine down with it cannot always be told from one whose machine was outbid, and each time costs
+#: the workload another machine's start: past this it fails `host_lost`.
+MOST_GIVEN_BACK = 3
 
 #: The columns an app's reads take: never `request` — what it sent, a picture among it, is read
 #: only by the runner that claims the job.
@@ -271,17 +285,21 @@ def ending_code(closed_reason: Optional[str]) -> str:
         closed_reason or "", WORKLOAD_ENDED)
 
 
-def waiting_of(row: Any, machines: dict[str, Any], since: float) -> Optional[dict[str, Any]]:
+def waiting_of(row: Any, machines: dict[str, Any], since: float,
+               builds: Optional[dict[str, str]] = None) -> Optional[dict[str, Any]]:
     """Why a workload's queued job waits (D394), as its object says it: `{code, since, message}` — from
     what the supervisor last said of its model's machines (`machines`), or, before its first pass, a
-    machine starting since the workload was made (`since`). None for any other job."""
+    machine starting since the workload was made (`since`). None for any other job. A job that named
+    the model's build by its tag is found by `builds`, the workload's models and their tags."""
     if row["status"] != QUEUED or not row["workload"]:
         return None
-    said = machines.get(row["model"]) or {"code": MACHINE_STARTING, "since": since}
+    asked = row["model"]
+    model = asked if asked in machines else next((m for m, tag in (builds or {}).items() if tag == asked), asked)
+    said = machines.get(model) or {"code": MACHINE_STARTING, "since": since}
     code = said["code"]
     if code not in _WAITING_WORDS:  # `ready`: its turn, counted from when it last went into the queue
         code, said = WAITING_TURN, {"since": row["queued_at"]}
-    return {"code": code, "since": int(said["since"]), "message": _WAITING_WORDS[code]}
+    return {"code": code, "since": int(said["since"]), "message": said.get("message") or _WAITING_WORDS[code]}
 
 
 def machine_said(model: str, said: Optional[dict[str, Any]], since: float) -> dict[str, Any]:
@@ -1194,20 +1212,37 @@ class VideoJobs:
                                  (router, now, job_id, QUEUED, IN_PROGRESS)).rowcount
             return dict(conn.execute("SELECT * FROM video_jobs WHERE id = ?", (job_id,)).fetchone()) if taken else None
 
-    def claim_for(self, workload: str, models: frozenset[str], router: str,
+    def claim_for(self, workload: str, models: frozenset[str], hosts: Sequence[str], router: str,
                   now: Optional[float] = None) -> Optional[dict[str, Any]]:
-        """The oldest queued job of a workload for one of `models` — what a machine of its own with
-        nothing in hand can make (D394) — claimed as `claim` does. A workload's job is claimed no other
-        way, so it waits queued and untouched, for as long as it takes, until such a machine is there."""
+        """The next queued job of a workload for one of `models`, with the machine that will make it:
+        one of `hosts` — the workload's ready machines that hold them — that no router has a job for
+        (D394), kept in `host_id` from here on. The look and the claim are one transaction, so two
+        routers never have one machine make two clips; and it reads the host table itself, so a router
+        whose copy is a moment old sends none to a machine that is gone. A workload's job is claimed no other way, so it
+        waits queued and untouched, for as long as it takes, until such a machine is there. Those
+        tried least come first: one that lost its machine waits behind those not yet tried."""
         now = time.time() if now is None else now
         marks = ",".join("?" for _ in models)
-        for row in self.db.query("SELECT id FROM video_jobs WHERE workload = ? AND status = ? AND claimed_by IS NULL "
-                                 f"AND not_before <= ? AND model IN ({marks}) ORDER BY created_at, rowid LIMIT 8",
-                                 (workload, QUEUED, now, *sorted(models))):
-            taken = self._take(row["id"], router, now)
-            if taken is not None:
-                return taken
-        return None
+        with self.db.transaction() as conn:
+            busy = {r["host_id"] for r in conn.execute(
+                "SELECT host_id FROM video_jobs WHERE workload = ? AND claimed_by IS NOT NULL", (workload,))}
+            here = {r["host_id"] for r in conn.execute(
+                "SELECT host_id FROM hosts WHERE workload = ? AND state = 'ready'", (workload,))}
+            free = [host_id for host_id in hosts if host_id in here and host_id not in busy]
+            if not free:
+                return None
+            row = conn.execute("SELECT id, host_id FROM video_jobs WHERE workload = ? AND status = ? AND claimed_by IS NULL "
+                               f"AND not_before <= ? AND model IN ({marks}) "
+                               "ORDER BY attempts + given_back, created_at, rowid LIMIT 1",
+                               (workload, QUEUED, now, *sorted(models))).fetchone()
+            if row is None:
+                return None
+            # Another machine than its last, where there is one.
+            host_id = next((h for h in free if h != row["host_id"]), free[0])
+            conn.execute("UPDATE video_jobs SET claimed_by = ?, heartbeat_at = ?, host_id = ?, "
+                         "host_runs = CASE WHEN host_id = ? THEN host_runs ELSE 0 END WHERE id = ?",
+                         (router, now, host_id, host_id, row["id"]))
+            return dict(conn.execute("SELECT * FROM video_jobs WHERE id = ?", (row["id"],)).fetchone())
 
     # --- a workload's jobs, as its machines and its life go (D394) ---
 
@@ -1246,19 +1281,40 @@ class VideoJobs:
                 failed.append(row["id"])
         return failed
 
-    def machine_taken(self, workload: str, host_id: str, now: Optional[float] = None) -> int:
+    def machine_taken(self, workload: str, host_id: str, settings: Any, now: Optional[float] = None,
+                      *, counted: bool = False) -> int:
         """The provider took a workload's machine away — interrupted, or gone: the job it was making is
-        queued again at once, and its runs lost on that machine are not counted against its attempts.
-        How many jobs were given theirs back."""
+        queued again, and its runs lost on that machine are not counted against its attempts — but
+        `MOST_GIVEN_BACK` times in all, and then it fails `host_lost`: a job may be what takes its
+        machines down. Called once the host table no longer says the machine is ready, so `claim_for`
+        gives it no other; a job claimed for it and not yet sent is let go untried. How many jobs were
+        given their runs back. `counted`: the machine stopped and nothing says its provider
+        took it, so the run it was making counts, as one lost any other way."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
-            return conn.execute(
-                "UPDATE video_jobs SET queued_at = CASE WHEN status = ? THEN ? ELSE queued_at END, status = ?, "
-                "claimed_by = NULL, heartbeat_at = NULL, progress = 0, not_before = 0, "
-                "attempts = MAX(0, attempts - host_runs), host_runs = 0, host_id = NULL, "
-                "error_message = 'its machine was taken away by its provider' "
-                "WHERE workload = ? AND host_id = ? AND host_runs > 0 AND status IN (?, ?)",
-                (IN_PROGRESS, now, QUEUED, workload, host_id, *ACTIVE)).rowcount
+            conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL WHERE workload = ? AND host_id = ? "
+                         "AND status = ? AND claimed_by IS NOT NULL", (workload, host_id, QUEUED))
+            rows = conn.execute("SELECT id, status, given_back, attempts FROM video_jobs WHERE workload = ? AND host_id = ? AND "
+                                "host_runs > 0 AND status IN (?, ?)", (workload, host_id, *ACTIVE)).fetchall()
+            back = 0
+            for row in rows:
+                if counted:
+                    if row["status"] == IN_PROGRESS:
+                        self._lost(conn, row["id"], int(row["attempts"]), "its machine stopped", settings, 0.0, now)
+                    continue
+                if row["given_back"] >= MOST_GIVEN_BACK:
+                    self._end(conn, row["id"], FAILED, "host_lost",
+                              f"its machine was taken away or stopped {row['given_back'] + 1} times while it was made, the "
+                              "most a job is given another", settings, now)
+                    continue
+                conn.execute(
+                    "UPDATE video_jobs SET queued_at = CASE WHEN status = ? THEN ? ELSE queued_at END, status = ?, "
+                    "claimed_by = NULL, heartbeat_at = NULL, progress = 0, not_before = 0, "
+                    "attempts = MAX(0, attempts - host_runs), host_runs = 0, given_back = given_back + 1, "
+                    "error_message = 'its machine was taken away by its provider' WHERE id = ?",
+                    (IN_PROGRESS, now, QUEUED, row["id"]))
+                back += 1
+            return back
 
     def used_at(self, workload: str) -> tuple[bool, float]:
         """(whether a job of the workload is queued or running, when one last came or ended): what its

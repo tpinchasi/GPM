@@ -984,6 +984,7 @@ class Supervisor:
                 if self.config.rented.workers_auto.replace_bad_value:
                     await self._replace_bad_value()
             self._publish_rented()
+            self.fleet.give_back_taken()
             self.workloads.note_machines()
 
         self.lock.beat()
@@ -2206,6 +2207,8 @@ class Supervisor:
                     host.mark_preparing()
                 continue
             if required <= resident:
+                if host.state != "ready" or host.agent_models is None:
+                    await self.fleet.ask_inputs(host)
                 if host.state != "ready":
                     host.ready_at = time.time()
                     # Its demand's machines are no longer failing in a row (D313).
@@ -2474,6 +2477,9 @@ class Supervisor:
                     hourly_rate=host.bid_hourly,
                     workload=host.workload,
                     burst=host.burst,
+                    # What a workload's machine says its build takes besides text (D143, D394): a job of
+                    # the workload's waits for no other machine.
+                    observed={tag: tuple(sorted(found)) for tag, found in self.fleet.inputs_said(host).items()},
                 )
             )
         # A row held back at a restart is a host the pool may still hold: kept until its

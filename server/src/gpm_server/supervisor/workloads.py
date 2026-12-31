@@ -19,7 +19,7 @@ import math
 import statistics
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Sequence
 
 from .. import run_limits, video_jobs
 from .. import workloads as math_
@@ -32,6 +32,32 @@ from .renting import Found, not_asked_of, not_asked_unnamed
 
 if TYPE_CHECKING:
     from .service import Supervisor
+
+
+def _machines_said(was: Optional[dict[str, Any]], code: str, message: Optional[str], coming: Sequence[str],
+                   here: Iterable[str], created_at: float, now: float) -> dict[str, Any]:
+    """What a model's machines are doing (D394), from what was last said of them: `since` when it became
+    so — again from now where the machine on its way is another than the last — with, kept beside it, the
+    machines on their way (`coming`) and how many before them went without ever serving (`given_up`),
+    until one serves. The first machine is on its way from the moment the workload was made."""
+    if was is None:
+        return {"code": code, "since": created_at if code == video_jobs.MACHINE_STARTING else now,
+                **({"message": message} if message else {}), **({"coming": sorted(coming)} if coming else {})}
+    same = was["code"] == code
+    if code == video_jobs.READY:
+        return {"code": code, "since": was["since"] if same else now}
+    before = set(was.get("coming") or ())
+    here = set(here)
+    given_up = was.get("given_up", 0) + len(before - here)
+    # Those not yet asked about since a restart are still on their way, as far as is known.
+    on_the_way = set(coming) | (before & here if code == video_jobs.MACHINE_STARTING else set())
+    if same and code == video_jobs.MACHINE_STARTING and before and not before & on_the_way:
+        same = False
+    if given_up and code == video_jobs.MACHINE_STARTING:
+        message = (f"a machine for this workload is starting, the one after {given_up} that "
+                   f"{'was' if given_up == 1 else 'were'} given up before being ready; the job runs once it is ready")
+    return {"code": code, "since": was["since"] if same else now, **({"message": message} if message else {}),
+            **({"coming": sorted(on_the_way)} if on_the_way else {}), **({"given_up": given_up} if given_up else {})}
 
 
 class WorkloadRefused(Exception):
@@ -735,7 +761,8 @@ class Workloads:
         burst = self._rented_burst(req)
         for option in options.values():
             if option.get("refused") is None:
-                option["derived"] = math_.derived_budget(1, req.hours, option["hourly"])
+                option["derived"] = round(math_.derived_budget(1, req.hours, option["hourly"])
+                                          + math.ceil(option["download_cost"] * 100) / 100, 2)
                 if burst is not None:
                     # A rented burst is paid from the same lease (D165): the most its hosts could
                     # cost over the hours — each group's at its first host's price, the whole
@@ -846,6 +873,18 @@ class Workloads:
                 history=fleet.machine_history(), history_cfg=self.config.rented.history,
             )
             named = ", ".join(models)
+            size_gb = fleet.model_set_gb(models, group_builds)
+            otherwise = [offer for offer, _ in ranked]
+            ranked = fleet.in_time(ranked, rejected, size_gb, req.hours)
+            if otherwise and not ranked:
+                # Said before anything is spent (D394): each machine would be given up before it was
+                # ready, or be ready after the workload is over — and the next one rented after it.
+                quickest = max(otherwise, key=lambda offer: offer.download_mbps or 0)
+                return {
+                    "refused": (f"no machine on the market would be ready in time for {named} ({len(otherwise)} pass the "
+                                f"search otherwise); the quickest — {fleet.not_in_time(quickest, size_gb, req.hours)}"),
+                    "rejected_by_reason": _count_reasons(rejected), "offers_passed": 0,
+                }
             if not ranked:
                 # A provider the search did not ask, selling none of the listings it is for, is
                 # counted — never named: an application reads this too (D317).
@@ -901,7 +940,7 @@ class Workloads:
                 per_host, hosts, caps = split.workers, split.hosts, dict(split.caps)
                 sizing.append("split: " + ", ".join(f"{m} {caps[m]} of {per_model[m]}" for m in models)
                               + f" at once per host, {split.load:.0%} of the card")
-            ready_h = math_.time_to_ready_hours(fleet.model_set_gb(models, group_builds), first.download_mbps,
+            ready_h = math_.time_to_ready_hours(size_gb, first.download_mbps,
                                                 self.config.workloads.engine_load_s)
             # Each host priced at its own share of the group: an eviction of one of H hosts takes
             # 1/H of the capacity away, not all of it (the review's finding). Priced as one of
@@ -939,6 +978,8 @@ class Workloads:
                 "hourly_total": round(hosts * first_cost.hourly + (volume["hourly"] if volume else 0.0), 4),
                 "expected": first_cost.expected * hosts + (volume["over_hours"] if volume else 0.0),
                 "minutes_to_serve": round(ready_h * 60, 1),
+                # What the provider charges for downloading its models, on every host of it (D394).
+                "download_cost": round(hosts * first.download_per_gb * size_gb, 4),
             })
         return {
             "refused": None, "groups": groups, "hosts": sum(g["hosts_at_start"] for g in groups),
@@ -946,6 +987,7 @@ class Workloads:
             "hourly": sum(g["hosts_at_start"] * g["first_host"]["hourly"]
                           + (g["model_volume"]["hourly"] if g.get("model_volume") else 0.0) for g in groups),
             "expected": round(sum(g["expected"] for g in groups), 4),
+            "download_cost": round(sum(g["download_cost"] for g in groups), 4),
             "offers_passed": min(g["offers_passed"] for g in groups),
         }
 
@@ -1483,21 +1525,24 @@ class Workloads:
             stopped = {tuple(s["group"]) if s.get("group") else None
                        for s in self.fleet.stops_of(workload.lease_id, workload.name)}
             before, _ = self.store.told(workload.name)
+            held_back = {row.host_id for row in self.fleet.held_back_rows(workload.name)}
             said: dict[str, Any] = {}
             for group in workload.groups:
-                states = {h.state for h in self.fleet.hosts_of(workload.name, group.key)}
-                if "ready" in states:
+                states = {h.host_id: h.state for h in self.fleet.hosts_of(workload.name, group.key)}
+                coming = [h for h, state in states.items() if state in ("scheduling", "preparing", "adopting")]
+                message = None
+                if "ready" in states.values():
                     code = video_jobs.READY
-                elif states & {"scheduling", "preparing", "adopting"} or self.fleet.held_back_rows(workload.name):
+                elif coming or held_back:
                     code = video_jobs.MACHINE_STARTING
                 elif stopped & {group.key, None}:
                     code = video_jobs.RENTING_STOPPED
                 else:
                     code = video_jobs.NO_MACHINE_AVAILABLE
+                    message = video_jobs.NONE_WORDS.get(self.fleet.why_none.get((workload.name, group.key), ""))
                 for model in group.models:
-                    was = before.get(model)
-                    began = workload.created_at if was is None and code == video_jobs.MACHINE_STARTING else now
-                    said[model] = was if was is not None and was.get("code") == code else {"code": code, "since": began}
+                    said[model] = _machines_said(before.get(model), code, message, coming, {*states, *held_back},
+                                                 workload.created_at, now)
             if said != before:
                 self.store.note_machines(workload.name, said)
 
@@ -1881,7 +1926,9 @@ class Workloads:
             **{k: v for k, v in workload.as_dict().items() if k != "plan"},
             "plan": workload.plan,
             # What each model's machines are doing, and why it is over (D394), as its key reads them.
-            "machines": machines, "ending": ending,
+            "machines": [video_jobs.machine_said(m, machines.get(m), workload.created_at)
+                         for g in workload.groups for m in g.models] if ending is None else [],
+            "ending": ending,
             # Which role serves, where the next request goes, budgets and rules (§14.6).
             "now": self.now_line(workload, hosts, context),
             # What its hosted burst has spent, against its policy's budget (D165).

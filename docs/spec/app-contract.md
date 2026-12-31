@@ -637,7 +637,9 @@ the source with the key presented. Such a job:
   decodes the clip; whether its frames and length are the source's is the operator's model's to keep.
 
 The app chains the clip and its sound: two jobs, the second naming the first. With a workload's key
-both are that workload's, each on a machine of its own for its model (D394).
+the source is a job of that workload's (D394) — but a workload's machines run one engine (D211), so
+in this release none holds both a `pytorch` clip model and the container build that gives its clips
+sound.
 
 **Every request body has a size limit**, `pool.max_request_mb` (default 24, under the 25 MB
 the engines accept for an upload): over it is `413 request_too_large`, before the body is read.
@@ -690,7 +692,8 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `410` | `source_video_expired`, `source_video_gone` | A video job naming a source job past its time, or whose clip is no longer kept | raise `PoolRequestError` |
 | `403` | `enhancements_off` | The operator cleans no recording for this key's workload (`pool.enhancements.enabled`, or its scope: `shared`, `workloads`; D358); `detail` names the setting | raise `PoolRequestError` |
 | `403` | `cutouts_off` | The operator cuts out no picture for this key's workload (`pool.cutouts.enabled`, or its scope: `shared`, `workloads`; D386); `detail` names the setting | raise `PoolRequestError` |
-| `409` | `video_sealed_to_earlier_key` | A workload's clip fetched, or named as a source, with a key minted after the clip was finished (D394): it opens only with the workload's earlier key, and is kept | raise `PoolRequestError`; use the earlier key while it works |
+| `409` | `video_sealed_to_another_key` | A workload's clip fetched, or named as a source, with a key of the workload's it was not sealed to (D394): one minted after the clip was finished, or one minted before the pool sealed clips to every key of a workload, where another key started the job. `detail` says which; the clip is kept | raise `PoolRequestError`; use the key it opens with while that works |
+| `403` | `workload_key` | `GET /pool/directory` with a workload's key, which reaches its workload's models only, or a provisioning key | raise `PoolRequestError` |
 | `403` | `speech_driven_off` | A video job carrying a speech track (`input_audio`) where the operator has not turned them on for this key (`videos.speech_driven`, D337); `detail` names the setting | raise `PoolRequestError` |
 | `400` | `consent_required` | A video job carrying a speech track without `consent: true` (D337) | raise `PoolRequestError` |
 | `404` | `unknown_path` | The path is not an inference path of any engine this pool runs (§2: only those exact paths are forwarded). A path some engine serves, but none this pool runs, is `400 kind_not_served` instead | raise `PoolRequestError` |

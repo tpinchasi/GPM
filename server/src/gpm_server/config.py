@@ -2093,7 +2093,7 @@ class SpeechDrivenConfig(BaseModel):
     """Clips whose frames follow a speech track the job carries (`input_audio`, S27, D337):
     a picture made to speak. Off unless the operator turns it on, by a switch of its own — turning
     voices on (D253, D319) does not turn this on — and then for the shared workload's keys where
-    `shared` names them (video jobs take no workload's key in this release). Each job attests
+    `shared` names them (a workload's key starts none that carries one, D394). Each job attests
     consent (`consent: true`), and each app makes at most `max_per_day` such jobs a UTC day."""
 
     model_config = ConfigDict(extra="forbid")
@@ -2864,7 +2864,9 @@ class TeardownConfig(BaseModel):
     max_park_hours: float = 72.0
     park_when_idle: bool = True
     #: A host that is still not ready after this is destroyed: something is wrong with it,
-    #: and it has been billing the whole time.
+    #: and it has been billing the whole time. An offer expected to take longer — its models' size
+    #: at its download speed, and the engine's load — is not rented at all (D394): raise this for a
+    #: model too large to fetch within it.
     max_preparing_minutes: float = 30.0
     #: A host still starting whose provider reports its image download retrying, with no layer
     #: finishing, for this long is given up and its machine avoided (D209): seen live, a machine

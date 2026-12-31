@@ -1369,6 +1369,11 @@ def create_app(
         workload = state.registry.workloads.get(name) if name is not None else None
         return workload is not None and model is not None and workload.hosted_alone(model)
 
+    def _makes_only_clips(name: str, model: str) -> bool:
+        """Whether a workload's machines for this model make clips and nothing else (D394)."""
+        workload = state.registry.workloads.get(name)
+        return workload is not None and state.config.makes_only_clips(model, workload.builds.get(model))
+
     def _plan_routing(plan: Any, name: str, model: str, options: tuple[str, str] = ("interactive", "any")) -> Any:
         """How a request of this workload may go now, by its plan (S19): the facts of the moment
         from the router's own snapshot — whether the model has a ready host of the workload's, the
@@ -2333,6 +2338,12 @@ def create_app(
 
         # Waiting cannot help a request no host this pool has or rents could ever serve (D143).
         refusal = state.refusal_for(requested, facts.kind, facts.inputs)
+        if refusal is None and who.workload is not None and facts.kind == PREDICT and _makes_only_clips(
+                who.workload, requested):
+            # Its machine makes one clip at a time and goes the moment the workload is over (D394): a
+            # clip asked for here would hold a machine a job was promised, and be cut off with it.
+            refusal = ("kind_not_served", f"{requested!r} only makes clips in this workload: ask for one as a video job "
+                                          "(POST /v1/videos), which waits, is kept and is fetched when it is done")
         if refusal is not None:
             await record("rejected", status_code=400, reason=refusal[0])
             return _error(400, "bad_request", refusal[0], refusal[1])

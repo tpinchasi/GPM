@@ -53,6 +53,10 @@ class Unsealable(ValueError):
     """The sealed bytes do not open with this key: another key's, damaged, or not the pool's."""
 
 
+class Damaged(Unsealable):
+    """The sealed bytes are not whole: no key opens them, this one among them."""
+
+
 def _private(token: str, job_id: str) -> X25519PrivateKey:
     derived = HKDF(algorithm=hashes.SHA256(), length=32, salt=_PAIR_SALT,
                    info=job_id.encode("utf-8")).derive(token.encode("utf-8", "surrogateescape"))
@@ -136,13 +140,24 @@ def open_any(token: str, job_id: str, sealed: bytes) -> bytes:
     each, at = 32 + OVERHEAD, len(MAGIC_SEVERAL) + 1
     end = at + (sealed[at - 1] if len(sealed) >= at else 0) * each
     if len(sealed) < end + _NONCE_BYTES + 16:
-        raise Unsealable("not a sealed result")
+        raise Damaged("not a whole sealed result")
     for start in range(at, end, each):
         for pair in (job_id, _STANDING):
             try:
                 key = _open(_private(token, pair), job_id, sealed[start:start + each])
+            except Unsealable:
+                continue
+            try:
                 return AESGCM(key).decrypt(sealed[end:end + _NONCE_BYTES], sealed[end + _NONCE_BYTES:],
                                            sealed[:end] + job_id.encode("utf-8"))
-            except (Unsealable, InvalidTag, ValueError):
-                continue
+            except (InvalidTag, ValueError) as exc:
+                raise Damaged("the result was sealed to this key, and is not whole") from exc
     raise Unsealable("the sealed result does not open with this key")
+
+
+def overhead_of(head: bytes) -> int:
+    """How much longer a sealed result is than what it seals, by its first bytes: `OVERHEAD`, or,
+    sealed to several keys, theirs."""
+    if head.startswith(MAGIC_SEVERAL) and len(head) > len(MAGIC_SEVERAL):
+        return len(MAGIC_SEVERAL) + 1 + head[len(MAGIC_SEVERAL)] * (32 + OVERHEAD) + _NONCE_BYTES + 16
+    return OVERHEAD

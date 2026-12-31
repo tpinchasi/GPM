@@ -1089,6 +1089,13 @@ class Fleet:
         #: Told a workload (None: the shared one) and why, as its lease is closed at a limit and before
         #: its machines go (D394). The supervisor's to set.
         self.lease_closed: Callable[[Optional[str], str], None] = lambda workload, reason: None
+        #: Machines of workloads that went, each with its workload and whether its provider took it
+        #: away: their jobs are queued again once the host table says those machines are gone
+        #: (`give_back_taken`, D394).
+        self.taken: list[tuple[str, str, bool]] = []
+        #: Why the last search for a workload's group rented nothing, where its own hours, dollars or
+        #: model are the reason (`video_jobs.NONE_WORDS`, D394): its status says so.
+        self.why_none: dict[tuple[str, tuple[str, ...]], str] = {}
         #: Workloads whose plan's rules in force keep their rented burst out (S19, D200): it is
         #: not rented, and its hosts drain, as a burst the policy no longer has.
         self.bursts_held_back: set[str] = set()
@@ -1987,11 +1994,21 @@ class Fleet:
         return host.workload is not None and bool(host.models) and all(
             self.config.makes_only_clips(model, host.builds.get(model)) for model in host.models)
 
-    def _taken_from_its_job(self, host: RentedHost) -> None:
-        """A workload's machine going from under the clip it was making, by no fault of the job's: it is
-        queued again at once with its attempts as they were (D394)."""
+    def _taken_from_its_job(self, host: RentedHost, by_provider: bool = True) -> None:
+        """A workload's machine going from under the clip it was making: it is queued again (D394),
+        once the host table says the machine is gone — with its attempts as they were where the
+        provider took it away, by no fault of the job's that can be told."""
         if host.workload is not None:
-            video_jobs.VideoJobs(self.leases.db).machine_taken(host.workload, host.host_id)
+            self.taken.append((host.workload, host.host_id, by_provider))
+
+    def give_back_taken(self) -> None:
+        """The jobs of the machines this pass found gone, queued again (D394): after the host
+        table says so, which is what a claim is judged by."""
+        while self.taken:
+            workload, host_id, by_provider = self.taken[0]
+            video_jobs.VideoJobs(self.leases.db).machine_taken(
+                workload, host_id, self.config.pool.videos, counted=not by_provider)
+            self.taken.pop(0)
 
     # --- a host that is bad value (D75) ---
 
@@ -4153,6 +4170,7 @@ class Fleet:
                     lease.hours_left(), self.model_set_gb(next_models, next_builds, platform),
                     history=self.machine_history(), history_cfg=self.rented.history,
                 )
+                ranked = self.in_time(ranked, rejected, self.model_set_gb(next_models, next_builds, platform))
                 return PlatformSearch(platform, searched, found, list(found), ranked, rejected)
 
             # Each platform in turn, as the rental searches them (D328): what is said below
@@ -4308,6 +4326,7 @@ class Fleet:
                 self.model_set_gb(next_models, next_builds, platform),
                 history=self.machine_history(), history_cfg=self.rented.history,
             )
+            ranked = self.in_time(ranked, rejected, self.model_set_gb(next_models, next_builds, platform))
             return PlatformSearch(platform, searched, found, list(found), ranked, rejected)
 
         if search:
@@ -4702,6 +4721,16 @@ class Fleet:
             host_id=host.host_id, lease_id=lease.lease_id,
         )
 
+    def given_up_unready(self, host: RentedHost) -> Optional[str]:
+        """What a workload's machine given up for preparing too long, or downloading too slowly, counts
+        as (D394): one failure whichever it was, so one after another stops that workload's renting
+        (`preparation_failed`). None for the shared lease's: another machine may do better, and its
+        operator sees it."""
+        if host.workload is None:
+            return None
+        return ("its machine was not ready in time: it downloaded too slowly, or was still preparing at the pool's limit "
+                "(rented.teardown.min_pull_mbps, max_preparing_minutes)")
+
     def _forget_closed(self) -> None:
         """Drop what is counted, and the stops held, for leases no longer open: nothing more is
         rented under them, and a pool that runs for months keeps none of them."""
@@ -4962,6 +4991,7 @@ class Fleet:
             except PullTooSlow as slow:
                 # Not retried: the same link on the same machine will be just as slow.
                 host.found_too_slow = True
+                host.failed_preparing = self.given_up_unready(host)
                 self.events.record(
                     "host_too_slow", f"{host.host_id}: {slow}",
                     numbers={"tag": tag, "floor_mbps": self.rented.teardown.min_pull_mbps,
@@ -5049,6 +5079,38 @@ class Fleet:
     agent_hold_attempts = 5
     agent_hold_retry_s = 2.0
 
+    def _specs_for(self, host: RentedHost, tags: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """What a rented machine's agent is sent of its trained builds with their tags (D179, D180)."""
+        specs = self.config.trained_build_specs(tags)
+        if specs:
+            # A `pytorch` build's memory, as measured on a machine like this one (D299) — the figure it
+            # was rented by (D301) — or estimated; the platform the machine says, until it has said,
+            # the one rented.
+            sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
+            specs = with_memory_figures(self.leases.db, specs, sizes,
+                                        machine_platform(host.agent_facts) or rented_platform(host.platform or None))
+        return specs
+
+    def inputs_said(self, host: RentedHost) -> dict[str, frozenset[str]]:
+        """What a workload's machine says its builds take besides text (D143, D394), where its engine's
+        word comes through its agent. Nothing for the shared lease's: another machine may serve those."""
+        if host.workload is None or not getattr(self.engine_of(host), "residency_from_agent", False):
+            return {}
+        return agents.inputs_said(host.agent_models, self.tags_for(host))
+
+    async def ask_inputs(self, host: RentedHost) -> None:
+        """The same set asked of a workload's machine once more as it becomes ready, where its last
+        answer said nothing of what its builds take: that answer may be from before its server ran."""
+        if (host.workload is None or host.agent is None or not host.agent.manage_models or self.inputs_said(host)
+                or not getattr(self.engine_of(host), "residency_from_agent", False)):
+            return
+        tags = sorted(self.tags_for(host))
+        specs = self._specs_for(host, tags)
+        report = await agents.hold(host.agent, tags, "pinned", transport=self._agent_transport,
+                                   **({"specs": specs} if specs else {}))
+        if report is not None:
+            host.agent_models = report
+
     async def load_model_set_through_agent(self, host: RentedHost) -> Optional[bool]:
         """Let the host's own agent fetch and hold the model set (D63, stage 3).
 
@@ -5099,14 +5161,7 @@ class Fleet:
                                    host_id=host.host_id, lease_id=host.lease_id)
                 await self.destroy(host, words, failed_preparing=words)
                 return False
-        specs = self.config.trained_build_specs(tags)
-        if specs:
-            # A `pytorch` build's memory, as measured on a machine like this one (D299) — the figure it
-            # was rented by (D301) — or estimated; the platform the machine says, until it has said,
-            # the one rented.
-            sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
-            specs = with_memory_figures(self.leases.db, specs, sizes,
-                                        machine_platform(host.agent_facts) or rented_platform(host.platform or None))
+        specs = self._specs_for(host, tags)
         # An agent that was started a second ago may not be listening yet. Seen live: the pool
         # asked the moment the install returned, the one call failed, and the host was prepared
         # the slow way for its whole life — a minute of idle accelerator that D57 exists to
@@ -5159,7 +5214,7 @@ class Fleet:
             )
             self.record_download(host, "too slow")
             self.avoid(host.offer.machine_id, "its download was too slow")
-            await self.destroy(host, slow)
+            await self.destroy(host, slow, failed_preparing=self.given_up_unready(host))
             return False
         if not all(held.get(tag, {}).get("loaded") for tag in tags):
             if report.get("loads_by_restart"):
@@ -6040,7 +6095,8 @@ class Fleet:
                 # Stopped because the pool parked it. Read as an eviction, it would be re-bid
                 # and restarted the moment it was parked (D64).
                 continue
-            self._taken_from_its_job(host)
+            # One rented on demand is never outbid: what stopped it may be the job itself.
+            self._taken_from_its_job(host, by_provider=host.interruptible)
             if host.rebid_at is not None and time.time() - host.rebid_at < self.REBID_GRACE_S:
                 # Stopped because the provider has not yet restarted it after the pool's own
                 # re-bid — one pass is not long enough. Found live: sixteen seconds after a
@@ -6852,12 +6908,14 @@ class Fleet:
         return bound if total is None else min(bound, total)
 
     def _refuse_for_workload_budget(self, offer: Offer, bid: float, lease: Lease, workload: Optional[str],
-                                    also_hourly: float = 0.0, burst: bool = False) -> Optional[str]:
+                                    also_hourly: float = 0.0, burst: bool = False,
+                                    download: float = 0.0) -> Optional[str]:
         """A workload's host it cannot pay for to the end of its hours (D124): what the
         workload's hosts already burn, with this one at its price, over the hours the lease has
         left, beyond what the budget has left. Seen live: a $5, 1.75-hour workload fell back to a
         $7.17/h on-demand host, which would have spent the budget in forty minutes. A model volume
-        this host would make bills too, to the end, and is counted with it (D139)."""
+        this host would make bills too, to the end, and is counted with it (D139); and so is what its
+        provider charges for downloading its models (`download`, D394)."""
         hourly = ((bid + offer.storage_hourly) if offer.interruptible else offer.all_in_hourly) + also_hourly
         live = [h for h in self.hosts_of(workload) if h.state != "draining"]
         burning = sum(h.bid_hourly for h in live)
@@ -6873,9 +6931,12 @@ class Fleet:
             in_burst = sum(h.bid_hourly for h in live if h.burst) + (hourly if burst else 0.0)
             cost = (burning + hourly - in_burst) * hours + min(
                 in_burst * hours, rented.budget.most_over(time.time(), hours))
+        cost += download
         if cost > left:
             return (f"{offer.machine_id} at ${hourly:.3f}/h: with its hosts' ${burning:.3f}/h, "
-                    f"${cost:.2f} over the {hours:.2f}h left, more than the ${left:.2f} its budget has left")
+                    f"${cost:.2f} over the {hours:.2f}h left"
+                    + (f", ${download:.2f} of it to download its models" if download else "")
+                    + f", more than the ${left:.2f} its budget has left")
         if burst and rented is not None:
             # A burst host is rented only where the burst's budget holds an hour of every burst
             # host with it: one it would give up within minutes is a download paid for nothing.
@@ -7251,6 +7312,9 @@ class Fleet:
             reasons.append(self.last_refusal)
             return None
 
+        kept_here = self._volumes_here(spec, builds) if spec is not None else {}
+        if chosen_group is not None:
+            self.why_none.pop((spec.name, chosen_group.key), None)
         every: list[PlatformSearch] = []  # each platform searched in this pass, in order
 
         async def search(platform: str) -> PlatformSearch:
@@ -7276,6 +7340,15 @@ class Fleet:
                 history=self.machine_history(),
                 history_cfg=self.rented.history,
             )
+            passed = len(ranked)
+            ranked = self.in_time(
+                ranked, rejected, self.model_set_gb(for_this_host, builds, platform),
+                *((lease.hours_left(), lambda offer: self.copies_models(offer, spec, builds, kept_here))
+                  if spec is not None else ()))
+            if chosen_group is not None and passed and not ranked:
+                self.why_none[(spec.name, chosen_group.key)] = (
+                    video_jobs.NONE_IN_TIME if any(r.startswith("time left") for rs in rejected.values() for r in rs)
+                    else video_jobs.NONE_READY_SOON_ENOUGH)
             done = PlatformSearch(platform, policy, found, offers, ranked, rejected, too_long)
             every.append(done)
             return done
@@ -7430,7 +7503,7 @@ class Fleet:
                 fixed_workers=(chosen_group.workers_per_host
                                if chosen_group is not None and len(chosen_group.models) > 1 else None))
             reasons = [*reasons, *kind_reasons[:1]]
-        here = self._volumes_here(spec, builds) if spec is not None else {}
+        here = kept_here
         if here and offer_id is None:
             # An offer whose host would copy its models from the workload's volume is preferred
             # by no more than the download it saves (D139).
@@ -7461,7 +7534,8 @@ class Fleet:
             if spec is not None:
                 unaffordable = self._refuse_for_workload_budget(
                     offer, capped, lease, workload, also_hourly=self._new_volume_hourly(spec, offer, here, for_this_host, builds),
-                    burst=burst)
+                    burst=burst, download=0.0 if self.copies_models(offer, spec, builds, here)
+                    else offer.download_per_gb * self.model_set_gb(for_this_host, builds, platform))
                 if unaffordable is not None:
                     unaffordable_offers += 1
                     self.last_refusal = unaffordable
@@ -7668,6 +7742,8 @@ class Fleet:
             )
             return host
         self.last_budget_bound = unaffordable_offers > 0 and not created
+        if self.last_budget_bound and chosen_group is not None:
+            self.why_none[(spec.name, chosen_group.key)] = video_jobs.NONE_WITHIN_BUDGET
         return None
 
     # --- a new host's models without the hub (D116) ---
@@ -8064,6 +8140,48 @@ class Fleet:
                                                 reasons=[*cost.reasons, f"its record here: {why} (x{1 / factor:.2f})"])
         return workload_math.order_by_expected_cost(costs)
 
+    def not_in_time(self, offer: Offer, model_gb: float, hours_left: Optional[float] = None) -> Optional[str]:
+        """Why a machine from this offer is not expected to be ready in time, or None: by the plan's own
+        estimate (`time_to_ready_hours`), past `max_preparing_minutes` it would be given up, billed and
+        never having served, and the next one rented; past the hours a workload has left (`hours_left`)
+        it would never serve it. A size or a speed not known is not guessed at: only the engine's
+        load is counted, and only against the hours."""
+        load_s, limit = self.config.workloads.engine_load_s, self.rented.teardown.max_preparing_minutes
+        known = model_gb > 0 and (offer.download_mbps or 0) > 0
+        hours = workload_math.time_to_ready_hours(model_gb, offer.download_mbps, load_s) if known else load_s / 3600
+        if known and hours * 60 > limit:
+            for_download = limit * 60 - load_s
+            return (f"time to be ready: ~{hours * 60:.0f} min to download {model_gb:g}GB at {offer.download_mbps:.0f}Mbps "
+                    f"and load it, over the {limit:g} min a machine may take (rented.teardown.max_preparing_minutes)"
+                    + (f"; it would need {model_gb * 8000 / for_download:.0f}Mbps" if for_download > 0 else ""))
+        if hours_left is not None and hours > hours_left:
+            return f"time left: ~{hours * 60:.0f} min to be ready, longer than what is left of the workload's hours"
+        return None
+
+    def in_time(self, ranked: list[tuple[Offer, float]], rejected: dict[str, list[str]], model_gb: float,
+                hours_left: Optional[float] = None, copies: Callable[[Offer], bool] = lambda offer: False,
+                ) -> list[tuple[Offer, float]]:
+        """The accepted offers expected to be ready in time (`not_in_time`), the others added to `rejected`
+        with why. `copies`: whether a machine there copies its models from one the workload keeps or
+        holds, at a speed no offer says."""
+        kept = []
+        for offer, points in ranked:
+            why = self.not_in_time(offer, 0.0 if copies(offer) else model_gb, hours_left)
+            if why is None:
+                kept.append((offer, points))
+            else:
+                rejected[offer.offer_id] = [why]
+        return kept
+
+    def copies_models(self, offer: Offer, spec: Any, builds: dict[str, str], here: dict[str, Volume]) -> bool:
+        """Whether a workload's machine from this offer would copy its models rather than download them:
+        from the workload's model volume (D139), or from a ready machine of its own (D116)."""
+        if (self._volume_role(offer, here) or ("",))[0] == "read":
+            return True
+        return ("sibling" in self._sources() and self.provider_for(offer).capabilities.copies
+                and any(h.state == "ready" and h.builds == builds and h.connection_name == offer.connection
+                        for h in self.hosts_of(spec.name)))
+
     def capacity_on(self, offer: Offer, spec: Any, models: Sequence[str], builds: dict[str, str]) -> float:
         """Answers at once one host from this offer gives the workload, for pricing it per
         worker-hour: one model's measured number; for several on one host, the answers of the
@@ -8249,6 +8367,7 @@ class Fleet:
                 await self.destroy(
                     host,
                     f"not ready after {self.rented.teardown.max_preparing_minutes:g} minutes",
+                    failed_preparing=self.given_up_unready(host),
                 )
 
         wanted = self.group_ceiling(lease, workload, unit.group) if lease else 0
