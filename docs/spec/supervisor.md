@@ -134,7 +134,7 @@ the pool's configured limits, never loosen them. An abandoned lease expires by i
 engine has never answered — stuck scheduling or starting — so it is ended early rather than
 billed for the whole preparing window. `teardown.min_pull_mbps` over `slow_pull_grace_s`: its
 download is far below what the offer advertised — over the engine's API or through the host's agent
-alike (D208), a wait the hub's rate limit asked for (`hub_busy`, D395) not counted. `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
+alike (D208), a wait the hub's rate limit asked for (`hub_busy`, D395) not counted (`max_preparing_minutes` still counts it, §8). `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
 retrying with no layer finishing (Docker's `Retrying in N seconds`, as Vast relays it), so it is
 given up with the provider's words (`image_pull_stuck`) rather than left to the start limit. A container build's image its provider could not pull for a reason that is the image's — Docker's `manifest unknown`, `manifest for … not found`, `pull access denied`, `repository does not exist`, `requested access to the resource is denied`, `unauthorized: authentication required` or `no matching manifest for linux/amd64`, in the words the provider relays while the host starts — gives the host up at once, its machine not avoided, and the image is remembered (§8, *An image that failed*; D331). Only the provider's status is read so: a machine's own boot output is never acted on (D78). Each rental's download speed is measured and recorded once (`download_measured`), and
 read back as the machine's history. Either way, and on a download that fails for
@@ -914,12 +914,23 @@ changes, its figures aside — not for a machine already on its way, nor with no
    asked again after 6 hours, a question that failed after 15 minutes. The last answer stands while the hub cannot be
    asked; where it never answered, the token **is** placed and the event says why, since a private
    file refused would waste a machine already paid for. An agent whose machine waits for a first
-   answer goes on at the pass after it, a minute at most; no pass waits. Recorded as
+   answer goes on at the pass after it, 2 minutes at most: its repositories are asked before the others
+   waiting for a turn, and each question has a minute from when it is sent. No pass waits. Recorded as
    `hub_token_placed`, naming the repository, or `hub_token_not_placed`, and in the machine's detail
    (`agent.hub_token`). A machine given none that later needs it — its builds changed, or its agent
    could not fetch one and the hub, asked again then, says it is gated now — has its agent put on
    again with the token; where the hub still says anyone can read it, the machine is given up with
-   the agent's words. An adopted machine's agent is put on afresh, and decided about afresh.
+   the agent's words. That is tried `rented.agent_attempts` times, 30 s apart, counted apart from a
+   first install's. A try that did not stop the agent there (no SSH, a copy that failed) leaves it
+   working; one that did leaves a machine without an agent, given one as any is. **A machine that
+   serves is never given up for it**: with every try failed, or while it has no agent, the build is
+   set aside there — not offered on it, not held against its readiness — and it serves what it last
+   held, for as long as its server answers. Said as `build_unavailable`, and in its detail (`agent.set_aside`: build → why),
+   until an agent is put on. A machine still preparing is given up in words. `prepare_failed`,
+   which counts against the machine in its history, is recorded only where it was not recovered so.
+   An engine whose builds only an agent can prepare (vLLM, ONNX, `pytorch`, a container's weights) is
+   never prepared over its own API: its agent is waited for, or the machine given up once the
+   agent's attempts are spent. An adopted machine's agent is put on afresh, and decided about afresh.
    vLLM's builds are fetched without a token on a rented machine, as before.
 
    **A profile split across cards searches for whole groups of them (D114).** With

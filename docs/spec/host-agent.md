@@ -214,7 +214,9 @@ redirect to another host, never from https to plain http, and at most 5 redirect
 A `429` — the hub was asked too often — is waited out and asked again, never a failed fetch
 (D395): as long as `Retry-After` or the hub's `RateLimit` header says (1 s to 5 minutes; a minute
 where neither does), 15 minutes in all for one request, then refused in words. Meanwhile the
-model's `pulling` says `hub_busy: true`, so the pool does not take the wait for a slow download. A `401`
+model's `pulling` says `hub_busy: true`, so the pool does not take the wait for a slow download; `max_preparing_minutes` still counts it. What a
+fetch can do without is not waited for: a weights file's header read ahead of it, and the check of
+what the machine's token may do. A `401`
 or `403` says a gated or private repository needs a token, or that the one sent was refused.
 
 **A request whose caller goes stops on the machine too** (D312), not only at the pool's router,
@@ -2327,7 +2329,9 @@ agent, with the same closed verbs, and **the pool still dials**.
   file (`/var/run/gpm/hub.env`) and read into the agent's environment as `HF_TOKEN` when it
   starts; never on a command line, in its settings or the start-up script. Its engine's server is
   never given it. An agent put on again without it (after the supervisor restarts) has the file
-  removed. A hub of the operator's own (`HF_ENDPOINT`) goes in that file without the token too.
+  removed. A hub of the operator's own (`HF_ENDPOINT`) goes in that file without the token too,
+  while the pool holds a read token: that hub was the one asked. With none saved, nothing is asked
+  and the address is not sent.
 - **What fetching without the token gives up** (D395): the hub holds a request without one to a
   lower limit, counted by the machine's address — which other customers of the same provider may
   share — so an agent there may have to wait out a `429` (§2.1) on a machine already billing.

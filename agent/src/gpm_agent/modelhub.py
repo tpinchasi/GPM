@@ -575,11 +575,12 @@ async def fetch(
             await client.aclose()
 
 
-async def _first_bytes(client: httpx.AsyncClient, url: str, start: int, count: int) -> Optional[bytes]:
+async def _first_bytes(client: httpx.AsyncClient, url: str, start: int, count: int,
+                       patient: bool = True) -> Optional[bytes]:
     """`count` bytes of a file from `start`, by a range request — read no further even where the
     server sends more; None where it does not answer with them."""
     response = await _send(client, url, headers={"Range": f"bytes={start}-{start + count - 1}"}, stream=True,
-                           timeout=60)
+                           timeout=60, patient=patient)
     async with contextlib.aclosing(response):
         if response.status_code == 206:
             skip = 0
@@ -615,18 +616,20 @@ async def small_file(repo: str, path: str, *, client: httpx.AsyncClient, revisio
     return bytes(found)
 
 
-async def safetensors_header(repo: str, path: str, *, client: httpx.AsyncClient, revision: str) -> Optional[bytes]:
+async def safetensors_header(repo: str, path: str, *, client: httpx.AsyncClient, revision: str,
+                             patient: bool = True) -> Optional[bytes]:
     """The JSON header a safetensors file starts with, at a commit — what its tensors are, never
     the tensors (D238): its first eight bytes say the header's length, and a second range reads
-    the header. None where the hub does not answer so, or the length is not one a header has."""
+    the header. None where the hub does not answer so — a `429` too, unless `patient` — or the length
+    is not one a header has."""
     from .pytorch_builds import header_length
 
     url = f"{_endpoint()}/{repo}/resolve/{checked_revision(revision)}/{path}"
-    first = await _first_bytes(client, url, 0, 8)
+    first = await _first_bytes(client, url, 0, 8, patient)
     length = header_length(first) if first is not None else None
     if length is None:
         return None
-    return await _first_bytes(client, url, 8, length)
+    return await _first_bytes(client, url, 8, length, patient)
 
 
 async def _one_file(

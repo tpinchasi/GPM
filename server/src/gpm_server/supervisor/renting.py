@@ -236,6 +236,13 @@ class RentedHost:
     #: Whether its agent was given the hub's read-only token, `{"given": bool, "why": words}` (D395)
     #: — None where it fetches nothing from the hub that may need one, or has no agent yet.
     hub_token: Optional[dict] = None
+    #: How often, and when last, its working agent was to be put on again with that token (D395):
+    #: counted apart from `agent_attempts`, which is of a host that has none.
+    token_tries: int = 0
+    token_tried_at: Optional[float] = None
+    #: Builds a machine that serves cannot be given, in words, because its agent could not be put on
+    #: again with the token (D395): build → why. It serves what it holds, and is not judged by these.
+    set_aside: dict[str, str] = dataclasses.field(default_factory=dict)
     #: For an engine that loads by being restarted (D97): the models on disk the last time the
     #: pool asked for that restart, and when. One ask per set of downloaded models — a restart
     #: takes minutes, and asking again every pass would only ever interrupt it.
@@ -3545,9 +3552,11 @@ class Fleet:
             stdin=data,
         )
 
-    async def install_agent(self, host: RentedHost, *, again: bool = False) -> None:
+    async def install_agent(self, host: RentedHost, *, again: bool = False) -> bool:
         """Put the agent on a host once its SSH answers. Never fatal (D63). `again`: in place of the
-        one the pool put there, for a hub token that one was not given (D395).
+        one the pool put there, for a hub token that one was not given (D395) — its tries are the
+        caller's to count. True where an agent that ran there before may be gone: replaced, or
+        stopped by an install that then failed. False: whatever ran there runs on.
 
         Tried a few times, because SSH answers before the machine has settled — and then left
         alone. A host that cannot take an agent is not going to start being able to, and
@@ -3555,27 +3564,27 @@ class Fleet:
         refusal (seen in the simulation: 153 events for two hosts).
         """
         if (host.agent is not None and not again) or not self.rented.agent_on_rented_hosts:
-            return
-        if host.agent_attempts >= self.rented.agent_attempts:
-            return
+            return False
+        if host.agent_attempts >= self.rented.agent_attempts and not again:
+            return False
         in_place = self.weights_through_agent(host)
         if self.engine_of(host).name == "container" and not in_place:
             # The machine is the image (D183): its server is the build's, started by its `start`,
             # and an agent there would look for a Docker to run images with. None is put on it —
             # unless the build's weights come from the hub, which only an agent fetches (D208).
             host.agent_detail = "a rented container host is its image alone; it runs without the pool's agent"
-            return
+            return False
         archive = agentpkg.cached(self.state_dir)
         if archive is None:
             host.agent_detail = "the agent could not be packed on the pool's machine"
-            return
+            return False
         need = self.hub_token_need(host)
         if need is not None and need.needed is None:
-            # Asked off the pass, and answered or given up on within a minute: the next pass looks
+            # Asked off the pass, and answered or given up on in minutes: the next pass looks
             # again, and at once — nothing was tried on the machine (D395).
             host.agent_detail = need.why
             host.agent_tried_at = None
-            return
+            return False
         hub_token = self._held_hub_token() if need is not None and need.needed else None
         try:
             key = await hostagent.install(
@@ -3594,8 +3603,8 @@ class Fleet:
                 # An engine its agent installs from the locked set it carries (ONNX Runtime, S15).
                 installs_engine=bool(getattr(self.engine_of(host), "installed_by_agent", False)),
                 hub_token=hub_token,
-                # A hub of the operator's own goes to the machine without the token too: it was asked, and
-                # answered for its own copy, not the public hub's.
+                # A hub of the operator's own goes to the machine without the token too, while the pool
+                # holds one: it was asked, and answered for its own copy, not the public hub's.
                 hub_endpoint=hub_endpoint() if hub_token or (
                     need is not None and self._held_hub_token() is not None and hub_endpoint() != DEFAULT_HUB) else None,
                 in_place=in_place,
@@ -3603,25 +3612,28 @@ class Fleet:
         except hostagent.HostNotReachable as exc:
             # Not an attempt: nothing was learned about the machine, only that it is not up yet.
             host.agent_detail = f"waiting for the machine to accept SSH ({exc})"
-            return
+            return False
         except hostagent.AgentInstallFailed as exc:
-            host.agent_attempts += 1
             host.agent_detail = str(exc)
+            if again:
+                return exc.agent_stopped
+            host.agent_attempts += 1
             if host.agent_attempts >= self.rented.agent_attempts:
                 # Said once, when the pool has stopped trying — not once a pass.
                 self.events.record(
                     "agent_not_installed",
-                    f"{host.host_id} is preparing without an agent: {exc}",
+                    f"{host.host_id} {'serves what it holds' if self.serving(host) else 'is preparing'} "
+                    f"without an agent: {exc}",
                     numbers={"attempts": host.agent_attempts},
                     host_id=host.host_id,
                     lease_id=host.lease_id,
                 )
-            return
+            return exc.agent_stopped
         except Exception as exc:  # noqa: BLE001 - an agent is never worth failing a host for
-            host.agent_attempts += 1
+            host.agent_attempts += 0 if again else 1
             host.agent_detail = f"installing the agent failed: {exc}"
             log.warning("installing the agent on %s failed: %s", host.host_id, exc)
-            return
+            return False
 
         # Kept with the token's need as it was decided: what the agent now running was given.
         host.hub_token = {"given": bool(hub_token), "why": need.why} if need is not None else None
@@ -3629,14 +3641,24 @@ class Fleet:
             host.agent_models = None  # the last one's report, its failures with it
             if (replaced := self.agent_tunnels.pop(host.host_id, None)) is not None:
                 await replaced.stop()
+        if host.released:
+            return True  # given up while the install ran: no forward to a machine that is going
         url = None
         if host.connection is not None:
             url = await self._open_agent_tunnel(host.host_id, host.connection, hostagent.AGENT_PORT)
+        if host.released:
+            if (opened := self.agent_tunnels.pop(host.host_id, None)) is not None:
+                await opened.stop()
+            return True
         if url is None:
             host.agent_detail = "the agent is installed but no forward to it could be opened"
-            return
+            return True
         host.agent = hostagent.RentedAgent(url=url, secret=key)
         host.agent_detail = None
+        # Counted afresh should it ever need another; and what it could not be given, it may be now.
+        host.agent_attempts = host.token_tries = 0
+        host.token_tried_at = None
+        host.set_aside = {}
         self.events.record(
             "agent_installed",
             f"{host.host_id} runs the pool's agent, reached on its own forward",
@@ -3661,6 +3683,7 @@ class Fleet:
                 host_id=host.host_id,
                 lease_id=host.lease_id,
             )
+        return True
 
     def registry_login_for(self, image: str, builds: Optional[Mapping[str, str]] = None) -> Any:
         """The operator's login for `image`'s registry, where it is the image of the container build
@@ -3705,27 +3728,78 @@ class Fleet:
             tags |= self.tags_for(host)
         self.hub_access.ask(hub_access.repositories(self.config, tags))
 
+    #: How long between tries to put a working agent on again with the hub's token (D395).
+    TOKEN_SPACING_S = 30.0
+
     async def give_hub_token_late(self, host: RentedHost, *, refused: bool = False) -> bool:
         """Put the agent on again with the hub's token, where it was given none and a build still to
         be fetched needs it (D395): its builds changed since, or a repository was gated since — asked
         of the hub now where its agent could not fetch one (`refused`). True where the next pass is to
-        look again: it was put on again, or the hub is still being asked. Called off the pass."""
-        if host.agent is None or (host.hub_token or {}).get("given"):
+        look again: it was put on again, or is to be tried again, or the hub is still being asked, or
+        the machine serves on without that build. Called off the pass.
+
+        Tried `rented.agent_attempts` times, apart. A try that did not reach the agent leaves it
+        working; one that stopped it leaves a host without one, given another as any host is. A
+        machine that serves is never given up for this: the build is set aside, and said."""
+        if host.agent is None or (host.hub_token or {}).get("given") or host.token_tries >= self.rented.agent_attempts:
             return False
         reported = {m.get("tag"): m for m in (host.agent_models or {}).get("models") or [] if isinstance(m, dict)}
-        missing = [tag for tag in self.tags_for(host) if not (reported.get(tag) or {}).get("on_disk")]
+        missing = [tag for tag in sorted(self.builds_wanted(host)) if not (reported.get(tag) or {}).get("on_disk")]
         need = self.hub_token_need(host, missing)
         if refused and need is not None and need.needed is False and self._held_hub_token() is not None:
             await self.hub_access.ask_now(hub_access.repositories(self.config, missing, self.engine_of(host).name))
             need = self.hub_token_need(host, missing)
-        if need is None or need.needed is False:
+        if need is None or need.needed is False or host.agent is None:
             return False
-        if need.needed:
-            before = host.agent
-            await self.install_agent(host, again=True)
-            if host.agent is before:
-                host.agent = None  # its key may be gone with it: one is put on afresh, as on any host
+        now = time.time()
+        if need.needed is None or (host.token_tried_at is not None and now - host.token_tried_at < self.TOKEN_SPACING_S):
+            return True
+        host.token_tries += 1
+        host.token_tried_at = now
+        before = host.agent
+        stopped = await self.install_agent(host, again=True)
+        if host.released or host.agent is not before:
+            return True
+        why = f"its agent could not be put on again with the hub's token, {need.why}: {host.agent_detail or 'it was not said why'}"
+        if stopped:
+            host.agent = None  # gone, or its key is: another is put on, as on any host
+            if self.serving(host):
+                self.set_builds_aside(host, missing, why)
+            return True
+        if host.token_tries < self.rented.agent_attempts:
+            return True
+        host.hub_token = {"given": False, "why": why}
+        if not self.serving(host):
+            return False  # its agent is asked for the build all the same, and says what the hub said
+        self.set_builds_aside(host, [tag for tag in missing
+                                     if (one := self.hub_token_need(host, [tag])) is not None and one.needed], why)
         return True
+
+    def serving(self, host: RentedHost) -> bool:
+        """Whether this machine has served, and holds a build of its models still, as far as was last
+        seen — any the catalog lists, which is what it may be asked for."""
+        if host.ready_at is None or not host.resident:
+            return False
+        entries = (self.config.catalog.get(name) for name in self.models_of(host))
+        return any(build.tag in host.resident for entry in entries if entry is not None for build in entry.variants)
+
+    def builds_wanted(self, host: RentedHost) -> frozenset[str]:
+        """The builds this machine is to hold now: its own (`tags_for`), less those it cannot be
+        given while it serves the rest (D395)."""
+        wanted = self.tags_for(host)
+        return wanted - frozenset(host.set_aside) if host.set_aside and self.serving(host) else wanted
+
+    def set_builds_aside(self, host: RentedHost, tags: Iterable[str], why: str) -> None:
+        """This machine keeps serving what it holds, without these builds — said once, in words."""
+        new = [tag for tag in sorted(tags) if tag not in host.set_aside]
+        if not new:
+            return
+        host.set_aside.update(dict.fromkeys(new, why))
+        self.events.record(
+            "build_unavailable",
+            f"{host.host_id} keeps serving what it holds; {', '.join(new)} cannot be fetched there: {why}",
+            numbers={"tags": new}, host_id=host.host_id, lease_id=host.lease_id,
+        )
 
     #: Lines in a machine's boot output worth repeating when a host never answered. A stuck
     #: host writes thousands of lines and almost all of them are ordinary; these are the ones
@@ -5104,12 +5178,12 @@ class Fleet:
         phase of preparation is not a minute of an idle accelerator on a billing host.
 
         Returns True when the set is held, False while it is still coming — its engine still
-        being installed (D304) — or once the host has been given up here, None when this host
-        has no agent to ask — the caller then prepares it the way it always did.
+        being installed (D304) — or its agent could not hold it (`host.agent_models` says why), or
+        once the host has been given up here, None when this host has no agent to ask — the caller then prepares it the way it always did.
         """
         if host.agent is None or not host.agent.manage_models:
             return None
-        tags = sorted(self.tags_for(host))
+        tags = sorted(self.builds_wanted(host))
         if getattr(self.engine_of(host), "installed_by_agent", False):
             # Its agent installs what runs the engine (S15): the newest version it carries a set
             # for, started as soon as it is in, since nothing runs there yet to drain. Nothing is
@@ -5185,13 +5259,7 @@ class Fleet:
             if tag in held and held[tag].get("error")
         ]
         if failed:
-            self.events.record(
-                "prepare_failed",
-                f"{host.host_id}: its agent could not hold the model set — {'; '.join(failed)}",
-                host_id=host.host_id,
-                lease_id=host.lease_id,
-            )
-            return False
+            return False  # recorded by the caller, which first tries the hub's token where that is why (D395)
         host.progress = self._progress_from_agent(host, tags, held)
         # A wait the hub asked for (its rate limit) is no part of the link's speed (D395).
         self.note_download(host, any((p := (held.get(tag) or {}).get("pulling")) and not p.get("hub_busy")

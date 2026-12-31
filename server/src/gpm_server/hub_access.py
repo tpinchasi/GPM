@@ -44,9 +44,12 @@ PUBLIC, GATED, PRIVATE = "public", "gated", "private or absent"
 ASK_AGAIN_S = 6 * 3600.0
 #: One the hub did not give is asked for again after this long, not on every pass.
 RETRY_S = 15 * 60.0
-#: The longest one question may take, its wait for the pool's pace included: past it, the answer
-#: is not known, and whoever waits for it goes on.
+#: The longest one question may take once it is sent — its wait for its turn at the pool's pace not
+#: included: past it, the answer is not known.
 TIMEOUT_S = 60.0
+#: The longest a machine waits for a first answer, the wait for a turn included: past it, it goes on as
+#: where the hub did not say.
+MACHINE_WAIT_S = 120.0
 #: ...and the hub's own answer.
 ANSWER_S = 20.0
 #: The most the hub's answer may be: two fields of one repository.
@@ -128,6 +131,11 @@ class HubAccess:
         #: Repository → (why the hub did not say, when) — in memory: a restart asks again.
         self.failed: dict[Repository, tuple[str, float]] = {}
         self._asking: dict[Repository, asyncio.Task[None]] = {}
+        #: Questions waiting for a turn at the pool's pace, in order; those a machine waits for, asked
+        #: before the others, and since when; and what hands out the turns.
+        self._queue: dict[Repository, asyncio.Event] = {}
+        self._waited_for: dict[Repository, float] = {}
+        self._turns: Optional[asyncio.Task[None]] = None
         self._load()
 
     # --- kept across a restart ---
@@ -171,26 +179,45 @@ class HubAccess:
     def _start(self, repository: Repository) -> asyncio.Task[None]:
         task = self._asking.get(repository)
         if task is None or task.done():
-            task = asyncio.create_task(self._ask(repository), name=f"gpm:hub-access:{repository[0]}")
+            turn = self._queue[repository] = asyncio.Event()
+            task = asyncio.create_task(self._ask(repository, turn), name=f"gpm:hub-access:{repository[0]}")
             self._asking[repository] = task
             task.add_done_callback(lambda done: self._asking.pop(repository, None)
                                    if self._asking.get(repository) is done else None)
+            if self._turns is None or self._turns.done():
+                self._turns = asyncio.create_task(self._hand_out_turns(), name="gpm:hub-access")
         return task
 
-    async def ask_now(self, wanted: Sequence[Repository]) -> None:
-        """Ask about each of these whatever is kept, and wait for the answers — at most `TIMEOUT_S`
-        each, together. For a background task alone, never the supervisor's pass."""
-        await asyncio.gather(*(asyncio.shield(self._start(r)) for r in wanted))
+    async def _hand_out_turns(self) -> None:
+        """One question at a time through the pool's pace: which, is chosen once the pace allows one."""
+        while self._queue:
+            try:
+                await self.pace()
+            except Exception:  # noqa: BLE001 - a pace that cannot be kept is not a reason never to ask
+                log.exception("the pool's pace for the hub could not be kept")
+            waited_for = [r for r in self._queue if r in self._waited_for]
+            for repository in (waited_for or list(self._queue))[:1]:
+                self._queue.pop(repository).set()
 
-    async def _ask(self, repository: Repository) -> None:
+    async def ask_now(self, wanted: Sequence[Repository]) -> None:
+        """Ask about each of these whatever is kept, before any no machine waits for, and wait for
+        the answers — at most `MACHINE_WAIT_S`. For a background task alone, never the supervisor's
+        pass."""
+        for repository in wanted:
+            self._waited_for.setdefault(repository, time.time())
+        if asked := [self._start(repository) for repository in wanted]:
+            await asyncio.wait(asked, timeout=MACHINE_WAIT_S)
+
+    async def _ask(self, repository: Repository, turn: asyncio.Event) -> None:
+        await turn.wait()
         try:
             async with asyncio.timeout(TIMEOUT_S):
-                await self.pace()
                 status, body = await self._read(repository)
             said, why = read_answer(status, body), (f"it answered {status}" if status != 200 else
                                                     "its answer does not say whether it is gated or private")
         except Exception as exc:  # noqa: BLE001 - the hub away decides nothing by itself
             said, why = None, f"it could not be asked: {type(exc).__name__}"
+        self._waited_for.pop(repository, None)
         if said is None:
             self.failed[repository] = (why, time.time())
             return
@@ -221,16 +248,17 @@ class HubAccess:
         raise ValueError("a redirect that is not followed")
 
     def cancel(self) -> None:
-        for task in list(self._asking.values()):
+        for task in [*self._asking.values(), *([self._turns] if self._turns is not None else [])]:
             task.cancel()
+        self._queue.clear()
 
     # --- deciding ---
 
     def token_need(self, wanted: Sequence[Repository]) -> TokenNeed:
         """Whether a machine that fetches these needs the token, from what is kept — asking
         about what is not, without waiting. Needed where one of them is known to be gated or
-        private; else, not yet known (`needed` None) while one never answered is being asked; else
-        needed where the hub did not say of one — withheld then, a private file would waste a machine
+        private; else, not yet known (`needed` None) while one never answered is being asked, for
+        `MACHINE_WAIT_S` at most; else needed where the hub did not say of one — withheld then, a private file would waste a machine
         already paid for; else not."""
         closed = [f"{repo} ({self.known[repo, revision][0]})" for repo, revision in wanted
                   if (repo, revision) in self.known and self.known[repo, revision][0] != PUBLIC]
@@ -238,10 +266,13 @@ class HubAccess:
         if closed:
             return TokenNeed(True, f"to fetch from {', '.join(closed)}", tuple(closed))
         unknown = [r for r in wanted if r not in self.known]
-        if any(r in self._asking for r in unknown):
+        now = time.time()
+        waiting = [r for r in unknown if r in self._asking and now - self._waited_for.setdefault(r, now) < MACHINE_WAIT_S]
+        if waiting:
             return TokenNeed(None, f"asking the hub whether anyone can read {', '.join(r for r, _ in unknown)}")
         if unknown:
             named = tuple(repo for repo, _ in unknown)
-            why = "; ".join(f"{r[0]}: {self.failed[r][0] if r in self.failed else 'not asked'}" for r in unknown)
+            why = "; ".join(f"{r[0]}: {self.failed[r][0] if r in self.failed else 'it has not answered yet'}"
+                            for r in unknown)
             return TokenNeed(True, f"because the hub did not say whether anyone can read what it fetches ({why})", named)
         return TokenNeed(False, f"anyone can read what it fetches from the hub ({', '.join(r for r, _ in wanted)})")

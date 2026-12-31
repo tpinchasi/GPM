@@ -2164,7 +2164,11 @@ class Supervisor:
                 # an image that had not finished starting, and so ran without an agent for its
                 # whole life. The install is still never allowed to fail the preparation, and
                 # the model download carries on regardless (D63).
-                await self.fleet.install_agent(host)
+                now = time.time()
+                if not host.set_aside or host.agent_tried_at is None or now - host.agent_tried_at >= self.AGENT_SPACING_S:
+                    if host.set_aside:
+                        host.agent_tried_at = now  # it serves without one meanwhile (D395): no hurry
+                    await self.fleet.install_agent(host)
                 if self.fleet.awaiting_hub_answer(host):
                     continue  # its agent goes on once the hub has said (D395): nothing is judged without it
                 await self.fleet.ask_agent(host)
@@ -2180,6 +2184,10 @@ class Supervisor:
                     # A rented container host is its one image (D183): its server answering is
                     # that build up — there is no agent there to say so, and nothing else it holds.
                     resident = frozenset(self.fleet.tags_for(host))
+                elif host.agent is None:
+                    # Its agent stopped as it was put on again (D395): its server runs on by itself, and
+                    # answers, so it holds what it was last seen to — nothing, where none ever said.
+                    resident = host.resident
                 else:
                     # Its server cannot be trusted to say what it holds; its agent, which started it, says.
                     said = ((host.agent_facts or {}).get("engine") or {}).get("models_loaded")
@@ -2205,7 +2213,7 @@ class Supervisor:
             # What *this* host was bought for — not everything the pool rents for. With a model
             # to a host (D94), no single host holds the whole rented set, and judging each by it
             # would leave every one of them preparing for ever.
-            required = self.fleet.tags_for(host)
+            required = self.fleet.builds_wanted(host)
             if host.state == "ready" and (required & host.resident) - resident:
                 # It held the set and no longer does: the engine ran out of memory for what it
                 # was asked to keep, which is the clearest evidence a host has too many
@@ -2372,6 +2380,15 @@ class Supervisor:
                 if errors and await self.fleet.give_hub_token_late(host, refused=True):
                     return  # a repository gated since it was asked about: fetched with the token now (D395)
                 if errors:
+                    if host.token_tries >= self.config.rented.agent_attempts:
+                        errors.append(str((host.hub_token or {}).get("why")))  # why it has no token (D395)
+                    # Only now: a machine recovered above did nothing wrong, and its history says so.
+                    if not host.released:
+                        self.fleet.events.record(
+                            "prepare_failed",
+                            f"{host.host_id}: its agent could not hold the model set — {'; '.join(errors)}",
+                            host_id=host.host_id, lease_id=host.lease_id,
+                        )
                     # The reason the machine gave, not a summary of it: "could not hold the
                     # model set" told the operator nothing about a process that had died.
                     said = f"could not serve the model set — {'; '.join(errors)}"
@@ -2381,11 +2398,15 @@ class Supervisor:
             if through_agent:
                 return
             engine = self.engine_for(host)
-            if engine.loads_by_restart or self.fleet.weights_through_agent(host):
+            if self.fleet.prepared_by_agent(host):
                 # Nothing but the agent can fetch for this engine (D90): its own API has no pull.
                 # An agent not answering yet is waited for; one the pool has stopped trying to
-                # install means this host can never serve, and is given up saying why.
-                if host.agent is None and host.agent_attempts >= self.config.rented.agent_attempts:
+                # install means this host can never serve, and is given up saying why — or, serving
+                # already, keeps serving what it holds (D395).
+                if self.fleet.agent_never_coming(host) and self.fleet.serving(host):
+                    self.fleet.set_builds_aside(host, self.fleet.builds_wanted(host) - host.resident,
+                                                f"no agent could be installed ({host.agent_detail or 'it was not said why'})")
+                elif self.fleet.agent_never_coming(host):
                     said = (f"no agent could be installed ({host.agent_detail or 'it was not said why'}), and "
                             "nothing else can fetch this engine's models")
                     await self.fleet.destroy(host, said, failed_preparing=said)
@@ -2516,6 +2537,7 @@ class Supervisor:
         bought_for = (set(getattr(host, "models", None) or ()) if not builds and self.fleet is not None
                       and self.fleet.one_model_per_host else set())
         published = {}
+        set_aside = getattr(host, "set_aside", None) or {}  # what it cannot be given (D395)
         for name, group in variants.items():
             if builds:
                 if name not in builds:
@@ -2526,6 +2548,8 @@ class Supervisor:
                     if v.tag == builds[name]
                 )
             elif bought_for and name not in bought_for:
+                continue
+            if set_aside and not (group := tuple(v for v in group if v.tag not in set_aside)):
                 continue
             published[name] = tuple((v.tag, v.runtime_class, v.enforces_schema) for v in group)
         return published

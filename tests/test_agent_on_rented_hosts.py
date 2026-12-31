@@ -125,6 +125,23 @@ def test_the_agent_is_copied_started_and_mints_its_own_key(archive):
     assert "--host 127.0.0.1" in ordered, "the agent listens on loopback only"
 
 
+@pytest.mark.parametrize("step, stopped", [("command -v", False), (" init ", False), ("pkill", True)])
+@pytest.mark.parametrize("how", ["refused", "raised"])
+def test_a_failed_install_says_whether_an_agent_running_there_may_be_gone(archive, step, stopped, how):
+    """Only its last step stops the one that runs: before it, that one works on, its key good (D395)."""
+    class Failing(FakeHost):
+        async def run(self, command):
+            if step in command:
+                if how == "raised":
+                    raise OSError("ssh could not be run")
+                return 255, "connection closed"
+            return await super().run(command)
+
+    with pytest.raises((hostagent.AgentInstallFailed, OSError)) as failed:
+        install(Failing(), archive)
+    assert getattr(failed.value, "agent_stopped", False) is stopped
+
+
 def test_a_host_without_an_interpreter_gets_no_agent(archive):
     """The rule that keeps this off the list of ways to lose money."""
     host = FakeHost(python=False)

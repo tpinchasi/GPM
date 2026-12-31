@@ -78,7 +78,12 @@ class RentedAgent:
 
 
 class AgentInstallFailed(Exception):
-    """The host gets no agent. It still joins the pool."""
+    """The host gets no agent. It still joins the pool. `agent_stopped`: an agent that was running
+    there may be gone — the install got as far as stopping it; before that it runs on, its key good."""
+
+    def __init__(self, message: str, *, agent_stopped: bool = False):
+        super().__init__(message)
+        self.agent_stopped = agent_stopped
 
 
 class HostNotReachable(AgentInstallFailed):
@@ -186,14 +191,17 @@ async def install(
     # pool spent the host's whole life being refused by an agent holding the previous key.
     # The pattern names the agent's process and cannot match the shell that runs it
     # (`AGENT_PROCESS`); a BSD `pkill` spares its ancestors, a Linux one does not.
-    code, output = await run(
-        f"pkill -f '{AGENT_PROCESS}' 2>/dev/null; sleep 0.5; "
-        f"({environment}setsid nohup python3 {ARCHIVE} -c {SETTINGS} serve "
-        f">{REMOTE_DIR}/agent.log 2>&1 &) ; sleep 1; "
-        f"kill -0 $(pgrep -f '{AGENT_PROCESS}' | head -1) 2>/dev/null && echo started"
-    )
+    try:
+        code, output = await run(
+            f"pkill -f '{AGENT_PROCESS}' 2>/dev/null; sleep 0.5; "
+            f"({environment}setsid nohup python3 {ARCHIVE} -c {SETTINGS} serve "
+            f">{REMOTE_DIR}/agent.log 2>&1 &) ; sleep 1; "
+            f"kill -0 $(pgrep -f '{AGENT_PROCESS}' | head -1) 2>/dev/null && echo started"
+        )
+    except Exception as exc:  # noqa: BLE001 - said like any other failure, and what it may have stopped
+        raise AgentInstallFailed(f"the agent could not be started: {exc or type(exc).__name__}", agent_stopped=True) from exc
     if code != 0 or "started" not in output:
-        raise AgentInstallFailed(f"the agent did not start: {output.strip()[:200]}")
+        raise AgentInstallFailed(f"the agent did not start: {output.strip()[:200]}", agent_stopped=True)
     return minted.group(1)
 
 
