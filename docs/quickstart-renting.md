@@ -27,7 +27,7 @@ And two more inside the rented section:
 
 | Limit | Ships as | What it stops |
 |---|---|---|
-| `offer_policy.max_all_in_hourly` | required, no default | A single host costing more than you meant — machines above it are not considered, and bids stop at it |
+| `offer_policy.max_all_in_hourly` | required, no default | A single host costing more than you meant — machines above it are not considered, and bids stop at it. A profile may have its own (`rented.profile_offer_policy`) |
 | `on_demand_crossover` | 0.8 | Paying near the on-demand price for a host that can still be evicted |
 
 ## 1. Add the provider account, with its credential
@@ -81,6 +81,8 @@ rented:
     min_reliability: 0.95
     verified_only: true
     exclude_hardware: ["CMP"]  # mining cards pass every numeric filter and run nothing
+    # allowed_countries: [EU, US]    # or excluded_countries: where machines may be, as the provider
+    #                                # says it; one it does not say is refused. Norway is "NO", quoted
 
   bidding:
     strategy: floor_plus_premium

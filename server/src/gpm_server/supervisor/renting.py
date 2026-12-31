@@ -28,6 +28,7 @@ from .. import agentpkg, download_speed, history
 from .. import workloads as workload_math
 from ..architectures import refusal_words
 from ..config import (
+    COUNTRY_LIMITS,
     CUDA_DRIVER_FLOORS,
     PLATFORM_CAPABILITIES,
     TEXT_TO_VIDEO,
@@ -47,6 +48,7 @@ from ..config import (
     rented_capabilities_of,
     rented_platforms,
 )
+from ..countries import expanded
 from ..deadman import heartbeat_command, onstart_script
 from ..directory import (
     build_memory_bytes,
@@ -69,6 +71,7 @@ from ..providers.base import (
     InstanceSpec,
     InstanceState,
     InstanceStatus,
+    LandedElsewhere,
     Offer,
     OfferGone,
     OfferQuery,
@@ -95,6 +98,7 @@ from ..strategies import (
     Load,
     accelerator_refusal,
     all_in_ceiling,
+    country_refusal,
     cuda_for_driver,
     decide_eviction,
     decide_ramp,
@@ -327,6 +331,9 @@ class RentedHost:
     drain_until: Optional[float] = None
     drain_then: str = "destroy"
     drain_reason: str = ""
+    #: Why it must go, whatever else changes (D392): never put back in service, and destroyed again
+    #: every pass until its provider no longer lists it, through a restart too.
+    must_end: Optional[str] = None
     #: Whether this host was bid for. A non-interruptible one cannot be outbid, so a stop is
     #: a fault to recover from, never an eviction to re-bid on (D52).
     interruptible: bool = True
@@ -863,6 +870,10 @@ def describe_query(query: OfferQuery) -> list[str]:
         said.append(f"reliability ≥ {query.min_reliability:g}")
     if query.verified_only:
         said.append("verified only")
+    if query.allowed_countries is not None:
+        said.append(f"in {', '.join(query.allowed_countries)} only")
+    if query.excluded_countries is not None:
+        said.append(f"not in {', '.join(query.excluded_countries)}")
     if query.exclude_hardware:
         said.append("not " + ", ".join(query.exclude_hardware))
     if query.avoid_machines:
@@ -932,7 +943,7 @@ VOLUME_LISTING_GRACE_S = 600.0
 _OFFER_FIELDS_BESIDE = ("assumed", "locations", "volume_per_gb_hourly", "advertised_download_mbps", "download_basis",
                         "accelerator", "card_slice", "cuda_version", "compute_capability", "ram_gb",
                         "storage_beside_gb", "storage_least_gb", "parked_storage_per_gb_hourly",
-                        "parked_storage_hourly")
+                        "parked_storage_hourly", "country")
 
 
 def _offer_beside(saved: Any) -> dict:
@@ -951,7 +962,7 @@ def _offer_beside(saved: Any) -> dict:
     if isinstance(saved.get("download_basis"), str):
         out["download_basis"] = saved["download_basis"]
     # D301: what a machine for an engine on one card is searched by.
-    for key in ("accelerator", "cuda_version", "compute_capability"):
+    for key in ("accelerator", "cuda_version", "compute_capability", "country"):
         if isinstance(saved.get(key), str):
             out[key] = saved[key]
     if isinstance(saved.get("card_slice"), bool):
@@ -1212,6 +1223,8 @@ class Fleet:
         #: Machines that just failed to start or to download, and until when they are skipped.
         #: In memory only: a restart forgets, which costs at most one more try.
         self.avoided: dict[str, tuple[float, str]] = {}
+        #: The same, passed over only by a search that limits countries: placed elsewhere (D392).
+        self.misplaced: dict[str, tuple[float, str]] = {}
         #: The same for machines whose card slowed itself down (D396), apart: they are skipped only
         #: while `avoid_slowed_machine_days` is above 0.
         self.slowed_machines: dict[str, tuple[float, str]] = {}
@@ -1280,6 +1293,12 @@ class Fleet:
         self.balances: dict[str, float] = {}
         #: When a refusal for an account's balance was last recorded, by connection: said, not repeated.
         self._balance_said: dict[str, float] = {}
+        #: By connection, the instances under the pool's label it could not be made to end (D392).
+        self._unended: dict[str, set[str]] = {}
+        #: The connections nothing is rented on for them, said; and parked hosts whose provider could
+        #: not be asked where they are, said.
+        self._said_unended: set[tuple[str, str]] = set()  # each connection, to each lease it holds back
+        self._said_unplaced: set[str] = set()
         #: The models of the shared lease's rented set that no machine of the operator's in service
         #: holds (D315), and what asks for each now — requests refused `machine_starting` in the
         #: last minute, clip jobs queued — as the supervisor read them this pass. Measurements, not
@@ -1409,20 +1428,41 @@ class Fleet:
             return None
         return named
 
+    @staticmethod
+    def policy_profile_of_workload(spec: Any) -> Optional[str]:
+        """The profile whose own offer policy a workload's machines are held to (D393): the one it was
+        created naming, for as long as the file has it — whichever engine its builds run on now: a
+        price or a country stated for it is no less stated for an edit of its builds."""
+        named = (getattr(spec, "plan", None) or {}).get("profile")
+        return named if isinstance(named, str) else None
+
+    def policy_profile_of(self, host: "RentedHost") -> Optional[str]:
+        """The same for a machine the pool holds: its workload's, or the one the shared lease bought
+        it as."""
+        if host.workload is not None:
+            return self.policy_profile_of_workload(self.workloads.get(host.workload))
+        return host.profile
+
+    def policy_of_host(self, host: "RentedHost") -> OfferPolicy:
+        """The offer policy a machine the pool holds is bid on, restarted and priced by (D393)."""
+        return self.rented.policy_of(self.policy_profile_of(host))
+
     def workload_platform(self, models: Sequence[str], builds: Optional[Mapping[str, str]],
-                          cards_per_copy: int) -> Optional[str]:
+                          cards_per_copy: int, profile: Optional[str] = None) -> Optional[str]:
         """The one platform a workload's machine holding these builds is planned and searched for
-        on: the first its builds fit, by the pool's lists but no profile's (D328 (4))."""
+        on: the first its builds fit, by the pool's lists but no profile's (D328 (4)). `profile`,
+        the one it names, is asked only for what it states of the offer policy (D393)."""
         return next(iter(self.accelerators_for(models, dict(builds) if builds else None,
-                                               cards_per_copy=cards_per_copy)), None)
+                                               self.rented.policy_of(profile), cards_per_copy=cards_per_copy)), None)
 
     def workload_policy(self, models: Sequence[str], builds: Optional[Mapping[str, str]], cards_per_copy: int,
                         profile: Optional[str] = None) -> OfferPolicy:
         """The search a workload's plan prices a machine of these builds by: on its one platform
         (`workload_platform`), placed at the CUDA its image runs at (D339) — the image of the profile
-        it named, where it named one (D366)."""
-        platform = self.workload_platform(models, builds, cards_per_copy)
-        return self.policy_for(models, dict(builds) if builds else None, cards_per_copy=cards_per_copy,
+        it named, where it named one (D366), whose own offer-policy values it is held to (D393)."""
+        platform = self.workload_platform(models, builds, cards_per_copy, profile)
+        return self.policy_for(models, dict(builds) if builds else None, self.rented.policy_of(profile),
+                               cards_per_copy=cards_per_copy,
                                profile=profile if platform is not None else None, platform=platform)
 
     def group_spec(self, workload: Optional[str], group: Optional[tuple[str, ...]]) -> Any:
@@ -2137,6 +2177,9 @@ class Fleet:
     async def finish_draining(self, busy: Mapping[str, int]) -> None:
         """End each draining host once its last request has answered, or time is up."""
         for host in list(self.hosts.values()):
+            if host.must_end is not None and not host.released:
+                await self.destroy(host, host.must_end)  # nothing it is doing is waited for
+                continue
             if host.state != "draining" or host.released:
                 continue
             still = busy.get(host.host_id, 0)
@@ -2148,6 +2191,15 @@ class Fleet:
                     f"{host.drain_reason}; {still} request(s) had still not finished after "
                     f"{self.rented.teardown.drain_timeout_s:g}s, and it was still billing",
                 )
+
+    async def end_now(self, host: RentedHost, reason: str) -> None:
+        """Out of service and destroyed, waiting for no request (D392). A destroy that fails is tried
+        again by every pass (`finish_draining`), as a drained host's is, and a restart keeps it so."""
+        host.must_end = reason
+        if host.state != "parked":  # a parked one serves nothing, and bills as parked until it is gone
+            host.state, host.drain_until = "draining", time.time()
+            host.drain_then, host.drain_reason = "destroy", reason
+        await self.destroy(host, reason)
 
     async def _end_drain(self, host: RentedHost, reason: str) -> None:
         if host.drain_then == "park":
@@ -2171,7 +2223,7 @@ class Fleet:
             # A provider account added before renting was set up rents nothing (D172); a lease
             # that may not rent spends nothing and opens as ever.
             raise LeaseRefused(self.not_set_up())
-        return self.leases.open(pool_max_all_in_hourly=self.rented.max_all_in_hourly, **kwargs)
+        return self.leases.open(pool_max_all_in_hourly=self.rented.highest_all_in_hourly, **kwargs)
 
     def not_set_up(self) -> str:
         """Why nothing is rented yet, and where that is put right."""
@@ -2638,7 +2690,7 @@ class Fleet:
         the agent the pool puts on the machine carries none for that platform yet (D335).
         Each platform's builds are resolved as on a machine of it, so builds,
         disk, card and image move with the platform searched."""
-        base = base or self.rented.policy_in_force
+        base = base or self.rented.policy_of(profile)
         engine_name = self.engine_name_for(builds)
         engine = self._engine_named(engine_name)
         own = self.rented.profile_accelerators.get(profile) if profile is not None else None
@@ -2722,7 +2774,7 @@ class Fleet:
         platforms, skipped = self.platforms_searched(models, builds, base, profile, cards_per_copy)
         if platforms:
             return None
-        base = base or self.rented.policy_in_force
+        base = base or self.rented.policy_of(profile)
         engine = self.engine_name_for(builds)
         runs_on = self.runs_on(builds)
         container = self.container_build_for(builds)
@@ -3011,7 +3063,8 @@ class Fleet:
         base: Optional[OfferPolicy] = None, cards_per_copy: int = 1,
         profile: Optional[str] = None, platform: Optional[str] = None,
     ) -> OfferPolicy:
-        """The search for a machine that will hold these models: the search in force, with its
+        """The search for a machine that will hold these models: the search in force — with what
+        `profile` states of it for itself (D393), or `base` where one is given — with its
         card-memory and disk minimums raised to what the models need where they are lower
         (D111), and its cards to whole groups of those each model is split across (D114).
         Never lowered — an operator's higher minimum is a choice, and stands. The disk
@@ -3020,7 +3073,7 @@ class Fleet:
         For one platform (D303): `platform`, one of `platforms_for`'s — a search after the first
         in a pass (D328) — else the first, of the machine of `profile` where the shared
         lease buys one; the builds are those of a machine of it, and so are its card and disk."""
-        base = base or self.rented.policy_in_force
+        base = base or self.rented.policy_of(profile)
         searched = ([platform] if platform is not None
                     else self.accelerators_for(models, builds, base, profile, cards_per_copy))
         platform = next(iter(searched), None)
@@ -3782,7 +3835,7 @@ class Fleet:
         if platform != "cuda":
             return None
         tags = list(self.builds_of(models, builds, platform=platform).values())
-        said = (policy or self.rented.policy_in_force).min_driver_version
+        said = (policy or self.rented.policy_of(profile)).min_driver_version
         floor = cuda_for_driver(said)
         if said and floor is None:
             return None  # a floor no CUDA is known to meet: an offer saying no driver is refused whatever it says
@@ -4144,6 +4197,9 @@ class Fleet:
             demand, self._lease_view(lease) if lease else None, self.rented.scale, self.rented.workers
         )
         refusal = self._refuse_for_caps(demand, lease) if decision.rent else None
+        if decision.rent and refusal is None:
+            unended = [self.unended_refusal(name) for name in self.searchable()]
+            refusal = unended[0] if unended and None not in unended else None
         # The platforms the next machine is searched for on, in turn (D303, D328).
         next_models, next_builds, next_profile = (self.models_for_new_host(), self.builds_for_new_host(),
                                                   self.profile_for_new_host())
@@ -4217,10 +4273,12 @@ class Fleet:
                 step["not_asked"] = not_asked
             if ranked:
                 best, best_score = ranked[0]
-                bid = price_bid(best, self.rented.bidding, self.rented.policy_in_force, lease.max_all_in_hourly)
+                bid = price_bid(best, self.rented.bidding, policy, lease.max_all_in_hourly)
                 step["would_bid"] = {
                     "machine": best.machine_id,
                     "hardware": best.hardware,
+                    # Where its provider says it is (D392); None where it does not say.
+                    "country": best.country,
                     "floor": best.min_bid_hourly,
                     "bid": bid.hourly,
                     "score": round(best_score, 3),
@@ -4322,9 +4380,12 @@ class Fleet:
         next_models, next_builds = self.models_for_new_host(), self.builds_for_new_host()
         next_cards = self.cards_per_copy_for_new_host
         next_profile = self.profile_for_new_host()
-        platforms, skipped = self.platforms_searched(next_models, next_builds, typed, next_profile)
+        # What the next profile states for itself stands over the form's values, as it will over the
+        # saved ones (D393).
+        held_to = self.rented.policy_of(next_profile, typed)
+        platforms, skipped = self.platforms_searched(next_models, next_builds, held_to, next_profile)
         shown = next(iter(platforms), None)
-        policy = self.policy_for(next_models, next_builds, typed, next_cards, next_profile, shown)
+        policy = self.policy_for(next_models, next_builds, held_to, next_cards, next_profile, shown)
         # A next host that cannot be sized is not rented (D301): the market is still shown, and no
         # row is the one the pool would rent.
         unsized = self.unsized_refusal(next_models, next_builds, next_cards, shown)
@@ -4341,11 +4402,11 @@ class Fleet:
         chosen = list(connections) if connections is not None else searchable
         # No accelerator platform left to search for (D303): no offer could pass, so no market is
         # asked — as a rental would not ask it — and the reason is said in place of offers.
-        no_platform = None if platforms else self.no_platform_refusal(next_models, next_builds, typed, next_profile)
+        no_platform = None if platforms else self.no_platform_refusal(next_models, next_builds, held_to, next_profile)
         search = search and no_platform is None
 
         async def search_on(platform: str) -> PlatformSearch:
-            searched = self.policy_for(next_models, next_builds, typed, next_cards, next_profile, platform)
+            searched = self.policy_for(next_models, next_builds, held_to, next_cards, next_profile, platform)
             found = await self._offers(searched, kinds, connections=chosen)
             ranked, rejected = rank_offers(
                 found, self._policy_with_avoided(searched), bid_config, hours,
@@ -4373,7 +4434,7 @@ class Fleet:
             lease_hours = max((lease.hours_left() for lease in self.leases.open_leases() if lease.workload is None),
                               default=hours or 1.0)
             ordered, _why = self.expected_costs(ranked, lease_hours, None, next_models, next_builds,
-                                                policy.max_all_in_hourly)
+                                                policy.max_all_in_hourly, policy=policy)
             by_key = {(o.connection, o.offer_id, o.interruptible): (o, s) for o, s in ranked}
             cost_of = {(c.connection, c.offer_id, c.interruptible): c.per_worker_hour for c in ordered}
             ranked = [by_key[(c.connection, c.offer_id, c.interruptible)] for c in ordered] + [
@@ -4412,6 +4473,8 @@ class Fleet:
                     "per_worker_hour": cost_of.get((offer.connection, offer.offer_id, offer.interruptible)),
                     "machine": offer.machine_id,
                     "hardware": offer.hardware,
+                    # Where its provider says it is (D392); None where it does not say.
+                    "country": offer.country,
                     # What a host rented from this offer would run, and whether a profile says so.
                     "workers": workers,
                     "workers_from": workers_why,
@@ -4503,7 +4566,7 @@ class Fleet:
             "provider_errors": ({n: self.searching[n].error for n in asked_now
                                  if n in self.searching and self.searching[n].error} if search and not problem else {}),
             # Machines skipped for now because they just failed, and why.
-            "avoided": self.avoided_now(),
+            "avoided": self.avoided_now(policy.limits_countries),
             "best": accepted,
             # What the next host would be bought for takes this much disk, from its builds' sizes;
             # a build the directory has not measured is named rather than counted as nothing.
@@ -4531,6 +4594,11 @@ class Fleet:
                              "accelerators": list(policy.accelerators or [])},
                 "typed": {"min_gpu_memory_gb": typed.min_gpu_memory_gb, "min_disk_gb": typed.min_disk_gb,
                           "gpus_multiple_of": typed.gpus_multiple_of, "accelerators": typed.accelerators},
+                # The offer-policy values its profile states for itself, in place of the form's (D393).
+                "own_policy": dict(self.rented.profile_offer_policy.get(next_profile or "") or {}),
+                # Where both limits let it be, where the profile states one of its own (D393).
+                "countries": (held_to.countries_said if set(COUNTRY_LIMITS)
+                              & set(self.rented.profile_offer_policy.get(next_profile or "") or {}) else None),
             },
             "policy": {
                 "max_all_in_hourly": policy.max_all_in_hourly,
@@ -4629,18 +4697,21 @@ class Fleet:
         host.when_ready = when_ready
         return host
 
-    def avoid(self, machine_id: str, why: str, minutes: Optional[float] = None) -> None:
+    def avoid(self, machine_id: str, why: str, minutes: Optional[float] = None, for_countries: bool = False) -> None:
         """Do not bid on this machine again for a while. Without this the best-ranked offer —
-        the machine that just failed — is simply rented again (seen live: four times running)."""
+        the machine that just failed — is simply rented again (seen live: four times running).
+        `for_countries`: only by a search that limits countries (D392)."""
         minutes = self.rented.teardown.avoid_failed_machine_minutes if minutes is None else minutes
         if minutes <= 0:
             return
         until = time.time() + minutes * 60
-        self.avoided[machine_id] = (until, why)
+        (self.misplaced if for_countries else self.avoided)[machine_id] = (until, why)
         self.events.record(
             "machine_avoided",
-            f"machine {machine_id} {why}; not bidding on it for {minutes:g} minutes",
-            numbers={"machine": machine_id, "minutes": minutes, "avoid_until": until, "why": why},
+            f"machine {machine_id} {why}; not bidding on it for {minutes:g} minutes"
+            + (", where the search limits countries" if for_countries else ""),
+            numbers={"machine": machine_id, "minutes": minutes, "avoid_until": until, "why": why,
+                     **({"for_countries": True} if for_countries else {})},
         )
 
     def avoid_slowed_machine(self, host: RentedHost, why: str) -> Optional[float]:
@@ -4693,15 +4764,19 @@ class Fleet:
             numbers = event["numbers"] or {}
             until, machine = numbers.get("avoid_until"), numbers.get("machine")
             if isinstance(until, (int, float)) and isinstance(machine, str) and until > now:
-                kept = self.slowed_machines if numbers.get("slowed_card") is True else self.avoided
+                kept = (self.slowed_machines if numbers.get("slowed_card") is True else
+                        self.misplaced if numbers.get("for_countries") is True else self.avoided)
                 kept.setdefault(machine, (until, str(numbers.get("why") or "avoided before a restart")))
 
-    def avoided_now(self) -> dict[str, str]:
+    def avoided_now(self, limits_countries: bool = False) -> dict[str, str]:
+        """The machines not bid on now, each with why; with `limits_countries`, also those a search
+        that limits countries passes over (D392)."""
         now = time.time()
         self._restore_avoided()
         self.avoided = {m: (until, why) for m, (until, why) in self.avoided.items() if until > now}
         self.slowed_machines = {m: (until, why) for m, (until, why) in self.slowed_machines.items() if until > now}
-        skipped = {m: why for m, (_, why) in self.avoided.items()}
+        self.misplaced = {m: (until, why) for m, (until, why) in self.misplaced.items() if until > now}
+        skipped = {m: why for m, (_, why) in {**(self.misplaced if limits_countries else {}), **self.avoided}.items()}
         if self.rented.teardown.avoid_slowed_machine_days > 0:  # at 0 an operator has them all back
             skipped |= {m: why for m, (_, why) in self.slowed_machines.items()}
         # A machine this pool already rents still appears in the interruptible listing — its
@@ -4715,7 +4790,7 @@ class Fleet:
         return skipped
 
     def _policy_with_avoided(self, policy: OfferPolicy) -> OfferPolicy:
-        skipped = self.avoided_now()
+        skipped = self.avoided_now(policy.limits_countries)
         if not skipped:
             return policy
         return policy.model_copy(update={"avoid_machines": sorted(set(policy.avoid_machines) | set(skipped))})
@@ -5598,7 +5673,7 @@ class Fleet:
         demand's own: another workload's host holds another model (D115), and another group's
         other models (D118). `holding`: only one that holds this model — the one asked for (D315)."""
         for host in self.hosts_of(workload, group):
-            if host.state != "parked":
+            if host.state != "parked" or host.must_end is not None:
                 continue
             if holding is not None and holding not in self.models_of(host):
                 continue
@@ -5621,18 +5696,44 @@ class Fleet:
             # Restarted only where its demand rents its kind now (D317): a workload's machine by the
             # workload's own kind, as its rental asks — not the pool's mode, which only the shared
             # lease follows. Its own listing alone is asked: the machine is found nowhere else.
+            held_to = self.policy_of_host(host)
+            if host.offer.country is None and held_to.limits_countries:
+                # Never said, or rented before it was kept: its provider is asked now, and only what it
+                # answers decides (D392) — an answer that fails to come releases nothing.
+                try:
+                    now_said = await self.provider_for(host).status(host.instance)
+                except ProviderError as exc:
+                    if host.host_id not in self._said_unplaced:  # once, until it answers
+                        self._said_unplaced.add(host.host_id)
+                        self.events.record("park_restart_refused", f"{host.host_id} stays parked: its search limits "
+                                           f"countries, and its provider could not be asked where it is: {exc}",
+                                           host_id=host.host_id, lease_id=lease.lease_id)
+                    continue
+                self._said_unplaced.discard(host.host_id)
+                if now_said.state == InstanceState.GONE:
+                    continue  # the next pass finds it gone
+                host.offer = dataclasses.replace(host.offer, country=now_said.country)
+            elsewhere = country_refusal(host.offer.country, held_to)
+            if elsewhere is not None:
+                # Its search no longer allows where it is (D392), so nothing would restart it: kept, it
+                # would only bill its disk.
+                self.events.record("country_refused", f"{host.host_id} is not restarted from its park: {elsewhere}; "
+                                   "releasing it", numbers={"country": host.offer.country},
+                                   host_id=host.host_id, lease_id=lease.lease_id)
+                await self.end_now(host, elsewhere)
+                continue
             own = "interruptible" if host.offer.interruptible else "on_demand"
             if not SEARCH_KINDS[self.kinds_rented_for(host.workload, host.burst) or self.rented.mode][
                     0 if host.offer.interruptible else 1]:
                 continue
-            offers = await self._offers(kinds=own, connections=[host.connection_name], fresh=True)
+            offers = await self._offers(kinds=own, connections=[host.connection_name], fresh=True, held_to=held_to)
             same_machine = next((o for o in offers if self._at(o) == self._at(host.offer)
                                  and o.interruptible == host.offer.interruptible
                                  and o.bidding == host.offer.bidding), None)
             if same_machine is None:
                 continue
-            bid = price_bid(same_machine, self.rented.bidding, self.rented.policy_in_force, lease.max_all_in_hourly)
-            capped = self._cap_bid(bid.hourly, lease, same_machine)
+            bid = price_bid(same_machine, self.rented.bidding, held_to, lease.max_all_in_hourly)
+            capped = self._cap_bid(bid.hourly, lease, same_machine, held_to)
             if capped is None:
                 continue
             refused = self._refuse_rebid(host, capped, lease)
@@ -5773,6 +5874,9 @@ class Fleet:
             "accrued_at": host.accrued_at,
             "reported_spend_total": host.reported_spend_total,
             "charges_read_estimate": host.charges_read_estimate,
+            # That it must go, and why (D392): its country is already the one it was found in, so
+            # nothing else would tell a restarted supervisor.
+            "must_end": host.must_end,
             "label": host.instance.label,
         }
 
@@ -5919,6 +6023,7 @@ class Fleet:
                 accrued_at=_amount(ref.get("accrued_at")),
                 reported_spend_total=_count(ref.get("reported_spend_total"), whole=False),
                 charges_read_estimate=_amount(ref.get("charges_read_estimate")),
+                must_end=ref.get("must_end") if isinstance(ref.get("must_end"), str) else None,
             )
             if "download_base" not in ref:
                 self._take_in_download(host)
@@ -5931,7 +6036,11 @@ class Fleet:
                 # Readiness is re-verified, never assumed — and the clock on "not ready in
                 # time" starts now, not when the host was created (D50).
                 host.state = "adopting"
-            host.mark_preparing()
+            if host.must_end is None:
+                host.mark_preparing()
+            elif host.state != "parked":
+                host.state, host.drain_reason = "draining", host.must_end  # never back in service (D392)
+            was_ready = was_ready and host.must_end is None
             try:
                 host.connection = await self.provider_for(row_connection).connection(instance)
             except ProviderError as exc:
@@ -6018,6 +6127,7 @@ class Fleet:
             except ProviderError as exc:
                 log.warning("could not list %s's instances: %s", name, exc)
                 continue
+            self._unended.get(name, set()).intersection_update(i.instance_id for i in instances)
             for instance in instances:
                 if (name, instance.instance_id) in known:
                     continue
@@ -6157,6 +6267,11 @@ class Fleet:
                 self._after_release(host, estimated, gone_at)
                 continue
 
+            if host.must_end is not None:
+                continue  # on its way out: neither bid for nor looked at again (D392)
+            if await self._found_elsewhere(host, status):
+                continue
+
             if status.startup_material is False and host.state != "ready":
                 # Created with a start-up script — every host is (D140) — and reported back without
                 # one (seen live): no key for the pool, nor a dead-man timer where it would have had
@@ -6237,7 +6352,18 @@ class Fleet:
                 await self.destroy(host, "outbid, and the re-bid did not win it back")
                 continue
 
-            offers = await self._offers(fresh=True)
+            held_to = self.policy_of_host(host)
+            elsewhere = country_refusal(host.offer.country, held_to)
+            if elsewhere is not None:
+                # Its search no longer allows where it is (D392): not won back, and replaced elsewhere.
+                self.events.record("country_refused", f"{host.host_id} was outbid and is not bid for again: "
+                                   f"{elsewhere}; releasing it", numbers={"country": host.offer.country, **said},
+                                   host_id=host.host_id, lease_id=lease.lease_id)
+                self.replace_later(host)
+                await self.end_now(host, elsewhere)
+                continue
+
+            offers = await self._offers(fresh=True, held_to=held_to)
             same_machine = next((o for o in offers if self._at(o) == self._at(host.offer) and o.bidding), None)
             slowed = self.put_aside_for_its_card(host)
             if not host.offer.bidding or slowed is not None:
@@ -6266,14 +6392,14 @@ class Fleet:
                 best_alternative,
                 self._lease_view(lease),
                 self.rented.bidding,
-                self.rented.policy_in_force,
+                held_to,
                 not_wanted=slowed,
             )
             # Say what happens next, not the strategy's label for it. Found live: "was outbid:
             # replace … replacing on 43532" on a prepared host, whose lease closed with it a
             # second later and rented nothing.
             capped = (
-                self._cap_bid(decision.bid, lease, same_machine)
+                self._cap_bid(decision.bid, lease, same_machine, held_to)
                 if decision.action == "rebid" and decision.bid is not None and same_machine is not None
                 else None
             )
@@ -6344,7 +6470,32 @@ class Fleet:
             return None
         if offer is None:
             return None
-        return dataclasses.replace(offer.priced_for(host.disk_gb or self.rented.disk_gb), connection=host.connection_name)
+        return dataclasses.replace(offer.priced_for(host.disk_gb or self.policy_of_host(host).min_disk_gb),
+                                   connection=host.connection_name)
+
+    async def _found_elsewhere(self, host: RentedHost, status: Any) -> bool:
+        """What the provider now says of where a machine is (D392). First said, it is kept with the
+        machine; said to be another country than its offer's, which its search does not allow, the
+        machine is destroyed. An edit of the policy alone ends no machine the pool holds. True when
+        it was destroyed."""
+        country = status.country
+        if country is None or country == host.offer.country:
+            return False
+        was = host.offer.country
+        host.offer = dataclasses.replace(host.offer, country=country)
+        elsewhere = country_refusal(country, self.policy_of_host(host)) if was is not None else None
+        if elsewhere is None:
+            return False
+        self._avoid_misplaced(host.offer.machine_id)
+        self.events.record(
+            "country_refused",
+            f"{host.host_id} was rented in {was}, and its provider now says it is elsewhere — {elsewhere}; destroying it",
+            numbers={"machine": host.offer.machine_id, "offered_in": was, "country": country},
+            host_id=host.host_id, lease_id=host.lease_id,
+        )
+        self.replace_later(host)
+        await self.end_now(host, elsewhere)
+        return True
 
     # --- acquire what is missing ---
 
@@ -6993,11 +7144,12 @@ class Fleet:
         return None
 
     def worst_case_hourly(self) -> float:
-        """The most the rented hosts can burn per hour: every host at the all-in maximum, as
-        many hosts as the pool may hold — or the overall cap, if one is set below that (D46)."""
+        """The most the rented hosts can burn per hour: every host at the all-in maximum — the
+        highest any profile states, where that is above the search's (D393) — as many hosts as the
+        pool may hold, or the overall cap, if one is set below that (D46)."""
         if not self.rented.set_up:
             return 0.0  # nothing is rented until it is (D172)
-        bound = self.config.limits.max_rented_hosts * self.rented.max_all_in_hourly
+        bound = self.config.limits.max_rented_hosts * self.rented.highest_all_in_hourly
         total = self.config.limits.max_hourly_burn
         return bound if total is None else min(bound, total)
 
@@ -7311,10 +7463,13 @@ class Fleet:
             builds = dict(self.rented.model_profiles[profile]) if profile is not None else {}
             cards_per_copy = self.rented.cards_per_copy(profile)
             shaped_by = profile
+        # The offer policy it is searched for by and held to: the search in force, with what the
+        # profile — a workload's, the one it names — states for itself (D393).
+        held_to = self.rented.policy_of(self.policy_profile_of_workload(spec) if spec is not None else profile)
         # The platforms the machine is searched for on, in turn (D303, D328): the shared
         # lease's machine of a profile by the profile's own list too. A workload's machine is
         # searched for on the one its plan priced it on, as before.
-        platforms, skipped = self.platforms_searched(for_this_host, builds, profile=profile,
+        platforms, skipped = self.platforms_searched(for_this_host, builds, held_to, profile=profile,
                                                      cards_per_copy=cards_per_copy)
         if spec is not None:
             platforms, skipped = platforms[:1], {}
@@ -7338,7 +7493,7 @@ class Fleet:
         # Asked as the search was, so it says why wherever the search found no platform — and
         # never lets a search of no platform through, should the two ever disagree.
         no_platform = None if platforms else (
-            self.no_platform_refusal(for_this_host, builds, profile=profile, cards_per_copy=cards_per_copy)
+            self.no_platform_refusal(for_this_host, builds, held_to, profile=profile, cards_per_copy=cards_per_copy)
             or "no machine is searched for: no accelerator platform is left to search for")
         if no_platform is not None:
             # Stay paused, before any market is asked (D303): no offer's cards could pass. Written
@@ -7391,20 +7546,28 @@ class Fleet:
             reasons.append(stopped)
             return None
         searchable = self.searchable()
-        affordable = [n for n in searchable if self.balance_refusal(n, 0.0) is None]
-        if searchable and not affordable:
+        unended = {n: refusal for n in searchable if (refusal := self.unended_refusal(n)) is not None}
+        for name, refusal in unended.items():
+            self._say_unended(name, refusal, lease)
+        clear = [n for n in searchable if n not in unended]
+        if unended and not clear:
+            self.last_refusal = next(iter(unended.values()))
+            reasons.append(self.last_refusal)
+            return None
+        affordable = [n for n in clear if self.balance_refusal(n, 0.0) is None]
+        if clear and not affordable:
             # No account the pool may rent on would cover anything more (D188): its market is not
             # asked — a search spends the provider's daily quota for offers that could not be rented.
-            for name in searchable:
+            for name in clear:
                 self._say_balance_refusal(name, self.balance_refusal(name, 0.0) or "", lease)
-            self.last_refusal = self.balance_refusal(searchable[0], 0.0)
+            self.last_refusal = self.balance_refusal(clear[0], 0.0)
             reasons.append(self.last_refusal)
             return None
 
         every: list[PlatformSearch] = []  # each platform searched in this pass, in order
 
         async def search(platform: str) -> PlatformSearch:
-            policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy, profile=shaped_by,
+            policy = self.policy_for(for_this_host, builds, held_to, cards_per_copy=cards_per_copy, profile=shaped_by,
                                      platform=platform)
             if spec is not None:
                 policy = policy.model_copy(
@@ -7578,7 +7741,7 @@ class Fleet:
             ranked, kind_reasons = self._by_rental_kind(
                 ranked, lease, spec, for_this_host, builds,
                 fixed_workers=(chosen_group.workers_per_host
-                               if chosen_group is not None and len(chosen_group.models) > 1 else None))
+                               if chosen_group is not None and len(chosen_group.models) > 1 else None), policy=policy)
             reasons = [*reasons, *kind_reasons[:1]]
         here = self._volumes_here(spec, builds) if spec is not None else {}
         if here and offer_id is None:
@@ -7589,8 +7752,14 @@ class Fleet:
 
         unaffordable_offers, created = 0, False
         for offer, offer_score in ranked[: self.rented.bidding.attempts]:
-            bid = price_bid(offer, self.rented.bidding, self.rented.policy_in_force, lease.max_all_in_hourly)
-            capped = self._cap_bid(bid.hourly, lease, offer)
+            elsewhere = country_refusal(offer.country, policy)
+            if elsewhere is not None:
+                # Checked again after the strategy (D392), as every ceiling is.
+                self.last_refusal = elsewhere
+                self.events.record("offer_refused", f"{offer.machine_id}: {elsewhere}", lease_id=lease.lease_id)
+                continue
+            bid = price_bid(offer, self.rented.bidding, policy, lease.max_all_in_hourly)
+            capped = self._cap_bid(bid.hourly, lease, offer, policy)
             if capped is None:
                 continue
 
@@ -7706,7 +7875,7 @@ class Fleet:
                 # rental is told the most the pool pays, which a provider that takes a maximum price
                 # holds it to (D132).
                 try:
-                    instance = await provider.create(offer, instance_spec, self._price_for_create(offer, capped, lease),
+                    instance = await provider.create(offer, instance_spec, self._price_for_create(offer, capped, lease, policy),
                                                      **({"registry_login": login} if login is not None else {}))
                 except BaseException as failed:
                     if login is not None:
@@ -7730,6 +7899,15 @@ class Fleet:
                     lease_id=lease.lease_id,
                 )
                 self.last_refusal = f"the bid on {offer.machine_id} did not take: {exc}"
+                if isinstance(exc, LandedElsewhere):
+                    # The provider placed it where the search does not allow (D392). The same create may
+                    # be placed there again, each one billed, so it is not asked for a while — said
+                    # first, whatever becomes of the machine — and what this one cost is its lease's.
+                    self._avoid_misplaced(offer.machine_id)
+                    if exc.instance is not None:
+                        if exc.still_there:
+                            self._ended(offer.connection, exc.instance, False)
+                        self.await_charges(offer.connection, exc.instance, host_id, lease.lease_id)
                 # A bid is not failed until nothing is running under its label. Bidding on the
                 # next offer while a machine from this one bills is how one lease ends up
                 # paying for three hosts (D43) — so this is checked here, in the pool, and not
@@ -7738,12 +7916,14 @@ class Fleet:
                 if not await self._left_nothing_behind(instance_spec.label, lease, offer.connection, stray):
                     return None
                 machines_are_machines = getattr(self.provider_for(offer).capabilities, "machine_ids_are_machines", True)
-                if stray and not isinstance(exc, BidLost) and machines_are_machines:
+                if stray and not isinstance(exc, (BidLost, LandedElsewhere)) and machines_are_machines:
                     # Refused, yet a machine was made and billing (the D43 pattern, from a provider
                     # that says "gone" rather than "lost"): the same create would do it again. Not
                     # where an id names a class of machine (a GPU type in a cloud): that would bar the
                     # whole class, and those plug-ins give up a misplaced instance themselves.
                     self.avoid(offer.machine_id, "refused a create yet made an instance")
+                if isinstance(exc, LandedElsewhere):
+                    return None  # avoided above; this round stops here
                 if isinstance(exc, BidLost):
                     # Lost: someone holds the machine above the listed least bid, and the same bid
                     # loses again. Avoided for a while, and this round stops here — firing the next
@@ -7760,6 +7940,11 @@ class Fleet:
                     lease_id=lease.lease_id,
                 )
                 return None
+
+            if not await self._landed_where_allowed(instance, offer, policy, host_id, lease):
+                return None
+            if instance.country is not None and instance.country != offer.country:
+                offer = dataclasses.replace(offer, country=instance.country)  # where it is, not where it was offered
 
             host = RentedHost(
                 host_id=host_id,
@@ -7794,7 +7979,8 @@ class Fleet:
             self.events.record(
                 "rented",
                 (f"bid ${capped:.3f}/h" if offer.interruptible else f"on demand at ${capped:.3f}/h, not outbiddable")
-                + f" on {offer.machine_id} ({offer.hardware}), {workers} workers: {workers_why}"
+                + f" on {offer.machine_id} ({offer.hardware}{f', in {offer.country}' if offer.country else ''}), "
+                + f"{workers} workers: {workers_why}"
                 + (f"; assumed, as the provider does not report them: {', '.join(_ASSUMED_WORDS.get(a, a) for a in offer.assumed)}"
                    if offer.assumed else ""),
                 numbers={
@@ -7804,6 +7990,7 @@ class Fleet:
                     # view over this log, and a view should not have to parse prose (D69).
                     "machine": offer.machine_id,
                     "hardware": offer.hardware,
+                    "country": offer.country,
                     "bid": capped,
                     "floor": offer.min_bid_hourly,
                     "all_in": offer.all_in_hourly,
@@ -7827,6 +8014,40 @@ class Fleet:
             return host
         self.last_budget_bound = unaffordable_offers > 0 and not created
         return None
+
+    def _avoid_misplaced(self, machine_id: str) -> None:
+        """Not asked for again for an hour at least by a search that limits countries, whatever the
+        operator's own figure: each such machine is billed for the moment it lives (D392). Any other
+        search may still rent it: it may be a whole class of machine, and nothing is wrong with it."""
+        self.avoid(machine_id, "was placed in a country its search does not allow",
+                   minutes=max(self.rented.teardown.avoid_failed_machine_minutes, 60.0), for_countries=True)
+
+    async def _landed_where_allowed(self, instance: Instance, offer: Offer, policy: OfferPolicy, host_id: str,
+                                    lease: Lease) -> bool:
+        """Is the machine just created in a country its search allows (D392)? As its provider says
+        of the machine itself; where it does not say, a single listed machine is where its listing
+        said, and one the provider placed by itself is not taken on its offer's word. Otherwise it is
+        destroyed at once, and never a host of the pool's: no request reaches it, though its start-up
+        script may have run for the seconds before."""
+        landed = instance.country
+        if landed is None and getattr(self.provider_for(offer).capabilities, "machine_ids_are_machines", True):
+            landed = offer.country
+        elsewhere = country_refusal(landed, policy)
+        if elsewhere is None:
+            return True
+        self._avoid_misplaced(offer.machine_id)
+        ended = await self._destroy_instance(instance, elsewhere, offer.connection)
+        self.last_refusal = f"the machine rented on {offer.machine_id} landed elsewhere — {elsewhere}"
+        self.events.record(
+            "country_refused",
+            f"{self.last_refusal}; " + ("it has been destroyed" if ended else
+                                        "it could not be destroyed yet, and is ended by the next pass"),
+            numbers={"machine": offer.machine_id, "offered_in": offer.country, "country": landed,
+                     "instance": instance.instance_id},
+            lease_id=lease.lease_id,
+        )
+        self.await_charges(offer.connection, instance, host_id, lease.lease_id)  # what it cost, once posted
+        return False
 
     # --- a new host's models without the hub (D116) ---
 
@@ -8164,14 +8385,16 @@ class Fleet:
     def expected_costs(
         self, ranked: list[tuple[Offer, float]], hours: float, spec: Any,
         models: Sequence[str], builds: dict[str, str], max_all_in_hourly: Optional[float] = None,
-        fixed_workers: Optional[int] = None, have: Optional[float] = None,
+        fixed_workers: Optional[int] = None, have: Optional[float] = None, policy: Optional[OfferPolicy] = None,
     ) -> tuple[list[workload_math.KindCost], list[str]]:
         """What each accepted offer is expected to cost a workload per worker-hour over `hours`
         (D115, workloads.md §5), cheapest first, with the line that says why. A bid's expected
         evictions come from the machine's own history where it has an hour or more of it, else
         the configured prior; each costs the time to get a replacement ready, paid and not
         serving, and this host's share of the workload's capacity meanwhile, priced at what that
-        capacity costs on demand. Used by the creation plan and by every rental alike."""
+        capacity costs on demand. Used by the creation plan and by every rental alike. `policy`: the
+        search's, whose ceiling a bid stops at — a profile's own where it states one (D393)."""
+        policy = policy or self.rented.policy_in_force
         hours = max(hours, 1e-6)
         size = self.model_set_gb(models, builds)
         record_of = self.machine_history()
@@ -8190,7 +8413,7 @@ class Fleet:
             if workers <= 0:
                 continue  # holds the models, but not every one within its target at once
             if offer.interruptible:
-                bid = price_bid(offer, self.rented.bidding, self.rented.policy_in_force, max_all_in_hourly)
+                bid = price_bid(offer, self.rented.bidding, policy, max_all_in_hourly)
                 hourly = bid.hourly + offer.storage_hourly
             else:
                 hourly = offer.all_in_hourly
@@ -8239,10 +8462,11 @@ class Fleet:
     def _by_rental_kind(
         self, ranked: list[tuple[Offer, float]], lease: Lease, spec: Any,
         models: Sequence[str], builds: dict[str, str], fixed_workers: Optional[int] = None,
+        policy: Optional[OfferPolicy] = None,
     ) -> tuple[list[tuple[Offer, float]], list[str]]:
         """The accepted offers in the rental-kind rule's order, over the hours the lease has left."""
         ordered, why = self.expected_costs(ranked, lease.hours_left(), spec, models, builds, lease.max_all_in_hourly,
-                                           fixed_workers=fixed_workers)
+                                           fixed_workers=fixed_workers, policy=policy)
         # By id and kind: a provider may list one machine's bid and its fixed price under the same
         # id, and keyed by id alone the second overwrote the first — the rule chose a bid and the
         # pool rented the same machine on demand, at twice the price (D127).
@@ -8262,7 +8486,8 @@ class Fleet:
         )
         return [by_id[(c.connection, c.offer_id, c.interruptible)] for c in ordered], why
 
-    def _price_for_create(self, offer: Offer, capped: float, lease: Lease) -> Optional[float]:
+    def _price_for_create(self, offer: Offer, capped: float, lease: Lease,
+                          policy: Optional[OfferPolicy] = None) -> Optional[float]:
         """What `create` is told: the bid for a bid; for a spot rental, the most the pool pays for
         the machine (its all-in ceiling less storage), which a provider that takes a maximum
         price holds it to (D132); nothing for an on-demand rental, whose price is fixed."""
@@ -8270,7 +8495,7 @@ class Fleet:
             return None
         if offer.bidding:
             return capped
-        ceiling, _which = all_in_ceiling(offer, self.rented.policy_in_force, lease.max_all_in_hourly)
+        ceiling, _which = all_in_ceiling(offer, policy or self.rented.policy_in_force, lease.max_all_in_hourly)
         return round(ceiling - offer.storage_hourly, 4)
 
     async def _past_its_timerless_hours(self, host: RentedHost) -> bool:
@@ -8313,7 +8538,7 @@ class Fleet:
         host.settle()
         host.bid_hourly = price
         lease = self.leases.get(host.lease_id)
-        ceiling, which = all_in_ceiling(host.offer, self.rented.policy_in_force,
+        ceiling, which = all_in_ceiling(host.offer, self.policy_of_host(host),
                                         lease.max_all_in_hourly if lease is not None else None)
         over = price + host.offer.storage_hourly > ceiling
         self.events.record(
@@ -8336,12 +8561,12 @@ class Fleet:
             return True
         return False
 
-    def _cap_bid(self, bid: float, lease: Lease, offer: Offer) -> Optional[float]:
+    def _cap_bid(self, bid: float, lease: Lease, offer: Offer, policy: Optional[OfferPolicy] = None) -> Optional[float]:
         """The supervisor's own clamp, applied after the strategy returns — a faulty or
         hostile strategy cannot spend past the ceilings. The ceiling is all-in (D108): a bid
         may rise to it less the storage the host is billed beside the bid; a fixed price is
-        all-in already."""
-        all_in, _which = all_in_ceiling(offer, self.rented.policy_in_force, lease.max_all_in_hourly)
+        all-in already. `policy`: the one the machine is held to, its profile's (D393)."""
+        all_in, _which = all_in_ceiling(offer, policy or self.rented.policy_in_force, lease.max_all_in_hourly)
         ceiling = all_in - offer.storage_hourly if offer.interruptible else all_in
         if bid > ceiling:
             self.events.record(
@@ -8612,7 +8837,41 @@ class Fleet:
             lease_id=host.lease_id,
         )
 
+    def _ended(self, connection: Optional[str], instance: Instance, ended: bool) -> None:
+        """Keep, by connection, what could not be ended yet: `unended_refusal` rents nothing beside it."""
+        named = connection or self.legacy_connection
+        held = self._unended.setdefault(self.resolve(named) or named, set())
+        (held.discard if ended else held.add)(instance.instance_id)
+
+    def unended_refusal(self, connection: str) -> Optional[str]:
+        """Why nothing new is rented on this connection while a machine the pool has given up there
+        still bills, or None (D392): a stray is no host of the pool's, so no cap counts it, and a
+        provider that ends nothing would be handed one more every pass. A host the pool still means
+        to keep is not one: its own caps count it. Lifts once the provider no longer lists it."""
+        kept = {h.instance.instance_id for h in self.hosts.values()
+                if h.must_end is None and h.state != "draining" and self.resolve(h.connection_name) == connection}
+        left = sorted(self._unended.get(connection, set()) - kept)
+        if not left:
+            self._said_unended = {said for said in self._said_unended if said[0] != connection}
+            return None
+        named = ", ".join(left[:3]) + (f" and {len(left) - 3} more" if len(left) > 3 else "")
+        return (f"{connection} has not ended {len(left)} machine(s) the pool has given up ({named}): nothing new is "
+                "rented there until they are gone")
+
+    def _say_unended(self, connection: str, refusal: str, lease: Lease) -> None:
+        """Said once to each lease it holds back, until it lifts."""
+        if (connection, lease.lease_id) not in self._said_unended:
+            self._said_unended.add((connection, lease.lease_id))
+            self.events.record("rent_refused", refusal, lease_id=lease.lease_id,
+                               numbers={"connection": connection, "unended": len(self._unended.get(connection, ()))})
+
     async def _destroy_instance(self, instance: Instance, reason: str, connection: Optional[str] = None) -> bool:
+        """End it, and keep whether that is proved (`unended_refusal`)."""
+        ended = await self._destroy_and_verify(instance, connection)
+        self._ended(connection, instance, ended)
+        return ended
+
+    async def _destroy_and_verify(self, instance: Instance, connection: Optional[str] = None) -> bool:
         """A release counts only once the provider's listing no longer shows it."""
         try:
             provider = self.provider_for(connection or self.legacy_connection)
@@ -8714,11 +8973,13 @@ class Fleet:
         return (self.burst_kind_of(workload) if burst else None) or {
             "on_demand": "on_demand", "interruptible": "interruptible"}.get(self.kind_in_force(workload), "both")
 
-    def query_for(self, policy: Optional[OfferPolicy], bids: bool, fixed: bool) -> OfferQuery:
+    def query_for(self, policy: Optional[OfferPolicy], bids: bool, fixed: bool,
+                  held_to: Optional[OfferPolicy] = None) -> OfferQuery:
         """The provider's query for a search: the listings asked for, and — with a policy — every
-        filter of it that a provider can apply without hiding an offer the pool would take (D123)."""
-        broad = policy or self.rented.policy_in_force
+        filter of it that a provider can apply without hiding an offer the pool would take (D123).
+        Without one, the machine a host is on is looked for, `held_to` the host's own (D393)."""
         if policy is None:
+            broad = held_to or self.rented.policy_in_force
             return OfferQuery(verified_only=broad.verified_only, min_gpus=broad.gpus_multiple_of,
                               interruptible=bids, on_demand=fixed)
         return OfferQuery(
@@ -8747,6 +9008,9 @@ class Fleet:
             # refuses — and the pool checks it again on every offer returned, a provider that
             # ignores it included.
             accelerators=tuple(policy.accelerators) if policy.accelerators is not None else None,
+            # Where the machine may be (D392), the European Union as its member states.
+            allowed_countries=expanded(policy.allowed_countries) if policy.allowed_countries is not None else None,
+            excluded_countries=expanded(policy.excluded_countries) if policy.excluded_countries is not None else None,
         )
 
     # --- the provider's daily search quota (D121) ---
@@ -8816,7 +9080,8 @@ class Fleet:
         }
 
     async def _offers(self, policy: Optional[OfferPolicy] = None, kinds: Optional[str] = None,
-                      connections: Optional[Sequence[str]] = None, fresh: bool = False) -> "Found":
+                      connections: Optional[Sequence[str]] = None, fresh: bool = False,
+                      held_to: Optional[OfferPolicy] = None) -> "Found":
         """Ask the market — every enabled connection at once, or the ones named — then filter here.
 
         The same question asked of the same connection within `offer_reuse_s` is answered from
@@ -8828,7 +9093,7 @@ class Fleet:
         only throw away is better never returned. The pool still applies every filter itself,
         and what it says was rejected, and why, is what came back. Without a policy — finding the
         very machine a host is on, to re-bid or restart it — the market is asked broadly, as a
-        machine already held need not pass today's search.
+        machine already held need not pass today's search; `held_to` is then that host's policy.
 
         Each connection has its own back-off, quota and errors (D129): one that refuses or fails
         leaves the others' offers standing, and says why in `searching`."""
@@ -8856,7 +9121,7 @@ class Fleet:
             state = self.searching.setdefault(name, SearchState())
             state.error = blocked
             state.kept.clear()
-        query = self.query_for(policy, bids, fixed)
+        query = self.query_for(policy, bids, fixed, held_to)
         filters = describe_query(query)
         self.last_query_filters = filters
         searched: list[str] = []
@@ -8872,7 +9137,7 @@ class Fleet:
             self.last_offer_error = None
         # Priced for the disk the host would be rented with, so the all-in the filters and
         # the bid compare is what it would be billed (D108).
-        disk_gb = (policy or self.rented.policy_in_force).min_disk_gb
+        disk_gb = (policy or held_to or self.rented.policy_in_force).min_disk_gb
         # Judged by the download speed measured, not the one advertised (D208).
         return Found((self.with_measured_download(dataclasses.replace(offer.priced_for(disk_gb), connection=name))
                       for name, offers in zip(names, found, strict=True) for offer in offers), asked=bool(searched),

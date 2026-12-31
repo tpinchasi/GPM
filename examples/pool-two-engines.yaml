@@ -56,7 +56,8 @@ rented:
   #   vllm: { image: "vllm/vllm-openai:v0.29.0" }
 
   # One search for every profile: the card and disk are raised per profile to what its builds
-  # need, never lowered; the price ceiling is shared.
+  # need, never lowered. A profile may state its own values, a price ceiling say, and inherits the rest:
+  # profile_offer_policy: { chat: { max_all_in_hourly: 0.50 } }
   offer_policy:
     min_gpu_memory_gb: 24
     min_disk_gb: 100

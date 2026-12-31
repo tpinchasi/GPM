@@ -649,7 +649,8 @@ changes, its figures aside — not for a machine already on its way, nor with no
 
 1. **Hard filters** — memory, memory-bandwidth band, provider verification, reliability,
    download speed, disk, excluded hardware, per-gigabyte download-price ceiling, all-in hourly
-   ceiling, the cards' maker (below, D303), "the model set fits at the pool's context length",
+   ceiling, the cards' maker (below, D303), the country the machine is in (below, D392), "the
+   model set fits at the pool's context length",
    and the machine avoid list —
    which always includes every machine the pool already rents: it is still listed, to be outbid,
    and the tenant it would outbid is the pool (D59).
@@ -664,6 +665,32 @@ changes, its figures aside — not for a machine already on its way, nor with no
    platform (D206; each platform searched keeps its own, D328). A rental tried on a
    connection forgets its last answers there; winning back or restarting a machine already
    held asks the market fresh.
+   **The filters are the policy of the machine wanted** (D393): the search in force, with the values
+   its profile states for itself (`rented.profile_offer_policy`, hosts-routing-capacity.md §3.1) in
+   place of the pool-wide ones, but for the countries, where both limits hold; a machine wanted for no
+   profile is held to the search in force.
+   **Where a machine may be** (D392): `offer_policy.allowed_countries` or
+   `offer_policy.excluded_countries`, not both, in ISO 3166-1 alpha-2 codes and the one group `EU`,
+   its member states — not their territories with codes of their own (`RE`, `GP`, `MQ`, `GF` …), which
+   are named themselves; `UK` is read as `GB`. In YAML, Norway is written `"NO"`, in quotes. With either
+   set, an offer whose provider does not say its country, or not in a form understood, is refused
+   (reason `country`), so a provider that cannot say it for an offer rents nothing there. The
+   supervisor checks it again after the strategy returns, before the bid; on the machine as created,
+   by what its provider says of the machine itself — where the provider chose the machine and does
+   not say where it is, that is a refusal; and each pass, by its status. A machine found elsewhere is
+   out of service at once and destroyed (`country_refused`), again every pass until its provider lists
+   it no more, through a restart too; and it, or its class where the provider sells classes, is not
+   asked for again for an hour at least by a search that limits countries — any other may still rent
+   it. Its start-up script may have run for the seconds before; no request ever reaches it, and what
+   it cost is charged to its lease (D323). A change of the policy ends no running machine; a parked or outbid
+   one it no longer allows is released, not restarted or bid for. **While a machine the pool has given
+   up could not be ended**, for whatever reason it was given up, nothing new is rented on its
+   connection: it is no host any cap counts. Said once to each lease it holds back (`rent_refused`)
+   and in the shared lease's plan, it lifts when
+   the provider no longer lists the machine. Other connections rent as before, and a parked machine
+   there may still be restarted, one whose country is not known only once its provider has answered.
+   This is where a provider says a machine is: the pool cannot verify it, and it settles nothing
+   about a licence, a contract or a law.
    A bid that loses puts its machine aside for `avoid_lost_bid_minutes` and ends the round (D124);
    a create refused as gone that made an instance anyway (found under its label and destroyed)
    puts its machine aside for `avoid_failed_machine_minutes`. One whose card slowed itself down is
@@ -723,10 +750,10 @@ changes, its figures aside — not for a machine already on its way, nor with no
 
    Every strategy is clamped by **two ceilings**: the search's `max_all_in_hourly` — the most a
    host may cost per hour, all-in, so the bid stops at it less the storage the host is billed
-   beside the bid (D108) — and `on_demand_crossover` (default 0.8) × the on-demand price of an
+   beside the bid (D108); a profile's own where it states one (D393) — and `on_demand_crossover` (default 0.8) × the on-demand price of an
    equivalent offer. Past the second an interruptible host has the eviction risk without the
    discount. The same all-in maximum filters the market, holds every re-bid after an eviction,
-   and times `max_rented_hosts` bounds the pool's hourly spend: one number, not a search limit
+   and times `max_rented_hosts` bounds the pool's hourly spend (the highest any profile states, D393): one number, not a search limit
    beside a separate bid limit that could disagree with it.
 
    **What is searched for is what is rented (D108).** Each offer is priced for the disk the host
@@ -1289,7 +1316,9 @@ rented:
     # is rented (D172); search_profiles always name both.
     offer_policy: { min_vram_gb: 64, min_disk_gb: 60,          # the disk each host is rented with
                     max_all_in_hourly: 0.60,                   # the most per host-hour, all-in; bids stop here
-                    max_download_per_gb: 0.01 }
+                    max_download_per_gb: 0.01,
+                    allowed_countries: [EU, US] }              # or excluded_countries (D392); unset: anywhere
+    profile_offer_policy: { <profile>: { max_all_in_hourly: 1.20 } }   # its own values, the rest inherited (D393)
     scale:    { scale_up_after_s: 120, scale_down_after_s: 600, min_useful_hours: 1, one_at_a_time: true }
     bidding:  { strategy: floor_plus_premium, premium: 0.02,
                 on_demand_crossover: 0.8, attempts: 3, retry_market_every_min: 10 }

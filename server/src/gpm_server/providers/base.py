@@ -43,6 +43,20 @@ class OfferGone(ProviderError):
         self.response = response
 
 
+class LandedElsewhere(OfferGone):
+    """The provider placed the machine in another country than its offer said, or does not say where
+    (D392), and the plug-in has destroyed it — or, `still_there`, could not: the pool ends it by its
+    label, as anything a failed create leaves. The pool does not ask for the like again for a while.
+
+    `instance` is the machine that was made: what it cost is read and charged to its lease (D323)."""
+
+    def __init__(self, message: str, response: Any = None, instance: Optional["Instance"] = None,
+                 still_there: bool = False):
+        super().__init__(message, response)
+        self.instance = instance
+        self.still_there = still_there
+
+
 def answer_of(response: Any, quiet: Any = None) -> Any:
     """A provider's answer as data to keep beside a refusal: its JSON where it is JSON, else its
     first kilobyte of text — every string passed through `quiet`, the plug-in's own removal of
@@ -283,6 +297,10 @@ class Offer:
     locations: tuple[str, ...] = ()
     #: A data-center volume's price, per GB per hour, where this offer lands (D139).
     volume_per_gb_hourly: Optional[float] = None
+    #: The country the machine is in, as an ISO 3166-1 two-letter code (D392) — read from the
+    #: provider's own words by its plug-in (`countries.country_code`), None where it does not say or
+    #: says something else. Refused wherever the search limits countries.
+    country: Optional[str] = None
     raw: dict[str, Any] = dataclasses.field(default_factory=dict, repr=False)
 
     @property
@@ -384,6 +402,8 @@ class Instance:
     volume_id: Optional[str] = None
     #: The data center it landed in, where the provider says (D139).
     location: Optional[str] = None
+    #: The country it landed in, where the provider says (D392), as `Offer.country`.
+    country: Optional[str] = None
 
 
 class InstanceState(str):
@@ -435,6 +455,9 @@ class InstanceStatus:
     #: acts on it. Found live: four machines dropped in an evening as stopped or outbid, and
     #: nothing kept said what the provider had reported for any of them.
     reported: Optional[str] = None
+    #: The country it is in now, where the provider says (D392), as `Offer.country`: a machine
+    #: found in one its search does not allow is destroyed.
+    country: Optional[str] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -520,6 +543,22 @@ class OfferQuery:
     #: never returned against a quota. None: not asked — the search for a machine already held.
     #: Empty: no platform is allowed, and nothing can pass.
     accelerators: Optional[tuple[str, ...]] = None
+    #: The countries a machine may be in, or those it may not (D392), as ISO 3166-1 two-letter
+    #: codes, one of the two at most. A provider whose search filters by country asks for them; one
+    #: that places the machine itself scopes its offers to the allowed places, says the country in
+    #: each, and creates the machine there alone. The pool refuses an offer that says no country.
+    allowed_countries: Optional[tuple[str, ...]] = None
+    excluded_countries: Optional[tuple[str, ...]] = None
+
+    def allows_country(self, country: Optional[str]) -> bool:
+        """May a machine in this country pass (D392)? One not said may not, where a limit is set."""
+        if self.allowed_countries is not None:
+            return country in self.allowed_countries
+        return self.excluded_countries is None or (country is not None and country not in self.excluded_countries)
+
+    @property
+    def limits_countries(self) -> bool:
+        return self.allowed_countries is not None or self.excluded_countries is not None
 
 
 @runtime_checkable
