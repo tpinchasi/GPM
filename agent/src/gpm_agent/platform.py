@@ -379,7 +379,9 @@ def creation_time(pid: int, *, os_name: Optional[str] = None) -> Optional[int]:
 
 
 def alive(pid: int, *, os_name: Optional[str] = None) -> bool:
-    """Is process `pid` running? Says nothing about *which* program it is: `command_line`."""
+    """Is process `pid` running, and this user's? Says nothing about *which* program it is:
+    `command_line`. One this user may not signal is not one this agent started, whatever number it
+    has, and its command line may be hidden from this user for ever (D391)."""
     if (os_name or system()) == WINDOWS:
         return _windows_alive(pid)
     try:
@@ -387,7 +389,7 @@ def alive(pid: int, *, os_name: Optional[str] = None) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True  # there, and not this user's — which the command-line check then says
+        return False
     except OSError:
         return False
     return not _zombie(pid)
@@ -563,6 +565,28 @@ def taken_back(
         return None
     kept = {name: value for name, value in record.items() if name not in ("stopped", "disowned")}
     return {**kept, "pid": found}
+
+
+async def end_recorded(
+    record: Mapping[str, Any], looks: Callable[[int, dict[str, Any]], Optional[bool]], what: str, *,
+    process: Optional[Process] = None, os_name: Optional[str] = None, **stopping: float,
+) -> bool:
+    """End the server `record` names, and say whether its record is done with (D391): True once
+    none of it runs — its process ended here, or already gone. False where that number is a live
+    process that reads as another's, by `looks`: not signalled, and the one case in which a record is
+    worth keeping, since the look may be wrong. One that cannot be looked at now is neither: an OSError."""
+    pid = record["pid"]
+    if process is None:
+        if not alive(pid, os_name=os_name):
+            return True
+        said = looks(pid, dict(record))
+        if said is None:
+            raise OSError(f"whether process {pid} is the {what} it started could not be read now; it is not stopped")
+        if not said:
+            not_recognised(pid, record.get("argv") or [], what)
+            return False
+    await stop(pid, process=process, os_name=os_name, **stopping)
+    return True
 
 
 def not_recognised(pid: int, argv: Sequence[str], what: str) -> None:

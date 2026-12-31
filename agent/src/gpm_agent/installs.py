@@ -1129,6 +1129,8 @@ class Installer:
         #: What the installer last said in the record's error about what it was asked — a version
         #: it will not go back to, a latest older than what runs — removed once that no longer holds.
         self._told: Optional[str] = None
+        #: That its server could not be looked at, while that is what the error says.
+        self._unread_told: Optional[str] = None
         #: The version a build the engine holds needs, where the version running cannot serve it
         #: and the version the pool asks for can — `{version, builds}`, as the engine last said it
         #: (D367) — or None. Said in `engine.install`, for the pool to switch to that
@@ -1435,6 +1437,7 @@ class Installer:
         if self.record.running is None or self.busy or self._lock.locked():
             return
         if self.server.ours(fresh=True):
+            self._tell_unread(False)
             if self.server.running_version() in (None, self.record.running):
                 return
             # Another version of its own runs: a switch this agent was stopped in the middle of,
@@ -1445,7 +1448,9 @@ class Installer:
                     self.record.error = f"{self.source.engine} could not be stopped to start {self.record.running} again: {stopped}"
                     self._save()
                     return
-        if self.clock() < self._start_retry_at or await self.server.foreign() or self.server.unread():
+        unread = self.server.unread()
+        self._tell_unread(unread)
+        if unread or self.clock() < self._start_retry_at or await self.server.foreign():
             return
         async with self._lock:
             running = self.record.running
@@ -1457,6 +1462,15 @@ class Installer:
                 self._start_retry_at = self.clock() + RETRY_AFTER_S / 5
                 self.record.error = f"{self.source.engine} {running} stopped and did not start again: {problem}"
                 self._save()
+
+    def _tell_unread(self, unread: bool) -> None:
+        """Say that nothing is started because the process recorded as this agent's server cannot be
+        looked at, and take that out once it can (D391) — never an error the work itself recorded."""
+        said = (f"{self.source.engine} {self.record.running} is not started: whether the process recorded as it still "
+                "runs could not be read now") if unread else None
+        if said != self._unread_told and self.record.error in (None, self._unread_told, said):
+            self.record.error, self._unread_told = said, said
+            self._save()
 
     async def finished(self) -> None:
         """Wait for the work in hand, if any."""
@@ -1616,6 +1630,19 @@ class Installer:
         self._save()
         await self._prune()
 
+    async def _not_free(self) -> Optional[str]:
+        """Why no version can be started now, after a stop; None where one can. A server the stop
+        misread is taken back by `foreign`, and is then this agent's to stop again, once (D391)."""
+        why = "the server that ran before could not be told from another program, and was not stopped"
+        for last in (False, True):
+            if await self.server.foreign():
+                return self.server.foreign_reason
+            if not self.server.ours(fresh=True) and not self.server.unread():
+                return None
+            if not last:
+                why = await self._stop() or why
+        return why
+
     async def _switch_job(self, target: str) -> None:
         try:
             await self._switch(target)
@@ -1645,11 +1672,12 @@ class Installer:
                 self.record.not_switched[target] = f"{before or 'the server'} could not be stopped: {stopped}"
                 self._save()
                 return
-            if await self.server.foreign():
-                # Something else took the port as this agent's server stopped: not the new
-                # version's fault, and nothing of this agent's is started over it.
-                record.error = f"{engine} {target} was not started: {self.server.foreign_reason}"
-                self.record.not_switched[target] = self.server.foreign_reason
+            kept = await self._not_free()
+            if kept is not None:
+                # Something else took the port as this agent's server stopped, or that server was
+                # misread and runs still: not the new version's fault, and nothing is started over it.
+                record.error = f"{engine} {target} was not started: {kept}"
+                self.record.not_switched[target] = kept
                 self._save()
                 return
             problem = await self.server.start(self.program(target), target, self.switch_timeout_s)

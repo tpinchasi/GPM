@@ -211,9 +211,126 @@ async def test_its_keeper_starts_nothing_while_its_server_cannot_be_looked_at(ri
     await rig.hold()
     reaped(rig.engine._process)
     rig.engine, rig.installer = rig.new_agent()
+    look = host_platform.started_with
     monkeypatch.setattr(host_platform, "started_with", lambda pid, argv, **more: None)
     await rig.installer.ensure_running()
-    assert rig.installer.record.error is None and len(rig.starts()) == 1
+    assert "could not be read now" in rig.installer.record.error and len(rig.starts()) == 1
+    monkeypatch.setattr(host_platform, "started_with", look)
+    await rig.installer.ensure_running()
+    assert rig.installer.record.error is None and len(rig.starts()) == 1, "read again: no longer said"
+
+
+@pytest.mark.parametrize("target", ["ollama", "whisper"])
+async def test_a_switch_whose_stop_misread_the_server_never_blames_the_new_version(target, rig, ollama_rig, monkeypatch):  # noqa: F811
+    """The stop left the server running, taken for another program's; the next look knew it, and the
+    new version was then recorded as failed — never to be tried again — for the old one still running."""
+    look = host_platform.started_with
+    if target == "ollama":
+        from test_agent_installs import V1 as BEFORE
+        from test_agent_installs import V2 as AFTER
+
+        made = ollama_rig
+        made.release(BEFORE)
+        await made.want(BEFORE)
+        made.release(AFTER)
+        await made.want(AFTER)
+        process = made.installer.server._process
+        reaped(process)
+        installer = made.new_installer()
+        server = installer.server
+    else:
+        from test_agent_whisper_install import C2 as COMMIT
+        from test_agent_whisper_install import V2 as AFTER
+
+        BEFORE, made = V1, rig
+        made.publish(V1, C1)
+        await made.want(V1)
+        await made.hold()
+        made.publish(AFTER, COMMIT)
+        await made.want(AFTER)
+        process = made.engine._process
+        reaped(process)
+        made.engine, made.installer = made.new_agent()
+        installer = made.installer
+        server = installer.server
+    stop, misread = server.stop, [1, 1]
+
+    async def misreading():
+        if misread:
+            misread.pop()
+            monkeypatch.setattr(host_platform, "started_with", lambda pid, argv, **more: False)
+        try:
+            await stop()
+        finally:
+            monkeypatch.setattr(host_platform, "started_with", look)
+
+    monkeypatch.setattr(server, "stop", misreading)
+    await installer.want(AFTER, True)
+    await installer.finished()
+    record = installer.record
+    assert record.failed == {} and AFTER in record.not_switched and (record.running, record.staged) == (BEFORE, AFTER)
+    assert process.poll() is None and server.ours(fresh=True), "it runs still, and is this agent's"
+
+    misread.append(1)  # misread once: taken back, and stopped as its own
+    await installer.want(AFTER, True)
+    await installer.finished()
+    assert record.failed == {} and record.running == AFTER and process.poll() is not None
+
+
+async def test_a_record_whose_process_is_gone_is_forgotten_not_kept(machine):  # noqa: F811
+    await machine.fetch(TAG)
+    async with machine.client() as client:
+        await machine.engine.hold(client, TAG, pinned=True)
+        process = machine.engine._process
+        process.kill()
+        process.wait()
+        restarted = machine.new_engine()
+        assert restarted._current() is not None
+        await restarted._stop()
+        path = state_dir_for(machine.root / "models") / whisper_cpp.RECORD_FILE
+        assert restarted._disowned is None and not path.exists()
+
+
+async def test_a_number_that_went_to_another_users_process_is_not_the_agents(monkeypatch):
+    """Where the system hides other users' command lines, such a process could not be looked at, ever:
+    nothing was started in the place of a server long gone, and nothing said so."""
+    def kill(pid, signum):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(host_platform.os, "kill", kill)
+    assert host_platform.alive(1, os_name="linux") is False
+    assert await host_platform.end_recorded({"pid": 1, "argv": ARGV}, lambda pid, record: None, "server") is True
+
+
+async def test_a_disowned_server_silent_for_a_moment_is_kept_not_started_beside(machine, monkeypatch):  # noqa: F811
+    await machine.fetch(TAG)
+    async with machine.client() as client:
+        await machine.engine.hold(client, TAG, pinned=True)
+        process = machine.engine._process
+        reaped(process)
+        look = host_platform.started_with
+        monkeypatch.setattr(host_platform, "started_with", lambda pid, argv, **more: False)
+        restarted = machine.new_engine()
+        await restarted._stop()
+        monkeypatch.setattr(host_platform, "started_with", look)
+        listening = restarted._listening
+
+        async def silent(client):
+            return False
+
+        monkeypatch.setattr(restarted, "_listening", silent)
+        await restarted.hold(client, TAG, pinned=True)
+        assert restarted._current()["pid"] == process.pid and len(machine.started()) == 1
+        monkeypatch.setattr(restarted, "_listening", listening)
+
+        # Disowned again, and its build has left the set: it is stopped, and its memory given back.
+        monkeypatch.setattr(host_platform, "started_with", lambda pid, argv, **more: False)
+        restarted._confirmed = None
+        await restarted._stop()
+        assert process.poll() is None
+        monkeypatch.setattr(host_platform, "started_with", look)
+        await restarted.keep_only(client, [])
+        assert process.wait(timeout=10) is not None and restarted._disowned is None
 
 
 TAG_OF_RIG = "someone/whisper-builds/ggml-small.bin"

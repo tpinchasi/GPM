@@ -589,6 +589,8 @@ class VllmServer:
         vllm-stop` — and remember that it stopped, with the models it ran. Whatever runs that is
         not its own is left alone. Where that cannot be told now, or the stop fails, it raises
         (an OSError, as an error from the system is), to be asked again."""
+        if (self._current() or {}).get("stopped"):
+            self._take_back()  # its processes run after all: its own to stop
         record = self._current()
         if record is None or record.get("stopped"):
             return

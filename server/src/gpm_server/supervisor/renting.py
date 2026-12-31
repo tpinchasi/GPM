@@ -314,6 +314,9 @@ class RentedHost:
     fetched: dict[str, int] = dataclasses.field(default_factory=dict)
     fetched_whole: set[str] = dataclasses.field(default_factory=set)
     fetched_again: int = 0
+    #: What its models are expected to weigh together, where every one's size is known: what its
+    #: downloads are bounded by (`_price_downloads`).
+    set_gb: Optional[float] = None
     last_request_at: Optional[float] = None
     idle_since: Optional[float] = None
     released: bool = False
@@ -393,11 +396,8 @@ class RentedHost:
         """`done` bytes of `tag` are on the machine — `whole`, all of it: counted into what its
         downloads cost, by the furthest each model was seen to get, so a pull cut and resumed, or a
         model found still there after a restart, adds nothing twice (D391). One seen whole and then
-        being fetched from near its start again was gone: what comes now is a second download. Never
-        more of a model than the disk it was rented with holds, whatever the machine says."""
+        being fetched from near its start again was gone: what comes now is a second download."""
         done = int(_count(done))
-        if self.disk_gb and self.volume_id is None:
-            done = min(done, int(self.disk_gb * 1e9))
         before = self.fetched.get(tag, 0)
         if not whole and tag in self.fetched_whole and 0 < done < before:
             self.fetched_whole.discard(tag)
@@ -410,19 +410,28 @@ class RentedHost:
 
     def note_fetched_again(self, moved: int) -> None:
         """`moved` more bytes of a model seen whole before were seen to arrive."""
-        self.fetched_again += max(0, moved)
+        self.fetched_again += int(_count(moved))
         self._price_downloads()
 
     def refetch_cost(self) -> float:
         """What fetching its models once more would cost: what its downloads cost, less what was
         fetched over again."""
-        return max(0.0, self.download_cost - self.offer.download_per_gb * self.fetched_again / 1e9)
+        return max(0.0, self.download_cost - self._download_price(self.fetched_again))
+
+    def _download_price(self, fetched: int) -> float:
+        """What `fetched` bytes cost at its offer's price — never more than its whole set weighs, with
+        room for a size that is a little out, or, where that is not known, than its disk holds."""
+        most_gb = self.set_gb * DOWNLOAD_SIZE_SLACK if self.set_gb else self.disk_gb or self.offer.disk_gb
+        return self.offer.download_per_gb * min(fetched / 1e9, most_gb)
 
     def _price_downloads(self) -> None:
+        """What it fetched, priced: its set once, and at most once more for all it ever fetched again,
+        whatever it reports. A rented machine is not trusted, and what it says must not spend a
+        lease's cap, or a month's budget, on downloads that never were."""
         # Never less than it was: a machine taken back from a record that says its cost and not its
         # bytes is found holding what that cost was for.
-        self.download_cost = max(self.download_cost, self.offer.download_per_gb * (
-            self.fetched_again + sum(self.fetched.values())) / 1e9)
+        self.download_cost = max(self.download_cost, self._download_price(sum(self.fetched.values()))
+                                 + self._download_price(self.fetched_again))
 
     def move_to_lease(self, lease_id: str, now: Optional[float] = None) -> None:
         """From now on it bills `lease_id`, which owes nothing it cost before: neither the pool's
@@ -955,6 +964,11 @@ def _offer_beside(saved: Any) -> dict:
     return out
 
 
+#: How far past the size its models are expected to have a machine's downloads are counted (D391): a
+#: stated size is rounded, and a repository holds small files beside its weights.
+DOWNLOAD_SIZE_SLACK = 1.25
+
+
 #: How long a host filling a model volume has, once it is ready, to say it has filled it (D139).
 #: Its fill runs in the background and is lost if its agent is put back — at a restart's
 #: adoption — and a volume left "filling" for ever would never be used. At least half an hour,
@@ -966,7 +980,9 @@ def _fill_deadline_s(size_gb: float) -> float:
 def _count(value: Any, whole: bool = True) -> float:
     """A number a host reported, as a finite, non-negative and bounded one — or 0. Hosts are not
     trusted, and a value that is not a number is not a reason to stop (D139)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, float) and not math.isfinite(value):  # asked of a float alone: a huge int overflows it
         return 0
     value = min(max(value, 0), 10**15)
     return int(value) if whole else float(value)
@@ -4944,6 +4960,7 @@ class Fleet:
         for attempt in range(1, attempts + 1):
             if host.released:
                 return None
+            host.set_gb = self._set_gb(host)
             host.stage = f"downloading {tag}" + (f" (attempt {attempt} of {attempts})" if attempt > 1 else "")
 
             samples: list[tuple[float, int]] = []
@@ -4956,6 +4973,7 @@ class Fleet:
             def progress(done: int, total: int, tag=tag, attempt=attempt, samples=samples, layers=layers,
                          had_it=had_it) -> None:
                 now = time.monotonic()
+                done, total = int(_count(done)), int(_count(total))
                 if total not in layers:
                     samples.clear()  # a new layer: its own window, not the last one's bytes
                 arrived = done - layers.get(total, done)
@@ -5061,10 +5079,18 @@ class Fleet:
             progress[tag] = entry
         return progress
 
+    def _set_gb(self, host: RentedHost) -> Optional[float]:
+        """What this machine's models are expected to weigh together; None where one's size is unknown."""
+        models = self.models_of(host)
+        sizes = self.download_sizes(models, host.builds or None, host.platform or None)
+        known = [sizes.get(model) for model in models]
+        return sum(known) if known and all(known) else None
+
     def _note_fetched_by_agent(self, host: RentedHost, tags: list[str], report: Mapping[str, Any]) -> None:
         """What the agent says of each model on this machine, counted into what its downloads cost
         (`RentedHost.note_fetched`, D391) on every report, so a lease's cap sees a large download while
         it runs. A model on disk that was never seen arriving came between two reports."""
+        host.set_gb = self._set_gb(host)
         models = report.get("models")
         for model in models if isinstance(models, list) else ():
             if not isinstance(model, dict) or model.get("tag") not in tags:

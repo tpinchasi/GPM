@@ -221,8 +221,8 @@ class OllamaServer:
         (self.state_dir / RECORD_FILE).unlink(missing_ok=True)
 
     def _disown(self, record: dict[str, Any]) -> None:
-        """Hold a server no longer, and keep its record: this agent did not see it end, so it may
-        still run, and is taken back should it be found to (`_take_back`, D391)."""
+        """Hold a server no longer, and keep its record: its process runs and reads as another's,
+        which may be wrong, and it is then taken back (`_take_back`, D391)."""
         self._remember({**record, "disowned": True})
         self._record, self._process, self._confirmed, self._disowned = None, None, None, self._record
 
@@ -416,25 +416,12 @@ class OllamaServer:
         that server; one that cannot be looked at now is neither signalled nor forgotten, and the
         stop fails, saying so, to be asked again (an OSError, as an error from the system is)."""
         record = self._current()
-        if record is None and self._take_back():
+        if (record is None or self._alive(record) is False) and self._take_back():
             record = self._current()  # one it lost hold of, still running: its own to stop
         if record is None:
             return
-        own = self._own_process(record)
-        ended = own is not None  # seen to end by this agent, here; else its record is kept (`_disown`)
-        if own is not None:
-            await host_platform.stop(own.pid, process=own, os_name=self.os_name)
-        else:
-            pid = record["pid"]
-            if host_platform.alive(pid, os_name=self.os_name):
-                said = self._is_ours(pid, record)
-                if said is None:
-                    raise OSError(f"whether process {pid} is the {self.what} it started could not be read now")
-                if said:
-                    await host_platform.stop(pid, os_name=self.os_name)
-                else:
-                    host_platform.not_recognised(pid, record.get("argv") or [], self.what)
-                ended = said
+        ended = await host_platform.end_recorded(record, self._is_ours, self.what, process=self._own_process(record),
+                                                 os_name=self.os_name)
         if ended:
             self._forget()
         else:

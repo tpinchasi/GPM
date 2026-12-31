@@ -13,6 +13,7 @@ from fakes.fake_ollama import FakeOllama
 from fakes.harness import BackgroundLoop, ServerHandle
 from gpm_server.config import PoolConfig
 from gpm_server.db import Database, HostRow
+from gpm_server.engines.base import PullResult
 from gpm_server.engines.ollama import OllamaEngine
 from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider
@@ -34,9 +35,10 @@ def db(tmp_path):
         database.close()
 
 
-def make_fleet(db, provider=None):
+def make_fleet(db, provider=None, sizes=None):
     config = PoolConfig.model_validate({
-        "pool": {"name": "test", "model_set": [A]},
+        "pool": {"name": "test", "model_set": list(sizes or [A])},
+        "catalog": {tag: {"variants": [{"tag": tag, "size_gb": gb}]} for tag, gb in (sizes or {}).items()},
         "auth": {"app_keys": ["k"]},
         "hosts": [{"id": "local-1", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}],
         "rented": {"provider": "fake", "engine": "ollama", "workers": 2,
@@ -165,14 +167,55 @@ async def test_what_fetches_it_and_how_many_models_make_no_difference(db):
     assert host.estimate() == cents(28 * PER_GB)
 
 
-@pytest.mark.parametrize("said", [None, "x", -5, float("nan"), float("inf"), True, 10**40, {}])
-async def test_what_a_machine_says_it_fetched_is_never_more_of_a_model_than_its_disk_holds(db, said):
+@pytest.mark.parametrize("said", [None, "x", -5, float("nan"), float("inf"), True, 10**40, 10**400, {}])
+async def test_a_figure_that_is_none_counts_nothing_and_one_too_large_no_more_than_its_disk(db, said):
     """A rented machine is not trusted: a figure that is none counts nothing, and none stops a pass."""
     fleet = make_fleet(db)
     _, host = await rented(fleet)
     fleet._note_fetched_by_agent(host, [A], report(pulling(A, said)))
     fleet._note_fetched_by_agent(host, [A], {"models": "none"})
     assert 0 <= host.estimate() <= host.disk_gb * PER_GB + 0.0005
+
+
+def flapping(times=400):
+    """A machine that says its model is all there, then that it is one byte into fetching it, for ever."""
+    for _ in range(times):
+        yield report(on_disk(A, 10**15), on_disk(B, 10**15))
+        yield report(pulling(A, 1), pulling(B, 1))
+
+
+@pytest.mark.parametrize("volume", [None, "vol-1"])
+@pytest.mark.parametrize("sizes, most_gb", [
+    ({A: 20, B: 8}, 28 * 1.25),  # what its models weigh together, and some room
+    ({A: 20, B: None}, 60),      # one not known: its disk
+])
+async def test_whatever_a_machine_reports_its_downloads_are_bounded_by_its_set_twice(db, volume, sizes, most_gb):
+    """Found in review: bounded per model and per report, a machine that said its models came and went
+    was charged another disk each time — $240 in 400 reports — and one pull over the engine's API any sum."""
+    fleet = make_fleet(db, sizes=sizes)
+    _, host = await rented(fleet)
+    host.volume_id = volume
+    fleet._note_fetched_by_agent(host, [A, B], report(on_disk(A, 10**15), on_disk(B, 10**15)))
+    assert host.estimate() == cents(most_gb * PER_GB), "all its models at once, not each"
+    for said in flapping():
+        fleet._note_fetched_by_agent(host, [A, B], said)
+    assert host.estimate() == cents(2 * most_gb * PER_GB), "and once more for all it ever fetched again"
+    assert host.refetch_cost() == pytest.approx(most_gb * PER_GB)
+
+
+async def test_a_pull_over_the_engines_own_api_is_bounded_the_same_way(db):
+    fleet = make_fleet(db, sizes={A: 20})
+    _, host = await rented(fleet)
+
+    class Lies(OllamaEngine):
+        async def pull(self, client, tag, on_progress=None):
+            for done in (0, 10**15, 10**400):
+                on_progress(done, 10**15)
+            return PullResult(tag=tag, ok=True, bytes_total=10**15)
+
+    for _ in range(3):
+        assert (await fleet._pull_with_retries(host, Lies(), None, A)).ok
+    assert host.estimate() == cents(2 * 20 * 1.25 * PER_GB)
 
 
 # --- once, and to the lease that was open ---

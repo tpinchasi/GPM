@@ -607,6 +607,33 @@ async def test_a_card_whose_server_died_has_the_whole_layout_started_again(machi
         await runner.stop()
 
 
+@pytest.mark.parametrize("left", ["gone", "another's"])
+async def test_a_machine_that_came_back_with_fewer_cards_runs_what_it_has_and_is_left_alone(machine, monkeypatch, left):
+    """The record of a card no longer there was kept for ever, and healthy servers were started again on
+    every look (D391). Whatever has its number now, it is no part of what should run."""
+    runner = machine.cards()
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        assert await runner.start(machine.ollama, VERSION, 30) is None
+        await runner.stop()
+        absent = runner.state / f"{ollama_cards.CARD_DIR}2"  # the third card's server, before the reboot
+        (absent).mkdir(parents=True)
+        pid = 2**22 + 12345 if left == "gone" else stranger.pid
+        (absent / "server.json").write_text(json.dumps({
+            "pid": pid, "version": VERSION, "program": str(machine.ollama), "argv": [str(machine.ollama), "serve"],
+            "port": machine.port + 3}))
+        restarted = machine.cards()
+        assert await restarted.start(machine.ollama, VERSION, 30) is None
+        assert restarted.ours(fresh=True) and not restarted.unread() and stranger.poll() is None
+        assert (absent / "server.json").exists() is (left != "gone"), "gone: forgotten; another's: kept, and not counted"
+    finally:
+        await runner.stop()
+        for made in machine.made:
+            await made.stop()
+        stranger.kill()
+        stranger.wait()
+
+
 async def test_models_too_large_for_one_card_run_on_one_server_and_say_why(machine):
     manifest(machine.root / "models", "big:1", 30 * GIB)
     runner = machine.cards(held=["big:1"])

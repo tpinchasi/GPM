@@ -49,6 +49,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -565,15 +566,19 @@ class OllamaCards:
         return self._member(self.state / ROUTER_DIR, argv=argv, what="the router in front of the Ollama servers",
                             environment=lambda: host_platform.program_environment({}, os_name=self.os_name))
 
-    def _copies(self) -> list[OllamaServer]:
-        """Each card's server this machine has a record of, on the port it was started on."""
+    def _copies(self, layout: Optional[Mapping[str, Any]] = None) -> list[OllamaServer]:
+        """Each card's server this machine has a record of, on the port it was started on — with
+        `layout`, only those it names and this agent holds: a card since gone, or a record whose
+        number another program has now, is no part of what should run (D391)."""
+        named = None if layout is None else {urlsplit(server["url"]).port for server in layout["servers"]}
         found = []
         for directory in sorted(self.state.glob(f"{CARD_DIR}*")) if self.state.is_dir() else []:
             try:
-                port = json.loads((directory / "server.json").read_text()).get("port")
+                record = json.loads((directory / "server.json").read_text())
+                port = record.get("port")
             except (OSError, ValueError, AttributeError):
                 continue
-            if isinstance(port, int):
+            if isinstance(port, int) and (named is None or (port in named and not record.get("disowned"))):
                 found.append(self._member(directory, port=port))
         return found
 
@@ -582,7 +587,7 @@ class OllamaCards:
         and the router — or the one server?"""
         layout = self.recorded()
         if layout and layout["servers"]:
-            copies = self._copies()
+            copies = self._copies(layout)
             return (len(copies) == len(layout["servers"]) and all(copy.ours(fresh=fresh) for copy in copies)
                     and self._router().ours(fresh=fresh))
         return self.single.ours(fresh=fresh)
@@ -590,7 +595,7 @@ class OllamaCards:
     def unread(self) -> bool:
         """Is a process of what this machine's layout runs there, and could not be looked at now?"""
         layout = self.recorded()
-        running = [*self._copies(), self._router()] if layout and layout["servers"] else [self.single]
+        running = [*self._copies(layout), self._router()] if layout and layout["servers"] else [self.single]
         return any(member.unread() for member in running)
 
     def pid(self) -> Optional[int]:

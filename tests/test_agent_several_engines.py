@@ -1153,7 +1153,7 @@ class RunsWhatItIsGiven:
         self.version = None
 
     def ours(self, *, fresh=False):
-        return True
+        return self.version is not None
 
     def running_version(self):
         return self.version

@@ -894,8 +894,8 @@ class PytorchFacts:
             (self._state_dir / RECORD_FILE).unlink(missing_ok=True)
 
     def _disown(self, record: dict[str, Any]) -> None:
-        """Hold a server no longer, and keep its record: this agent did not see it end, so it may
-        still run, and is taken back should it be found to (`_take_back`, D391)."""
+        """Hold a server no longer, and keep its record: its process runs and reads as another's,
+        which may be wrong, and it is then taken back (`_take_back`, D391)."""
         with _refusing(f"could not record in {self._state_dir} that {PROGRAM} is not held"):
             self._remember({**record, "disowned": True})
         self._record, self._process, self._confirmed, self._disowned = None, None, None, self._record
@@ -915,6 +915,14 @@ class PytorchFacts:
         self._process, self._confirmed = None, (back["pid"], time.monotonic())
         log.info("took back the %s this agent started before: process %s", PROGRAM, back["pid"])
         return True
+
+    def _regained(self) -> Optional[dict[str, Any]]:
+        """The record of the server this agent holds — taken back first, where it holds none that
+        runs (`_take_back`), so that one it lost hold of is kept or stopped as its own."""
+        record = self._current()
+        if (record is None or self._alive(record) is False) and self._take_back():
+            return self._current()
+        return record
 
     def _own_process(self, record: dict[str, Any]) -> Optional[host_platform.Process]:
         if self._process is not None and self._process.pid == record.get("pid"):
@@ -1454,11 +1462,11 @@ class PytorchFacts:
             self._written = raw
         return hashlib.sha256(raw).hexdigest()
 
-    async def _serve(self, client: httpx.AsyncClient, *, again: bool = False) -> Optional[str]:
+    async def _serve(self, client: httpx.AsyncClient) -> Optional[str]:
         """The server running with the plan of what is wanted and here — started where it is not,
         stopped where nothing is planned. The plan's digest, or None where nothing is planned."""
         plan = await asyncio.to_thread(self._plan)
-        record = self._current()
+        record = self._regained()
         if not plan["builds"]:
             if self.installer is None or not self.installer.starting:
                 await self._stop()
@@ -1489,8 +1497,6 @@ class PytorchFacts:
         if python is None or server is None:
             raise _refused(self._no_program())
         if await self._answers(client):
-            if not again and self._take_back():
-                return await self._serve(client, again=True)  # its own: kept, or stopped and replaced
             raise _refused(f"something else already answers on port {self._port()}, where this agent starts {PROGRAM}")
         digest = self._write_plan(plan)
         record = self._start(python, server, sorted(plan["builds"]), version)
@@ -1561,24 +1567,12 @@ class PytorchFacts:
         return record
 
     async def _stop(self, *, forget: bool = True) -> None:
-        record = self._current()
+        record = self._regained()
         if record is None:
             return
-        pid = record["pid"]
-        own = self._own_process(record)
-        ended = own is not None  # seen to end by this agent, here; else its record is kept (`_disown`)
-        with _refusing(f"could not stop {PROGRAM} (process {pid})"):
-            if own is not None:
-                await host_platform.stop(pid, process=own, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
-            elif not record.get("stopped") and host_platform.alive(pid):
-                said = _is_our_server(pid, record)
-                if said is None:
-                    raise _refused(f"whether process {pid} is the {PROGRAM} it started could not be read now; it is not stopped")
-                if said:
-                    await host_platform.stop(pid, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
-                else:
-                    host_platform.not_recognised(pid, record.get("argv") or [], PROGRAM)
-                ended = said
+        with _refusing(f"could not stop {PROGRAM} (process {record['pid']})"):
+            ended = await host_platform.end_recorded(record, _is_our_server, PROGRAM, process=self._own_process(record),
+                                                     grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
         if forget:
             if ended:
                 self._forget()

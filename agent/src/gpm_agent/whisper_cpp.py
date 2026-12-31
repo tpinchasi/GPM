@@ -553,8 +553,8 @@ class WhisperCppFacts:
             (self._state_dir / RECORD_FILE).unlink(missing_ok=True)
 
     def _disown(self, record: dict[str, Any]) -> None:
-        """Hold a server no longer, and keep its record: this agent did not see it end, so it may
-        still run, and is taken back should it be found to (`_take_back`, D391)."""
+        """Hold a server no longer, and keep its record: its process runs and reads as another's,
+        which may be wrong, and it is then taken back (`_take_back`, D391)."""
         with _refusing(f"could not record in {self._state_dir} that {PROGRAM} is not held"):
             self._remember({**record, "disowned": True})
         self._record, self._process, self._confirmed, self._disowned = None, None, None, self._record
@@ -574,6 +574,14 @@ class WhisperCppFacts:
         self._process, self._confirmed = None, (back["pid"], time.monotonic())
         log.info("took back the %s this agent started before: process %s", PROGRAM, back["pid"])
         return True
+
+    def _regained(self) -> Optional[dict[str, Any]]:
+        """The record of the server this agent holds — taken back first, where it holds none that
+        runs (`_take_back`), so that one it lost hold of is kept or stopped as its own."""
+        record = self._current()
+        if (record is None or self._alive(record) is False) and self._take_back():
+            return self._current()
+        return record
 
     def _own_process(self, record: dict[str, Any]) -> Optional[host_platform.Process]:
         if self._process is not None and self._process.pid == record.get("pid"):
@@ -708,7 +716,7 @@ class WhisperCppFacts:
                 if pinned:
                     await self._serve(client, build)
                     return
-                record = self._current()
+                record = self._regained()
                 if record is not None and record.get("tag") == build.tag:
                     await self._stop()
 
@@ -720,17 +728,17 @@ class WhisperCppFacts:
         installer stopped the server of, to start another version with it, is forgotten too once
         it leaves the set: the new version then has no file to start with, and is checked alone."""
         async with self._lock:
-            record = self._current()
+            record = self._regained()
             if record is not None and record.get("tag") not in tags:
                 with _refusing(f"{PROGRAM} could not be stopped"):
                     await self._stop()
 
-    async def _serve(self, client: httpx.AsyncClient, build: Build, *, again: bool = False) -> None:
+    async def _serve(self, client: httpx.AsyncClient, build: Build) -> None:
         directory = self._models_dir / build.directory
         model_file = directory / build.file
         if not modelhub.is_complete(directory) or not model_file.is_file():
             raise _refused(f"{build.tag} is not on disk yet; it is fetched before it is served")
-        record = self._current()
+        record = self._regained()
         if record is not None and record.get("file") == str(model_file) and self._alive(record):
             # Already running this build: given the rest of its start window to answer, or, once
             # that has passed, a short grace — and started afresh only if it stays silent.
@@ -748,8 +756,6 @@ class WhisperCppFacts:
         port = self._port()
         await self._stop()
         if await self._listening(client):
-            if not again and self._take_back():
-                return await self._serve(client, build, again=True)  # its own: kept, or stopped and replaced
             raise _refused(
                 f"something else already answers on port {port}, where this agent starts "
                 f"{PROGRAM}; stop it, or give this agent another engine_url"
@@ -818,25 +824,12 @@ class WhisperCppFacts:
         next version is started with the same file; then empty its uploads. A process found only
         in the record is signalled only once its own command line, read now, says it is that
         server."""
-        record = self._current()
+        record = self._regained()
         if record is None:
             return
-        pid = record["pid"]
-        own = self._own_process(record)
-        ended = own is not None  # seen to end by this agent, here; else its record is kept (`_disown`)
-        with _refusing(f"could not stop {PROGRAM} (process {pid})"):
-            if own is not None:
-                await host_platform.stop(pid, process=own, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
-            elif not record.get("stopped") and host_platform.alive(pid):
-                said = _is_our_server(pid, record)
-                if said is None:
-                    # Neither signalled nor forgotten: asked again on the next attempt.
-                    raise _refused(f"whether process {pid} is the {PROGRAM} it started could not be read now; it is not stopped")
-                if said:
-                    await host_platform.stop(pid, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
-                else:
-                    host_platform.not_recognised(pid, record.get("argv") or [], PROGRAM)
-                ended = said
+        with _refusing(f"could not stop {PROGRAM} (process {record['pid']})"):
+            ended = await host_platform.end_recorded(record, _is_our_server, PROGRAM, process=self._own_process(record),
+                                                     grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
         if forget:
             if ended:
                 self._forget()

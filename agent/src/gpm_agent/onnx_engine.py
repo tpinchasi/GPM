@@ -293,8 +293,8 @@ class OnnxFacts:
             (self._state_dir / RECORD_FILE).unlink(missing_ok=True)
 
     def _disown(self, record: dict[str, Any]) -> None:
-        """Hold a server no longer, and keep its record: this agent did not see it end, so it may
-        still run, and is taken back should it be found to (`_take_back`, D391)."""
+        """Hold a server no longer, and keep its record: its process runs and reads as another's,
+        which may be wrong, and it is then taken back (`_take_back`, D391)."""
         with _refusing(f"could not record in {self._state_dir} that {PROGRAM} is not held"):
             self._remember({**record, "disowned": True})
         self._record, self._process, self._confirmed, self._disowned = None, None, None, self._record
@@ -314,6 +314,14 @@ class OnnxFacts:
         self._process, self._confirmed = None, (back["pid"], time.monotonic())
         log.info("took back the %s this agent started before: process %s", PROGRAM, back["pid"])
         return True
+
+    def _regained(self) -> Optional[dict[str, Any]]:
+        """The record of the server this agent holds — taken back first, where it holds none that
+        runs (`_take_back`), so that one it lost hold of is kept or stopped as its own."""
+        record = self._current()
+        if (record is None or self._alive(record) is False) and self._take_back():
+            return self._current()
+        return record
 
     def _own_process(self, record: dict[str, Any]) -> Optional[host_platform.Process]:
         if self._process is not None and self._process.pid == record.get("pid"):
@@ -459,13 +467,13 @@ class OnnxFacts:
                 plan[tag] = {"path": str(model_file), **self.specs[tag]}
         return plan
 
-    async def _serve(self, client: httpx.AsyncClient, *, again: bool = False) -> None:
+    async def _serve(self, client: httpx.AsyncClient) -> None:
         missing = sorted(t for t in self._wanted if t not in self.specs)
         if missing:
             raise _refused(f"the pool has not said what {missing[0]} takes in and gives back")
         plan = self._plan()
         digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
-        record = self._current()
+        record = self._regained()
         # A server started from another server file than this agent would start — an older
         # agent's — is started again (D221).
         wanted = _server_digest(self._program()[1]) if record is not None else None
@@ -482,8 +490,6 @@ class OnnxFacts:
         if python is None or server is None:
             raise _refused(self._no_program())
         if await self._answers(client):
-            if not again and self._take_back():
-                return await self._serve(client, again=True)  # its own: kept, or stopped and replaced
             raise _refused(f"something else already answers on port {self._port()}, where this agent starts {PROGRAM}")
         record = self._start(python, server, plan, digest, version)
         if await self._answered_within(client, record, START_TIMEOUT_S):
@@ -534,24 +540,12 @@ class OnnxFacts:
         return record
 
     async def _stop(self, *, forget: bool = True) -> None:
-        record = self._current()
+        record = self._regained()
         if record is None:
             return
-        pid = record["pid"]
-        own = self._own_process(record)
-        ended = own is not None  # seen to end by this agent, here; else its record is kept (`_disown`)
-        with _refusing(f"could not stop {PROGRAM} (process {pid})"):
-            if own is not None:
-                await host_platform.stop(pid, process=own, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
-            elif not record.get("stopped") and host_platform.alive(pid):
-                said = _is_our_server(pid, record)
-                if said is None:
-                    raise _refused(f"whether process {pid} is the {PROGRAM} it started could not be read now; it is not stopped")
-                if said:
-                    await host_platform.stop(pid, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
-                else:
-                    host_platform.not_recognised(pid, record.get("argv") or [], PROGRAM)
-                ended = said
+        with _refusing(f"could not stop {PROGRAM} (process {record['pid']})"):
+            ended = await host_platform.end_recorded(record, _is_our_server, PROGRAM, process=self._own_process(record),
+                                                     grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
         if forget:
             if ended:
                 self._forget()

@@ -1284,13 +1284,16 @@ loaded nor failed, nothing is started in its place, and the next look decides (D
 command writes on its standard output is read, and a name in parentheses, which macOS's `ps` prints
 for a process whose arguments it cannot read, is a look that could not be made.
 
-**A server the agent lost hold of is taken back (D391).** One that does not read as its own, and that
-the agent did not see end, is not signalled; its record is kept, marked `disowned`, and the agent's log
-says what was read, never the arguments. While the agent holds no server and its port is answered —
-on a pass, or when a restart is asked for — it looks at the process recorded again, and holds it if
+**A server the agent lost hold of is taken back (D391).** A record whose process is gone — or whose
+number is now a process this user may not signal, which is never one the agent started — is forgotten.
+One whose process runs and reads as another's is not signalled; its record is kept, marked `disowned`,
+and the agent's log says what was read, never the arguments. While the agent holds no server — before
+it starts or stops one, and when its port is answered — it looks at the process recorded again, and holds it if
 it reads as its own now; else it holds the one process of its user that runs exactly the recorded argument
 list as the leader of a session of its own, as the agent starts them, where there is exactly one. Then
-a restart asked for stops and starts it as any other. Whatever else answers is another program's,
+a restart asked for stops and starts it as any other, one no longer wanted is stopped, and a switch to
+another version that finds it running still is not made, and is not held against the new version. While a
+process recorded cannot be looked at, nothing is started, and the engine's error says so. Whatever else answers is another program's,
 reported and left alone. `ollama serve` names no port and may be another agent's, so there — and on
 Windows, where a number and a creation time name a process — only the process recorded is looked at.
 vLLM is known by its launcher's list, in which a process that could not be looked at stays. Why a
