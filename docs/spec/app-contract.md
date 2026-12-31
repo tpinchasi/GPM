@@ -451,7 +451,7 @@ build's own, say — else at its pipeline's own default; the job's own `steps` a
 pool reads, named in another letter case, is `400 ambiguous_field` in a form as in JSON. Each reference is placed whole on a white
 canvas of the clip's `size`, so nothing of it is cropped. Accepted, the job is answered at once,
 `202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,
-completed_at, expires_at, seconds, size, error, cost_usd, cost_max_usd, client_ref}`. `GET /v1/videos/{id}` says how it is going —
+completed_at, expires_at, seconds, size, error, cost_usd, cost_max_usd, client_ref, waiting}`. `GET /v1/videos/{id}` says how it is going —
 `queued` (waiting for a machine, or claimed and waiting for its worker — for a model only a
 machine the pool rents could serve, the queued job is what asks the shared lease for one, D315), `in_progress` with
 `progress` from 0 to 100 as the engine's steps go, `completed`, or `failed` with `error: {code,
@@ -501,8 +501,17 @@ dropped (said in `X-GPM-Dropped`) and the clip has the sound the API makes. `DEL
 removes a job whatever its state — a running one is stopped, its machine's engine between steps —
 and `GET /v1/videos` lists the key's own. **A job is the key's that started it**: another key's is
 `404`, exactly as one that never was, and its clip is sealed to that key (D258): only a request
-presenting it opens the clip, and the pool cannot. Started with an app key only in this release; a
-workload's key is `403 workload_key`.
+presenting it opens the clip, and the pool cannot.
+
+**A workload's key starts jobs too** (D394; an addition — the contract version is unchanged), here or
+under `/w/<name>/v1/videos`: for that workload's own models, on its own machines alone, under limits
+of its own; its jobs are the workload's, whichever of its keys started them. Such a job waits
+`queued` for as long as the workload runs and says what for: **`waiting`**, `{code, since, message}`,
+its `code` `machine_starting`, `no_machine_available`, `renting_stopped` or `waiting_turn` — `null` on
+every other job. When the workload is over before it, it is `failed` with `workload_ended`,
+`workload_time_up` or `workload_cap_reached`. The clips finished by then are fetched and removed with the
+same key until they expire. The whole of it, with an example of each call, is in
+[workloads.md](workloads.md) §15. A provisioning key starts no job (`403 provisioning_key`).
 
 **The app's own reference for a job** (D387; an optional addition — the contract version is
 unchanged): **`client_ref`**, a field of `POST /v1/videos` (JSON or a form, named once as every
@@ -627,8 +636,8 @@ the source with the key presented. Such a job:
   `bad_output` (no clip back, or not in its source's container by its first bytes). The pool never
   decodes the clip; whether its frames and length are the source's is the operator's model's to keep.
 
-The app chains the clip and its sound: two jobs, the second naming the first. A workload's key is
-`403 workload_key`, as for every job.
+The app chains the clip and its sound: two jobs, the second naming the first. With a workload's key
+both are that workload's, each on a machine of its own for its model (D394).
 
 **Every request body has a size limit**, `pool.max_request_mb` (default 24, under the 25 MB
 the engines accept for an upload): over it is `413 request_too_large`, before the body is read.
@@ -672,7 +681,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `429` | `registrations_per_day` | This app registered as many voices in the last 24 hours as the pool allows (`pool.voices.max_registrations_per_day`), deleted ones counted | raise `PoolRequestError`; register later |
 | `429` | `inline_samples_per_day` | This app sent a voice's sample with as many speech requests today (UTC) as the pool allows (`pool.voices.max_inline_per_day`, D319) | raise `PoolRequestError`; send later, or register the voice |
 | `507` | `app_voices_full`, `store_full`, `store_unwritable` | This app keeps as many voices, or bytes of them, as the pool allows it; the pool's store of voices is full; or the sample could not be written. Nothing is removed to make room: delete a voice first | raise `PoolRequestError` |
-| `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`), `clips_per_key` (finished clips kept, `videos.max_clips_per_key`) or `speech_driven_per_day` (jobs carrying a speech track this app started today, UTC, `videos.speech_driven.max_per_day`, D337) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
+| `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`), `clips_per_key` (finished clips kept, `videos.max_clips_per_key`), for a workload's key `jobs_per_workload` and `clips_per_workload` (`videos.max_jobs_per_workload`, `videos.max_clips_per_workload`, D394), or `speech_driven_per_day` (jobs carrying a speech track this app started today, UTC, `videos.speech_driven.max_per_day`, D337) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
 | `507` | `store_full` | A video job refused because the pool's store of clips is at `videos.store_max_mb` (D259); nothing kept is evicted to make room | raise `PoolRequestError`; try again once clips are fetched and removed, or expire |
 | `409` | `video_not_ready` | A video job's clip asked for before the job is `completed` | poll `GET /v1/videos/{id}` |
 | `404` | `source_video_not_found` | A video job naming `source_video` that is not a job of this key's (D354) | raise `PoolRequestError` |
@@ -681,7 +690,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `410` | `source_video_expired`, `source_video_gone` | A video job naming a source job past its time, or whose clip is no longer kept | raise `PoolRequestError` |
 | `403` | `enhancements_off` | The operator cleans no recording for this key's workload (`pool.enhancements.enabled`, or its scope: `shared`, `workloads`; D358); `detail` names the setting | raise `PoolRequestError` |
 | `403` | `cutouts_off` | The operator cuts out no picture for this key's workload (`pool.cutouts.enabled`, or its scope: `shared`, `workloads`; D386); `detail` names the setting | raise `PoolRequestError` |
-| `403` | `workload_key` | A video job's path reached with a workload's key; jobs are started with an app key in this release | raise `PoolRequestError` |
+| `409` | `video_sealed_to_earlier_key` | A workload's clip fetched, or named as a source, with a key minted after the clip was finished (D394): it opens only with the workload's earlier key, and is kept | raise `PoolRequestError`; use the earlier key while it works |
 | `403` | `speech_driven_off` | A video job carrying a speech track (`input_audio`) where the operator has not turned them on for this key (`videos.speech_driven`, D337); `detail` names the setting | raise `PoolRequestError` |
 | `400` | `consent_required` | A video job carrying a speech track without `consent: true` (D337) | raise `PoolRequestError` |
 | `404` | `unknown_path` | The path is not an inference path of any engine this pool runs (§2: only those exact paths are forwarded). A path some engine serves, but none this pool runs, is `400 kind_not_served` instead | raise `PoolRequestError` |
@@ -739,7 +748,10 @@ response headers are never relayed, to anyone: the router alone says which brows
   for that workload's view; nothing else ([workloads.md](workloads.md) §3, D115). Minted when the
   workload is created, expires with its lease. `/w/<name>/v1/…` means the same as `/v1/…` and is
   refused `403 wrong_workload` with another workload's key. A workload that has ended answers
-  `503 workload_ended`, with no `Retry-After`: there is nothing to wait for. A workload may serve
+  `503 workload_ended`, with no `Retry-After`: there is nothing to wait for — but for the clips it
+  finished, which its key still reads and removes until they expire (D394). `GET /pool/status` with it
+  says besides, in `machines`, what each model's machines are doing, and in `ending` why it is over
+  ([workloads.md](workloads.md) §15). A workload may serve
   several models (D118): the request names one of them, as always; any other is `404`, naming the
   workload's models, and `GET /pool/status` lists them in `model_set` and, while some are still
   coming up, in `borrowing_models`.

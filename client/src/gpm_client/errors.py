@@ -137,7 +137,8 @@ class VideoFailed(PoolError):
     `.code` and `.message` its error — `host_lost` (its machine was lost more times than the pool
     tries), `engine_refused`, `engine_failed`, `content_refused` (the provider's safety system would
     not make it, D383: final — change the prompt or pictures; `.content_refused` says it), `bad_output`,
-    `deadline`, `no_capacity`, `store_full`, `clip_too_large`. Nothing is retried: the pool already ran
+    `deadline`, `no_capacity`, `store_full`, `clip_too_large`; in a workload also `workload_ended`,
+    `workload_time_up` and `workload_cap_reached` (D394: it was over before the clip was made). Nothing is retried: the pool already ran
     it as many times as it would."""
 
     def __init__(self, job):  # a VideoJob

@@ -70,7 +70,11 @@ def _certificate_request() -> tuple[bytes, str]:
 
 
 class Workload:
-    """One workload this program made: its name, a client bound to its key, and `end()`."""
+    """One workload this program made: its name, a client bound to its key, and `end()`.
+
+    Its models are asked through `client`, video jobs among them: `w.client.create_video(...)`,
+    `wait_for_video()`, `video_content()`, `delete_video()`. A job runs on the workload's own machines
+    alone and waits, `queued`, for as long as the workload runs; `job.waiting` says what for."""
 
     def __init__(self, provisioner: "WorkloadProvisioner", name: str, key: str, answer: dict,
                  client: PoolClient, cert_dir: Optional[Path]):
@@ -81,6 +85,7 @@ class Workload:
         self.client = client
         self._cert_dir = cert_dir
         self.ended = False
+        self._closed = False
 
     @property
     def base_url(self) -> str:
@@ -92,6 +97,10 @@ class Workload:
         return list(self.answer.get("models") or [self.answer.get("model")])
 
     def state(self) -> dict:
+        """How it stands: `state`, its hosts and budgets, `machines` — for each model, `code`
+        (`ready`, `machine_starting`, `no_machine_available`, `renting_stopped`) and `since` when — and
+        `ending`, once it is over: `code` says why (`workload_ended`, `workload_time_up`,
+        `workload_cap_reached`)."""
         return self._provisioner._get(f"/pool/provisioning/workloads/{self.name}")
 
     def hosted_budget(self) -> Optional[dict]:
@@ -143,16 +152,26 @@ class Workload:
                 raise PoolError(f"workload {self.name} was not serving within {timeout_s:g}s")
             time.sleep(poll_s)
 
-    def end(self) -> None:
-        if self.ended:
-            return
-        self.ended = True
+    def end(self, *, keep_client: bool = False) -> None:
+        """End it: its unfinished jobs fail, `workload_ended`, and its machines go. With `keep_client`
+        the client stays open, to fetch and remove the clips it finished — until each expires — and
+        start nothing; `close()`, another `end()` or leaving the `with` block closes it."""
         try:
-            self._provisioner._post(f"/pool/provisioning/workloads/{self.name}/end", {})
+            if not self.ended:
+                self._provisioner._post(f"/pool/provisioning/workloads/{self.name}/end", {})
+                self.ended = True
         finally:
-            self.client.close()
-            if self._cert_dir is not None:
-                shutil.rmtree(self._cert_dir, ignore_errors=True)
+            if not keep_client:
+                self.close()
+
+    def close(self) -> None:
+        """Close its client and remove its certificate. The workload itself, if not ended, runs on."""
+        if self._closed:
+            return
+        self._closed = True
+        self.client.close()
+        if self._cert_dir is not None:
+            shutil.rmtree(self._cert_dir, ignore_errors=True)
 
     def __enter__(self) -> "Workload":
         return self
@@ -242,7 +261,8 @@ class WorkloadProvisioner:
         """One model — `model`, `latency_s`, `parallel`, and optionally `max_run_s` — or several, each
         with its own target: `models={"chat": {"latency_s": 20, "parallel": 16, "max_run_s": 120},
         "embed": {...}}` (D118). `parallel` 0 is a model served by hosted APIs alone, which needs no
-        `latency_s` (D165). `max_run_s` is the longest one run of the model may take before the pool
+        `latency_s` (D165); nor does a model that only makes clips. Any other does, and the pool, which
+        knows which is which, refuses it without. `max_run_s` is the longest one run of the model may take before the pool
         stops it and answers `504 run_limit_exceeded` (D314): seconds, or "unlimited"; unset, none."""
         if (model is None) == (models is None):
             raise ValueError("name one model, or several with models= — not both, not neither")
@@ -250,8 +270,8 @@ class WorkloadProvisioner:
             raise ValueError("with models=, give each model its own max_run_s inside models")
 
         def target(name: str, latency: Any, answers: Any, longest: Any) -> dict[str, Any]:
-            if answers is None or (latency is None and answers != 0):
-                raise ValueError(f"{name!r} needs parallel, and latency_s unless parallel is 0 (hosted APIs alone)")
+            if answers is None:
+                raise ValueError(f"{name!r} needs parallel (0: hosted APIs alone)")
             entry: dict[str, Any] = {"model": name, "parallel": answers}
             if latency is not None:
                 entry["latency_s"] = latency
@@ -325,6 +345,9 @@ class WorkloadProvisioner:
         it, and it needs a hosted burst; a model no machine can run (a closed model) is always
         asked for this way. A workload whose every model is so rents nothing: it takes no
         `max_spend`, and serves from the start.
+
+        A model that only makes clips needs no `latency_s`; its `parallel` is how many clips are made at
+        once, one on each machine.
 
         `profile=` names one of the pool's model profiles: its hosts are bought as that profile,
         fetching its builds and running its engine — how a model the pool's default engine has no

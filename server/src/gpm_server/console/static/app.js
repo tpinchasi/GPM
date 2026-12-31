@@ -6508,6 +6508,8 @@ function keyPanel() {
 function latencyCell(w) {
   const answers = w.answers || {};
   const byModel = Object.entries(answers.by_model || {});
+  // Models that only make clips have no latency target (D394).
+  if (byModel.length > 1 ? byModel.every(([, a]) => !a.latency_s) : !w.latency_s) return el("td", { class: "num" }, "—");
   if (byModel.length > 1) {
     // One line per model, against its own target (D118).
     return el("td", { class: "num" }, ...byModel.map(([model, a]) => {
@@ -6515,7 +6517,7 @@ function latencyCell(w) {
       const said = !a.count ? "no answers yet" : a.count < 20 ? `too few (${a.count})` : `${a.p95_s.toFixed(1)} s`;
       // Said in words, not only in colour.
       return el("div", { class: over ? "error" : "" }, `${model}: ${said}`,
-        el("span", { class: over ? "" : "muted" }, ` of ${a.latency_s} s target${over ? " — over" : ""}`));
+        el("span", { class: over ? "" : "muted" }, a.latency_s ? ` of ${a.latency_s} s target${over ? " — over" : ""}` : ""));
     }));
   }
   if (!answers.count) return el("td", { class: "num" }, "—", el("div", { class: "muted" }, `target ${w.latency_s} s`));
@@ -6643,7 +6645,7 @@ function workloadDetail(w) {
         el("div", { class: "k" }, "models"),
         el("div", {}, ...(w.targets || []).map((t) => {
           const share = (w.answers?.by_model || {})[t.model]?.cap_per_host;
-          return el("div", {}, `${t.model}: ${t.parallel} answers at once in all, p95 within ${t.latency_s} s`
+          return el("div", {}, `${t.model}: ${t.parallel} answers at once in all${t.latency_s ? `, p95 within ${t.latency_s} s` : ""}`
             + (share ? `; at most ${share} per host` : "")
             + (t.max_run_s !== undefined && t.max_run_s !== null ? `; a run ended past ${t.max_run_s} s` : ""));
         })),
@@ -7628,8 +7630,8 @@ function videoStore(store, settings, jobs) {
     el("div", { class: `burn${used >= 0.9 ? " bad" : used >= 0.7 ? " warn" : ""}` }, el("div", { style: `width:${(used * 100).toFixed(1)}%` })),
     el("p", { class: "muted small-text" },
       `A finished job and its clip are kept ${videoSpan(settings.keep_s)} from when it finished, fetched or not; a job lost with its machine `
-      + `is run again, up to ${settings.max_attempts} times in all, and waits at most ${videoSpan(settings.max_queued_s)} for a machine. `
-      + `Each key has at most ${settings.max_jobs_per_key} jobs queued or running and ${settings.max_clips_per_key} clips kept; a clip is at most `
+      + `is run again, up to ${settings.max_attempts} times in all, and waits at most ${videoSpan(settings.max_queued_s)} for a machine — a workload's job, as long as its workload runs. `
+      + `Each key has at most ${settings.max_jobs_per_key} jobs queued or running and ${settings.max_clips_per_key} clips kept, each workload ${settings.max_jobs_per_workload} and ${settings.max_clips_per_workload}; a clip is at most `
       + `${settings.max_clip_mb} MB, and a router runs at most ${settings.max_running} jobs at once. Once the store is full, new jobs are refused: `
       + "nothing kept is removed to make room. Settings are in the configuration (pool.videos)."));
 }

@@ -555,12 +555,14 @@ def test_the_operator_sees_jobs_and_storage_and_removes_them(monkeypatch):
             assert client.get(f"/v1/videos/{job['id']}").status_code == 404
 
 
-def test_a_workload_or_provisioning_key_reaches_no_job_path_in_this_release():
+def test_who_reaches_the_job_paths():
     from gpm_server.router.app import Identity, _video_caller_refused
 
-    assert _video_caller_refused(Identity(workload="w"), None).status_code == 403
+    assert _video_caller_refused(Identity(workload="w"), None) is None  # its own jobs (D394)
+    assert _video_caller_refused(Identity(workload="w"), "w") is None
+    assert _video_caller_refused(Identity(workload="w"), "another").status_code == 403
     assert _video_caller_refused(Identity(provisioner="p"), None).status_code == 403
-    assert _video_caller_refused(Identity(), "w").status_code == 403, "nor at a workload's own address"
+    assert _video_caller_refused(Identity(), "w").status_code == 403, "nor an app key at a workload's address"
     assert _video_caller_refused(Identity(app="an-app"), None) is None
     assert _video_caller_refused(Identity(), None) is None
 

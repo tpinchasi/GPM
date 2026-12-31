@@ -789,6 +789,18 @@ _ADDED_COLUMNS = {
         # Each model's longest run in seconds (D314), `{model: seconds}`; NULL: none has one. A
         # column of its own, not in `targets`, which a version before reads by every key it holds.
         ("run_limits", "TEXT"),
+        # Why it is over (D394), JSON `{code, at, message}`, written in the transaction that
+        # fails its unfinished video jobs with that code; NULL while it runs, and for one ended before.
+        ("ending", "TEXT"),
+        # What the machines of each of its models are doing, as the supervisor's last pass left them
+        # (D394): JSON `{model: {code, since, message}}`. NULL until its first pass.
+        ("machines", "TEXT"),
+    ],
+    "workload_keys": [
+        # The public half of the pair a clip of the workload is sealed to besides the key that
+        # started it (D394), so a key minted later opens it too. NULL: a key a program made — the
+        # pool never held it, and never rotates it — or one minted before.
+        ("clip_key", "BLOB"),
     ],
     "plan_rules": [
         # A rule's steady switch in force (S19 stage 5b): what the rules want, and where steady is
@@ -849,6 +861,12 @@ _ADDED_COLUMNS = {
         # the jobs the pool keeps — a unique index below — so an app that lost the answer to its
         # start finds the job by it. NULL: none sent, or let go with a job past its time.
         ("client_ref", "TEXT"),
+        # The workload whose key started it (D394): run on that workload's own machines alone, and
+        # its `owner` is the workload's, not one key's. NULL: the shared workload's, every job before.
+        ("workload", "TEXT"),
+        # Of `attempts`, the runs in a row on `host_id`: given back where the provider took that
+        # machine away. A workload's job alone counts them.
+        ("host_runs", "INTEGER NOT NULL DEFAULT 0"),
     ],
     "host_counters": [
         # Of `busy`, how many serve a workload's request on a lent host (D115): load the shared
@@ -892,6 +910,9 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     # same one at once cannot both be written.
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS video_jobs_client_ref ON video_jobs (owner, client_ref) "
                  "WHERE client_ref IS NOT NULL")
+    # A workload's jobs, looked over each second by the runner and each pass by the supervisor (D394).
+    conn.execute("CREATE INDEX IF NOT EXISTS video_jobs_workload ON video_jobs (workload, status) "
+                 "WHERE workload IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS request_log_budget_spent ON request_log (workload, budget_limit, ts) "
                  "WHERE reason = 'hosted_budget_spent'")
 

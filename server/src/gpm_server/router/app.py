@@ -291,15 +291,25 @@ async def _who(state: RouterState, request: Request) -> Optional[Identity]:
 
 
 def _video_caller_refused(who: Identity, named: Optional[str]) -> Optional[JSONResponse]:
-    """Why this caller may not reach the video job paths, or None (S25 stage 1): an app key's — the
-    configured one or a named one. A workload's key is refused in this release: its jobs would
-    run on its own hosts, under its own plan, which the job runner does not follow yet."""
+    """Why this caller may not reach the video job paths, or None: an app key at `/v1/videos`, or a
+    workload's key there or under its own `/w/<name>` (D394)."""
     if who.provisioner is not None:
         return _error(403, "forbidden", "provisioning_key", "a provisioning key creates workloads; it starts no job")
-    if who.workload is not None or named is not None:
-        return _error(403, "forbidden", "workload_key",
-                      "video jobs are the shared pool's in this release: start them with an app key, at /v1/videos")
+    if named is not None and named != who.workload:
+        return _error(403, "forbidden", "wrong_workload", f"this key is not for workload {named!r}")
     return None
+
+
+def _certificate_refused(state: RouterState, request: Request, workload: Optional[str]) -> Optional[JSONResponse]:
+    """Refused where the workload is reached with its client certificate and this connection did not
+    present it (D117)."""
+    spec = state.registry.workloads.get(workload) if workload is not None else None
+    if spec is None or _peer_certificate_matches(request, spec.cert_fingerprint):
+        return None
+    return _error(
+        403, "forbidden", "client_certificate_required",
+        f"workload {workload!r} is reached with its client certificate; this connection did not present it",
+    )
 
 
 def _no_capacity(reason: str, detail: Optional[str] = None, provider: Optional[dict[str, Any]] = None, *,
@@ -1218,7 +1228,7 @@ def create_app(
         if who.provisioner is not None:
             return _error(403, "forbidden", "provisioning_key", "a provisioning key asks for workloads; it reads no pool")
         if who.workload is not None:
-            return _workload_status(who.workload)
+            return await _workload_status(who.workload)
         hosts = []
         for host in state.hosts:
             if host.workload is not None:
@@ -1628,6 +1638,7 @@ def create_app(
             "hosts_ready": sum(1 for h in mine if h.state is HostState.READY), "hosts": len(mine),
             "policy": workload.policy,
             "budgets": _budgets_of(name),
+            **await asyncio.to_thread(_machines_and_ending, name),
         }, headers={"X-GPM-Contract": CONTRACT_VERSION})
 
     @app.post("/pool/provisioning/workloads/{name}/policy")
@@ -1687,7 +1698,25 @@ def create_app(
             "max_redispatch": state.config.pool.delivery.max_redispatch,
         }
 
-    def _workload_status(name: str) -> Response:
+    def _machines_and_ending(name: str) -> dict[str, Any]:
+        """What each of a workload's models' machines are doing, and why it is over (D394), in words a
+        program can act on, from the workload's row as the supervisor last wrote it: `machines`, a list
+        of `{model, code, since, message}` — the codes a queued video job's `waiting` says, or `ready` —
+        and `ending`, `{code, at, message}`, None while it runs. Off the event loop."""
+        workload = state.registry.workloads.get(name)
+        told, ending = state.registry.workload_store.told(name)
+        now, models = _workload_now(name)
+        if ending is None and now not in ("preparing", "serving") and workload is not None:
+            # Its hours are past, and the supervisor has not looked since; or one ended before this was kept.
+            over = workload.ends_at is not None and workload.ends_at <= time.time() and workload.ended_at is None
+            ending = {"code": video_jobs.WORKLOAD_TIME_UP if over else video_jobs.WORKLOAD_ENDED,
+                      "at": workload.ends_at if over else workload.updated_at, "message": None}
+        machines = [] if ending is not None or workload is None or not workload.on_machines else [
+            video_jobs.machine_said(m, told.get(m), workload.created_at) for m in models if not _hosted_alone(name, m)]
+        return {"machines": machines,
+                "ending": {**ending, "at": int(ending["at"])} if ending is not None else None}
+
+    async def _workload_status(name: str) -> Response:
         """One workload's view, for its own key: its hosts, its state, whether it is borrowing
         — never the rest of the pool (workloads.md §3)."""
         workload_state, models = _workload_now(name)
@@ -1711,6 +1740,7 @@ def create_app(
         own = {m for m in models if any(h.workload == name and _takes_now(h, m) for h in state.hosts)}
         alone = {m for m in models if _hosted_alone(name, m)}
         lent = set(waiting_for if borrowing else [])
+        said = await asyncio.to_thread(_machines_and_ending, name)
 
         def serves_now(model: str) -> bool:
             # Its own ready machine holds it; while it borrows, a ready one of the shared
@@ -1753,6 +1783,7 @@ def create_app(
                      "workers": {"total": h.total_workers, "busy": h.busy}}
                     for h in mine
                 ],
+                **said,
             },
             headers={"X-GPM-Contract": CONTRACT_VERSION},
         )
@@ -1764,7 +1795,7 @@ def create_app(
             return _error(401, "unauthorized", detail="missing or invalid app key")
         if who.workload != name:
             return _error(403, "forbidden", "wrong_workload", "this key is not for that workload")
-        return _workload_status(name)
+        return await _workload_status(name)
 
     @app.get("/pool/directory")
     async def pool_directory(request: Request, q: Optional[str] = None) -> Response:
@@ -1930,32 +1961,44 @@ def create_app(
 
     # --- video jobs (S25, D256): started on POST /v1/videos, through `_inference` ---
 
-    async def _video_caller(request: Request) -> tuple[Optional[Response], str]:
-        """The key a request to a job's paths presents, or why it reaches nothing there."""
+    def _caller_of(who: Identity, token: str) -> videos.Caller:
+        return videos.Caller(token=token, app=who.app, workload=state.registry.workloads.get(who.workload)
+                             if who.workload is not None else None)
+
+    async def _video_caller(request: Request, name: Optional[str]) -> tuple[Optional[Response], Any]:
+        """Whose jobs a request to a job's paths reaches, or why it reaches none. A workload that is
+        over is not refused here (D394): what it finished is read and removed until it expires."""
         who = await _who(state, request)
         if who is None:
-            return _error(401, "unauthorized", detail="missing or invalid app key"), ""
-        return _video_caller_refused(who, None), _token(request)
+            return _error(401, "unauthorized", detail="missing or invalid app key"), None
+        refused = _video_caller_refused(who, name) or _certificate_refused(state, request, who.workload)
+        if refused is None and who.workload is not None and who.workload not in state.registry.workloads:
+            refused = videos.workload_over(who.workload)
+        return refused, None if refused is not None else _caller_of(who, _token(request))
 
     @app.get("/v1/videos")
+    @app.get("/w/{name}/v1/videos")
     async def list_videos(request: Request) -> Response:
-        refused, token = await _video_caller(request)
-        return refused or await videos.listing(state, token, request.query_params.getlist("client_ref"))
+        refused, caller = await _video_caller(request, request.path_params.get("name"))
+        return refused or await videos.listing(state, caller, request.query_params.getlist("client_ref"))
 
     @app.get("/v1/videos/{video_id}")
+    @app.get("/w/{name}/v1/videos/{video_id}")
     async def video_status(request: Request, video_id: str) -> Response:
-        refused, token = await _video_caller(request)
-        return refused or await videos.status(state, token, video_id)
+        refused, caller = await _video_caller(request, request.path_params.get("name"))
+        return refused or await videos.status(state, caller, video_id)
 
     @app.get("/v1/videos/{video_id}/content")
+    @app.get("/w/{name}/v1/videos/{video_id}/content")
     async def video_content(request: Request, video_id: str, variant: Optional[str] = None) -> Response:
-        refused, token = await _video_caller(request)
-        return refused or await videos.content(state, token, video_id, variant, video_runner.fetching)
+        refused, caller = await _video_caller(request, request.path_params.get("name"))
+        return refused or await videos.content(state, caller, video_id, variant, video_runner.fetching)
 
     @app.delete("/v1/videos/{video_id}")
+    @app.delete("/w/{name}/v1/videos/{video_id}")
     async def delete_video(request: Request, video_id: str) -> Response:
-        refused, token = await _video_caller(request)
-        return refused or await videos.delete(state, token, video_id)
+        refused, caller = await _video_caller(request, request.path_params.get("name"))
+        return refused or await videos.delete(state, caller, video_id)
 
     @app.post("/{full_path:path}")
     async def inference(request: Request, full_path: str) -> Response:
@@ -2075,13 +2118,15 @@ def create_app(
         if path == video_jobs.PATH:
             # A clip is a job, written down and answered at once (S25, D256): never a request
             # the router holds a worker for while the app waits.
-            refused = _video_caller_refused(who, named)
+            refused = _video_caller_refused(who, named) or _certificate_refused(state, request, who.workload)
             if refused is not None:
                 return refused
+            if who.workload is not None and _workload_now(who.workload)[0] not in ("preparing", "serving"):
+                return videos.workload_over(who.workload)
             if bad_tag is not None:
                 return _error(400, "bad_request", "invalid_field", bad_tag)
             lenient = (request.headers.get("x-gpm-unsupported") or "").strip().lower() == "drop"
-            return await videos.create(state, _token(request), who.app, request.headers.get("content-type", ""),
+            return await videos.create(state, _caller_of(who, _token(request)), request.headers.get("content-type", ""),
                                        body, lenient, video_runner.fetching, tag=tag)
         if named is not None and named != who.workload:
             # A client pointed at one workload with another's key fails loudly, rather than
@@ -2090,12 +2135,9 @@ def create_app(
         workload_state, workload_models = (None, ())
         if who.workload is not None:
             workload_state, workload_models = _workload_now(who.workload)
-            spec = state.registry.workloads.get(who.workload)
-            if spec is not None and not _peer_certificate_matches(request, spec.cert_fingerprint):
-                return _error(
-                    403, "forbidden", "client_certificate_required",
-                    f"workload {who.workload!r} is reached with its client certificate; this connection did not present it",
-                )
+            uncertified = _certificate_refused(state, request, who.workload)
+            if uncertified is not None:
+                return uncertified
             if workload_state not in ("preparing", "serving"):
                 return _error(
                     503, "workload_ended", "workload_ended",

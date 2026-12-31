@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 
 from gpm_agent import volume as model_volume
 
-from .. import agentpkg, download_speed, history
+from .. import agentpkg, download_speed, history, video_jobs
 from .. import workloads as workload_math
 from ..architectures import refusal_words
 from ..config import (
@@ -1086,6 +1086,9 @@ class Fleet:
         self.units: dict[tuple, Unit] = {(None, None): Unit()}
         #: The workloads that are not over, as the supervisor read them this pass.
         self.workloads: dict[str, Any] = {}
+        #: Told a workload (None: the shared one) and why, as its lease is closed at a limit and before
+        #: its machines go (D394). The supervisor's to set.
+        self.lease_closed: Callable[[Optional[str], str], None] = lambda workload, reason: None
         #: Workloads whose plan's rules in force keep their rented burst out (S19, D200): it is
         #: not rented, and its hosts drain, as a burst the policy no longer has.
         self.bursts_held_back: set[str] = set()
@@ -1903,7 +1906,7 @@ class Fleet:
                 if host.workload is not None:
                     await self.destroy(host, "its workload's lease is no longer open")
                 continue
-            if host.state != "ready":
+            if host.state != "ready" or self.makes_only_clips(host):
                 # Serving nothing — still coming up, or being re-verified after a restart — so
                 # there is nothing to finish: draining would only bill for longer.
                 await self.destroy(host, "its lease is no longer open")
@@ -1950,6 +1953,7 @@ class Fleet:
                 lease_id=lease.lease_id,
             )
             self.leases.close(lease.lease_id, "dollar cap reached")
+            self.lease_closed(lease.workload, "dollar cap reached")
             await self.release_lease(lease, "dollar cap reached")
             return True
 
@@ -1961,6 +1965,7 @@ class Fleet:
                 lease_id=lease.lease_id,
             )
             self.leases.close(lease.lease_id, "time limit reached")
+            self.lease_closed(lease.workload, "time limit reached")
             await self.release_lease(lease, "time limit reached")
             return True
         return False
@@ -1968,9 +1973,25 @@ class Fleet:
     async def release_lease(self, lease: Lease, reason: str) -> None:
         for host in list(self.hosts.values()):
             if host.lease_id == lease.lease_id:
+                if self.makes_only_clips(host):
+                    await self.destroy(host, reason)
+                    continue
                 # Not destroyed outright: a lease ending is not a reason to drop the requests
                 # already running on its host (D53).
                 await self.drain(host, reason)
+
+    def makes_only_clips(self, host: RentedHost) -> bool:
+        """A workload's machine whose every model makes clips and nothing else (D394). Its workload
+        over, its jobs have failed and a clip under way could never be kept: nothing is left to drain
+        (D53), and it is destroyed at once."""
+        return host.workload is not None and bool(host.models) and all(
+            self.config.makes_only_clips(model, host.builds.get(model)) for model in host.models)
+
+    def _taken_from_its_job(self, host: RentedHost) -> None:
+        """A workload's machine going from under the clip it was making, by no fault of the job's: it is
+        queued again at once with its attempts as they were (D394)."""
+        if host.workload is not None:
+            video_jobs.VideoJobs(self.leases.db).machine_taken(host.workload, host.host_id)
 
     # --- a host that is bad value (D75) ---
 
@@ -2080,6 +2101,7 @@ class Fleet:
                 )
 
     async def _end_drain(self, host: RentedHost, reason: str) -> None:
+        self._taken_from_its_job(host)  # one it did not finish: the drain was never its doing
         if host.drain_then == "park":
             await self.park(host, reason)
         else:
@@ -2356,6 +2378,8 @@ class Fleet:
             return chosen.workers_per_host, f"{why}; its group's split: {split} at once"
         model = chosen.models[0] if chosen is not None else spec.model
         target = spec.target(model) or spec.targets[0]
+        if self.config.makes_only_clips(model, (chosen.builds if chosen else spec.builds).get(model)):
+            return 1, f"{why}; a machine makes one clip at a time"
         at = self.model_at_latency(offer.hardware, (chosen.builds if chosen else spec.builds).get(model) or model,
                                    target.latency_s, ceiling=workers)
         if at.workers is not None and at.workers < workers:
@@ -2375,6 +2399,9 @@ class Fleet:
         card_workers, _ = self._workers_for_card(offer)
         found = {}
         for model in models:
+            if self.config.makes_only_clips(model, builds.get(model)):
+                found[model] = 1  # one clip at a time on a machine, whatever its card (D394)
+                continue
             target = spec.target(model)
             latency = target.latency_s if target is not None else spec.latency_s
             at = self.model_at_latency(offer.hardware, builds.get(model) or model, latency, ceiling=card_workers)
@@ -5978,6 +6005,7 @@ class Fleet:
                 estimated = host.estimate(gone_at)
                 host.released = True
                 self.hosts.pop(host.host_id, None)
+                self._taken_from_its_job(host)
                 self._end_prepare_lease(host, "no longer exists at the provider")
                 self._after_release(host, estimated, gone_at)
                 continue
@@ -6012,6 +6040,7 @@ class Fleet:
                 # Stopped because the pool parked it. Read as an eviction, it would be re-bid
                 # and restarted the moment it was parked (D64).
                 continue
+            self._taken_from_its_job(host)
             if host.rebid_at is not None and time.time() - host.rebid_at < self.REBID_GRACE_S:
                 # Stopped because the provider has not yet restarted it after the pool's own
                 # re-bid — one pass is not long enough. Found live: sixteen seconds after a

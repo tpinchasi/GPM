@@ -523,7 +523,7 @@ def _say_plan(plan: dict) -> None:
     def at_once(target: dict) -> str:
         latency = target.get("latency_s")
         longest = target.get("max_run_s")
-        return (f"{target['parallel']} at once" + (f", {latency:g}s p95" if latency is not None else "")
+        return (f"{target['parallel']} at once" + (f", {latency:g}s p95" if latency else "")
                 + (f", a run ended past {longest:g}s" if longest is not None else ""))
 
     if len(models) > 1:
@@ -667,10 +667,12 @@ def _workload(args: argparse.Namespace) -> int:
                 bursts.pop(kind, None)
         return _control(args, "POST", f"/pool/workloads/{name}/policy", {"bursts": bursts})
     if args.action in ("plan", "create"):
-        models, latencies, parallels = args.model or [], args.latency or [], args.parallel or []
+        models, parallels = args.model or [], args.parallel or []
+        latencies = args.latency or [None] * len(models)  # none given: the pool refuses it where one is needed (D394)
         if not name or not models or args.hours is None or not (len(models) == len(latencies) == len(parallels)):
             print("give a name, --hours, and for each model --model, --latency and --parallel "
-                  "(repeat the three for several models)", file=sys.stderr)
+                  "(repeat the three for several models; a model that only makes clips needs no --latency)",
+                  file=sys.stderr)
             return 2
         # Each model's longest run (D314), in step with --model where given at all: every model
         # names its own, `unlimited` for one that has none.
@@ -1046,7 +1048,7 @@ def main(argv: list[str] | None = None) -> int:
     # Repeated in step for several models (D118): --model a --latency 20 --parallel 8 --model b ...
     workload.add_argument("--model", action="append", default=None, help="a model it serves; repeat for several")
     workload.add_argument("--latency", type=float, action="append", default=None,
-                          help="that model's whole answer at p95, in seconds")
+                          help="that model's whole answer at p95, in seconds; not needed for models that only make clips")
     workload.add_argument("--parallel", type=int, action="append", default=None, help="that model's answers at once")
     workload.add_argument("--max-run", action="append", default=None, metavar="SECONDS|unlimited",
                           help="that model's longest run: past it the pool stops it and answers 504 (D314); "

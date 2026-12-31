@@ -15,6 +15,11 @@ failed naming why. A router that stops gives its jobs back as it goes; one that 
 by another, which queues them again. The app deleting its job takes it from the runner, which closes
 the engine's connection — the engine stops between steps (D216).
 
+**A workload's jobs** (D394) are run on that workload's own machines alone — one at a time on each — and
+belong to the workload, whichever of its keys started them. They are claimed only when such a machine
+has nothing in hand, so they wait `queued`, untried, for as long as the workload lives; what they wait
+for is said on them. When the workload is over they are failed with why, in one transaction with it.
+
 A model whose clips a hosted API makes (D340) is run by `hosted_videos` instead: started at
 the provider with a worker held only to start it, then read there by its operation's name.
 """
@@ -41,6 +46,7 @@ from ..config import PYTORCH_ENGINE
 from ..contract import CONTRACT_VERSION
 from ..db import RequestRecord
 from ..engines import GUIDANCE, NO_SOUND, SOURCE_VIDEO, SPEECH_TRACK, VIDEO, kinds_of
+from ..models import HostState
 from . import hosted_videos
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
 
@@ -58,6 +64,9 @@ WAIT_FOR_WORKER_S = 30.0
 RETRY_AFTER_NO_MACHINE_S = 10.0
 #: How soon a job lost with its host is tried again.
 RETRY_AFTER_LOST_S = 5.0
+#: How soon a workload's is (D394), and how long the machine it was lost on is passed over: long
+#: enough for the supervisor to say whether the provider took it away, which gives its runs back.
+WORKLOAD_RETRY_AFTER_LOST_S = 30.0
 #: A runner that has not said it is alive for this long — or ten of its looks, if longer — is
 #: taken to be gone, and its jobs queued again.
 STALE_AFTER_S = 30.0
@@ -80,6 +89,8 @@ RUN_MARGIN_S = 60.0
 RUN_LIMIT_HEADER = "x-gpm-run-limit-s"
 #: The most jobs a list answers with: a key never has more than its limits allow.
 LIST_LIMIT = 100
+#: ... and with a workload's (D394), whose limits are its own.
+WORKLOAD_LIST_LIMIT = 1000
 #: The most clips opened at once by one router: each is held whole in memory while it is opened.
 MOST_FETCHES = 4
 #: A dropped field's name, as `X-GPM-Dropped` may carry it; any other name is only counted.
@@ -125,11 +136,59 @@ def video_engines(state: Any) -> frozenset[str]:
 # --- the app's side ---
 
 
+@dataclasses.dataclass(frozen=True)
+class Caller:
+    """Whose jobs a request reaches (D394): a shared key's own, or its workload's."""
+
+    token: str
+    app: Optional[str] = None
+    #: The workload its key is of (`workload_store.Workload`); None, a key of the shared workload.
+    workload: Optional[Any] = None
+
+    @property
+    def owner(self) -> str:
+        return (video_jobs.owner_of(self.token) if self.workload is None
+                else video_jobs.owner_of_workload(self.workload.lease_id))
+
+    @property
+    def name(self) -> Optional[str]:
+        return self.workload.name if self.workload is not None else None
+
+
+def _objects(state: Any, caller: Caller, rows: Sequence[Any]) -> list[dict[str, Any]]:
+    """Jobs as they are answered, a workload's queued ones with what they wait for (D394), read with
+    them from the workload's row. Off the event loop."""
+    if caller.workload is None or not any(r["status"] == video_jobs.QUEUED for r in rows):
+        return [video_jobs.video_object(r) for r in rows]
+    machines, _ = state.registry.workload_store.told(caller.workload.name)
+    return [video_jobs.video_object(r, video_jobs.waiting_of(r, machines, caller.workload.created_at)) for r in rows]
+
+
+def workload_over(name: str) -> JSONResponse:
+    return _error(503, "workload_ended", "workload_ended",
+                  f"workload {name!r} has ended: it starts nothing more. The clips it finished are fetched and "
+                  "removed with this key until they expire.")
+
+
+def _not_the_workloads(state: Any, workload: Any, model: str) -> Optional[JSONResponse]:
+    """Why a workload's key may not start a job for `model` (D394), or None: it is none of the
+    workload's models, or one no machine rented for the workload runs."""
+    own = next((m for m in workload.models if model in (m, workload.builds.get(m))), None)
+    if own is None:
+        return _error(404, "model_not_in_pool", "model_not_in_pool",
+                      f"{model!r} is not one of this workload's models: {', '.join(workload.models)}")
+    if workload.hosted_alone(own) or not workload.rents_base:
+        return _error(400, "bad_request", "kind_not_served",
+                      f"no machine is rented for {own!r} in this workload, and a workload's clips are made on its own "
+                      "rented machines alone")
+    return None
+
+
 #: What a refusal of a job's request is called, by its status.
 _REFUSED_AS = {403: "forbidden", 404: "not_found", 409: "conflict", 410: "gone"}
 
 
-async def create(state: Any, token: str, app: Optional[str], content_type: str, body: bytes,
+async def create(state: Any, caller: Caller, content_type: str, body: bytes,
                  lenient: bool, fetching: Optional[asyncio.Semaphore] = None, *, tag: Optional[str] = None) -> Response:
     """`POST /v1/videos`: read once, held to every bound, written down queued — or refused, with
     nothing written. The job's key pair is derived here, from the key presented, and only its
@@ -138,12 +197,12 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     fetched is — and kept in its row while it may run. `tag`, what the app attributes the job to
     (D370), is kept on its row for every log row of it, its charge's included. A `client_ref`
     (D387) a kept job of this key carries is `409 client_ref_in_use` naming that job, with nothing
-    written."""
+    written. A workload's key starts jobs for that workload's own models alone (D394)."""
     settings = state.config.pool.videos
-    owner = video_jobs.owner_of(token)
+    token, owner, workload = caller.token, caller.owner, caller.name
 
     def limits_of(model: str) -> Optional[hosted_video.Limits]:
-        engine = state.hosted_clips(model)[0]
+        engine = state.hosted_clips(model)[0] if workload is None else None  # never a hosted API's (D394)
         return engine.video_limits() if engine is not None else None
 
     def source_of(job_id: str) -> Optional[video_jobs.SourceClip]:
@@ -159,7 +218,8 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
         # Its frames at its model's own frame rate, where its catalog entry states one (D296); a
         # hosted API's clip within what that API makes (D340).
         asked = await asyncio.to_thread(video_jobs.read_request, content_type, body, settings, lenient=lenient,
-                                        fps_of=state.config.video_fps, limits_of=limits_of, source_of=source_of)
+                                        fps_of=state.config.video_fps, limits_of=limits_of, source_of=source_of,
+                                        speech_off="" if workload is None else settings.speech_driven.why_off(workload))
     except video_jobs.VideoRefused as refused:
         # A speech track where the operator has not turned them on is this key's to be refused (403);
         # a source clip not found, not finished or gone, the key's own to know (D354).
@@ -172,7 +232,11 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
         held = await asyncio.to_thread(video_jobs.VideoJobs(state.db).holding, owner, asked.client_ref)
         if held is not None:
             return _client_ref_in_use(held, asked.client_ref)
-    if not (asked.model in state.config.pool.model_set or state.dispatcher.knows_model(asked.model)):
+    if caller.workload is not None:
+        refused_model = _not_the_workloads(state, caller.workload, asked.model)
+        if refused_model is not None:
+            return refused_model
+    elif not (asked.model in state.config.pool.model_set or state.dispatcher.knows_model(asked.model)):
         return _error(404, "model_not_in_pool", "model_not_in_pool",
                       f"{asked.model!r} is not in this pool's model set; it will not be loaded on demand")
     gives_sound = state.config.video_to_audio(asked.model)
@@ -187,7 +251,7 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     refusal = state.refusal_for(asked.model, VIDEO, asked.carries)
     if refusal is not None:
         return _error(400, "bad_request", refusal[0], refusal[1])
-    hosted_engine, hosted_builds = state.hosted_clips(asked.model)
+    hosted_engine, hosted_builds = state.hosted_clips(asked.model) if workload is None else (None, [])
     # The most a run of it can be charged (D371): a hosted API's clip, the worst case the
     # dearest of its builds would hold; the pool's own machines charge an app nothing.
     cost_max = 0.0
@@ -198,7 +262,8 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
             return refused_here
         cost_max = max(held.total for held in worst)
     elif asked.carries and (refused := refused_now(
-            state, Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)))):
+            state, Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state),
+                        workload=workload))):
         # Every ready machine that holds a build of it says the build takes no picture to start a clip
         # from (D143, D282), or no reference pictures (D284), or draws without guidance (D326),
         # and none the pool could rent would take what it carries: waiting cannot help, so it is
@@ -209,8 +274,8 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
 
     def write(asked: video_jobs.VideoRequest) -> dict[str, Any]:
         public = sealing.public_key(token, job_id)
-        return video_jobs.VideoJobs(state.db).create(job_id, owner, app, asked, public, settings, tag=tag,
-                                                     cost_max_usd=cost_max)
+        return video_jobs.VideoJobs(state.db).create(job_id, owner, caller.app, asked, public, settings, tag=tag,
+                                                     cost_max_usd=cost_max, workload=workload)
 
     try:
         if asked.source_video is None:
@@ -219,20 +284,23 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
             # The key's limits first, counted without the clip: a key at its most is refused before
             # a source is opened for it. Then the clip is held — opened, encoded and written — within
             # one of `fetching`'s places, as a clip fetched is, so at most that many are in memory.
-            await asyncio.to_thread(video_jobs.VideoJobs(state.db).room_for, owner, settings)
+            await asyncio.to_thread(video_jobs.VideoJobs(state.db).room_for, owner, settings,
+                                    workload=workload)
             gate = fetching or asyncio.Semaphore(1)
             async with gate:
-                with_clip = await _with_source_clip(state, token, asked)
+                with_clip = await _with_source_clip(state, caller, asked)
                 if isinstance(with_clip, Response):
                     return with_clip
                 row = await asyncio.to_thread(write, with_clip)
     except video_jobs.ClientRefInUse as in_use:
         return _client_ref_in_use(in_use.video_id, in_use.client_ref)
+    except video_jobs.WorkloadOver:
+        return workload_over(str(workload))
     except video_jobs.JobsFull as full:
         if full.limit == "store":
             return _error(507, "insufficient_storage", "store_full", full.detail)
         return _error(429, "too_many_requests", "video_limit", full.detail, limit=full.limit)
-    answer = _answer(video_jobs.video_object(row), status=202)
+    answer = _answer((await asyncio.to_thread(_objects, state, caller, [row]))[0], status=202)
     if dropped:
         answer.headers["X-GPM-Dropped"] = dropped
     return answer
@@ -251,7 +319,7 @@ def _client_ref_in_use(video_id: str, client_ref: str) -> JSONResponse:
 _FORMATS = {"video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov"}
 
 
-async def _with_source_clip(state: Any, token: str, asked: video_jobs.VideoRequest) -> Any:
+async def _with_source_clip(state: Any, caller: Caller, asked: video_jobs.VideoRequest) -> Any:
     """The job with its source clip in its inputs (D354): opened with the key presented —
     the only key it opens with (D258) — as base64, with its format from the source's row; nothing
     is read from the clip. A clip no longer in the store, or that no longer opens, is
@@ -265,10 +333,10 @@ async def _with_source_clip(state: Any, token: str, asked: video_jobs.VideoReque
         sealed = store.read(source)
         if sealed is None:
             return None
-        row = video_jobs.VideoJobs(state.db).source_for(video_jobs.owner_of(token), source)
+        row = video_jobs.VideoJobs(state.db).source_for(caller.owner, source)
         if row is None:
             return None
-        clip = sealing.open_sealed(token, source, sealed)
+        clip = sealing.open_any(caller.token, source, sealed)
         if len(clip) > most:
             raise _TooLarge(len(clip), most)
         kind = _FORMATS.get(str(row.get("media_type") or "video/mp4"), "mp4")
@@ -277,6 +345,8 @@ async def _with_source_clip(state: Any, token: str, asked: video_jobs.VideoReque
     try:
         found = await asyncio.to_thread(opened)
     except sealing.Unsealable:
+        if caller.workload is not None:
+            return _sealed_to_another(source)
         log.warning("video %s: its clip does not open with its own key; it is removed", source)
         await asyncio.to_thread(store.remove, source)
         found = None
@@ -379,14 +449,22 @@ def _dropped_header(names: tuple[str, ...]) -> str:
     return said[:1000]
 
 
-async def status(state: Any, token: str, job_id: str) -> Response:
-    row = await asyncio.to_thread(video_jobs.VideoJobs(state.db).get_for, video_jobs.owner_of(token), job_id)
+async def status(state: Any, caller: Caller, job_id: str) -> Response:
+    row = await asyncio.to_thread(video_jobs.VideoJobs(state.db).get_for, caller.owner, job_id)
     if row is None:
         return _not_found(job_id)
-    return _answer(video_jobs.video_object(row))
+    return _answer((await asyncio.to_thread(_objects, state, caller, [row]))[0])
 
 
-async def listing(state: Any, token: str, client_ref: Sequence[str] = ()) -> Response:
+def _sealed_to_another(job_id: str) -> JSONResponse:
+    """A workload's clip finished before the key presented was made (D394): the job is the workload's,
+    its clip opens with the key that was in use then. Never removed for it."""
+    return _error(409, "conflict", "video_sealed_to_earlier_key",
+                  f"video job {job_id!r}'s clip was finished before this key was made: it opens only with the workload's "
+                  "earlier key, while that key still works")
+
+
+async def listing(state: Any, caller: Caller, client_ref: Sequence[str] = ()) -> Response:
     """`GET /v1/videos`: this key's jobs, newest first. `?client_ref=` (D387), given once and held
     to its rule, lists only the job of this key's carrying it — none or one."""
     if len(client_ref) > 1:
@@ -395,9 +473,9 @@ async def listing(state: Any, token: str, client_ref: Sequence[str] = ()) -> Res
         reference = video_jobs.client_ref_of(client_ref[0]) if client_ref else None
     except video_jobs.VideoRefused as refused:
         return _error(refused.status, "bad_request", refused.reason, refused.detail)
-    rows = await asyncio.to_thread(video_jobs.VideoJobs(state.db).list_for, video_jobs.owner_of(token), LIST_LIMIT,
-                                   client_ref=reference)
-    return _answer({"object": "list", "data": [video_jobs.video_object(r) for r in rows], "has_more": False})
+    most = LIST_LIMIT if caller.workload is None else WORKLOAD_LIST_LIMIT
+    rows = await asyncio.to_thread(video_jobs.VideoJobs(state.db).list_for, caller.owner, most, client_ref=reference)
+    return _answer({"object": "list", "data": await asyncio.to_thread(_objects, state, caller, rows), "has_more": False})
 
 
 def _not_found(job_id: str) -> JSONResponse:
@@ -406,13 +484,13 @@ def _not_found(job_id: str) -> JSONResponse:
                                                        "or past the time it is kept)")
 
 
-async def content(state: Any, token: str, job_id: str, variant: Optional[str],
+async def content(state: Any, caller: Caller, job_id: str, variant: Optional[str],
                   fetching: Optional[asyncio.Semaphore] = None) -> Response:
     """`GET /v1/videos/{id}/content`: the clip, opened with the key presented — the only key it
     opens with. At most `MOST_FETCHES` are opened at once (`fetching`): each is whole in memory."""
     if variant not in (None, "video"):
         return _error(400, "bad_request", "invalid_field", "`variant` is `video`; no thumbnail or spritesheet is made")
-    row = await asyncio.to_thread(video_jobs.VideoJobs(state.db).get_for, video_jobs.owner_of(token), job_id)
+    row = await asyncio.to_thread(video_jobs.VideoJobs(state.db).get_for, caller.owner, job_id)
     if row is None:
         return _not_found(job_id)
     if row["status"] != video_jobs.COMPLETED:
@@ -424,7 +502,7 @@ async def content(state: Any, token: str, job_id: str, variant: Optional[str],
         sealed = store.read(job_id)
         if sealed is None:
             return None
-        return sealing.open_sealed(token, job_id, sealed)
+        return sealing.open_any(caller.token, job_id, sealed)
 
     gate = fetching or asyncio.Semaphore(1)
     await gate.acquire()
@@ -433,6 +511,8 @@ async def content(state: Any, token: str, job_id: str, variant: Optional[str],
         try:
             clip = await asyncio.to_thread(opened)
         except sealing.Unsealable:
+            if caller.workload is not None:
+                return _sealed_to_another(job_id)
             log.warning("video %s: its clip does not open with its own key; it is removed", job_id)
             await asyncio.to_thread(store.remove, job_id)
             clip = None
@@ -464,11 +544,10 @@ class _HeldResponse(Response):
             self._release()
 
 
-async def delete(state: Any, token: str, job_id: str) -> Response:
+async def delete(state: Any, caller: Caller, job_id: str) -> Response:
     """`DELETE /v1/videos/{id}`: the job removed, whatever its state, and its clip with it."""
     charged: list[float] = []
-    gone = await asyncio.to_thread(video_jobs.VideoJobs(state.db).delete_for, video_jobs.owner_of(token), job_id,
-                                   charged)
+    gone = await asyncio.to_thread(video_jobs.VideoJobs(state.db).delete_for, caller.owner, job_id, charged)
     if not gone:
         return _not_found(job_id)
     for amount in charged:
@@ -523,6 +602,12 @@ class VideoRunner:
         #: rather than `max_running`; and when each hosted host may next be sent a request about them.
         self.hosted: set[str] = set()
         self.pace = hosted_videos.ProviderPace()
+        #: The jobs among `running` that are a workload's (D394), each with the workload and the models
+        #: its machines hold: bounded by those machines, one job each, never by `max_running` — so a
+        #: workload's queue takes no place of the shared workload's, nor of another's.
+        self.for_workload: dict[str, tuple[str, frozenset[str]]] = {}
+        #: A workload's machines a job was just lost on, and until when each is passed over.
+        self.passed_over: dict[str, float] = {}
 
     @property
     def settings(self) -> Any:
@@ -555,6 +640,7 @@ class VideoRunner:
             if task.done():
                 self.running.pop(job_id, None)
                 self.hosted.discard(job_id)
+                self.for_workload.pop(job_id, None)
                 self.stopping.discard(job_id)
             elif job_id not in held and job_id not in self.settling and job_id not in self.stopping:
                 self.stopping.add(job_id)
@@ -567,15 +653,17 @@ class VideoRunner:
             await asyncio.to_thread(self.jobs.give_back, orphans, self.router, settings,
                                     time.time() + RETRY_AFTER_LOST_S)
         await asyncio.to_thread(self.jobs.recover, settings, max(STALE_AFTER_S, 10 * settings.poll_s))
+        await asyncio.to_thread(self.jobs.fail_left_behind, settings)
         if time.monotonic() - self._swept >= SWEEP_EVERY_S:
             self._swept = time.monotonic()
             await asyncio.to_thread(self.sweep)
+        await self._start_workloads_jobs()
         while True:
             # A hosted API's clips and the machines' are counted apart: minutes-long operations at a
             # provider, holding no worker, never take a machine's job's place, nor the reverse.
             hosted_now = len(self.hosted)
             hosted_room = hosted_now < settings.max_hosted_running
-            machine_room = len(self.running) - hosted_now < settings.max_running
+            machine_room = len(self.running) - hosted_now - len(self.for_workload) < settings.max_running
             if not hosted_room and not machine_room:
                 break
             row = await asyncio.to_thread(self.jobs.claim, self.router, None,
@@ -592,6 +680,42 @@ class VideoRunner:
                 self.hosted.add(row["id"])
             self.running[row["id"]] = asyncio.create_task(self._run(row), name=f"video {row['id']}")
 
+    def _idle_machines(self) -> dict[tuple[str, frozenset[str]], int]:
+        """How many more jobs each workload's machines can take now (D394), by workload and the models
+        (and builds) those machines hold: one for each that is ready, and not one a job was just lost
+        on, less the jobs this router is already running there."""
+        now = time.monotonic()
+        self.passed_over = {host_id: until for host_id, until in self.passed_over.items() if until > now}
+        room: dict[tuple[str, frozenset[str]], int] = {}
+        for host in self.state.hosts:
+            if host.workload is None or host.state is not HostState.READY or host.host_id in self.passed_over:
+                continue
+            spec = self.state.registry.workloads.get(host.workload)
+            if spec is None or not spec.rents_base:
+                continue
+            held = frozenset(name for model in spec.models if model in host.variants and not spec.hosted_alone(model)
+                             for name in (model, spec.builds.get(model, model)))
+            if held:
+                room[(host.workload, held)] = room.get((host.workload, held), 0) + 1
+        for at in self.for_workload.values():
+            if at in room:
+                room[at] -= 1
+        return room
+
+    async def _start_workloads_jobs(self) -> None:
+        """Each workload's oldest queued jobs, as many as its own machines have nothing in hand for."""
+        for (workload, held), room in self._idle_machines().items():
+            while room > 0:
+                row = await asyncio.to_thread(self.jobs.claim_for, workload, held, self.router)
+                if row is None:
+                    break
+                if row["id"] in self.running:  # its last run here is still ending, as below
+                    await asyncio.to_thread(self.jobs.unclaim, row["id"], self.router, time.time() + 1.0)
+                    break
+                self.for_workload[row["id"]] = (workload, held)
+                self.running[row["id"]] = asyncio.create_task(self._run(row), name=f"video {row['id']}")
+                room -= 1
+
     def _hosted_models(self) -> frozenset[str]:
         """The names a job may ask for whose clips a hosted API makes: each such model and its builds'
         tags."""
@@ -606,6 +730,8 @@ class VideoRunner:
     def _hosted(self, row: Any) -> bool:
         """Whether a hosted API makes this job's clip: one it started, or one for a model whose clip
         builds are hosted."""
+        if row.get("workload"):
+            return False  # a workload's jobs run on its own machines alone (D394)
         started = row["provider_job"] if "provider_job" in row.keys() else None
         return bool(started) or self.state.hosted_clips(row["model"])[0] is not None
 
@@ -639,6 +765,7 @@ class VideoRunner:
                                 len(pending), SHUTDOWN_S)
             self.running.clear()
             self.hosted.clear()
+            self.for_workload.clear()
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self.jobs.abandon, self.router, self.settings)
         finally:
@@ -664,6 +791,12 @@ class VideoRunner:
         sent = row.pop("request", None) or "{}"
         inputs = await asyncio.to_thread(json.loads, sent)
         state = self.state
+        workload = row.get("workload")
+        if workload is not None and int(row["attempts"] or 0) >= self.settings.max_attempts:
+            # Lost as often as a job is run, on machines that were not taken away (D394).
+            await asyncio.to_thread(self.jobs.fail, job_id, self.router, "host_lost",
+                                    self.jobs.lost_words(int(row["attempts"]), row["error_message"]), self.settings)
+            return
         if self._hosted(row) and inputs.get("sound") is False and not row.get("provider_job"):
             # Accepted for a model its machines made, which a hosted API makes now (D376):
             # the API is asked nothing about sound and its clip has the sound it makes, so the job
@@ -690,10 +823,13 @@ class VideoRunner:
         # What it carries besides text — a picture to start from, reference pictures (D284), guidance
         # (D326) — so it goes only to a build that takes them (D143).
         need = Need(model=row["model"], kind=VIDEO, inputs=video_jobs.carried(inputs), engines=video_engines(state))
+        if workload is not None:
+            # Its own machines, never a lent one or a hosted API's; a machine makes one clip at a time.
+            need = dataclasses.replace(need, workload=workload, cap=1)
         try:
             assignment = await state.dispatcher.acquire(
                 need, request_id=job_id, deadline=time.monotonic() + min(WAIT_FOR_WORKER_S, state.config.pool.queue_timeout_s),
-                exclude=frozenset())
+                exclude=frozenset(self.passed_over) if workload is not None else frozenset())
         except (NoReadyHost, NoEligibleHost, QueueTimeout, BudgetSpent) as nothing:
             refused = refused_now(state, need) if isinstance(nothing, (NoReadyHost, NoEligibleHost)) else None
             if refused is not None:
@@ -718,7 +854,7 @@ class VideoRunner:
                 return
             try:
                 try:
-                    clip, media_type = await self._ask(assignment, job_id, inputs, row["model"])
+                    clip, media_type = await self._ask(assignment, job_id, inputs, row["model"], workload)
                 finally:
                     # Its engine has answered, one way or another: what is left is not cancelled.
                     self.settling.add(job_id)
@@ -728,8 +864,12 @@ class VideoRunner:
             except _Lost as lost:
                 outcome, reason = "redispatched", "host_lost"
                 assignment.host.failures += 1
+                again = RETRY_AFTER_LOST_S
+                if workload is not None:
+                    again = WORKLOAD_RETRY_AFTER_LOST_S
+                    self.passed_over[assignment.host.host_id] = time.monotonic() + again
                 left = await asyncio.to_thread(self.jobs.lost, job_id, self.router, str(lost), self.settings,
-                                               time.time() + RETRY_AFTER_LOST_S)
+                                               time.time() + again)
                 if left == video_jobs.FAILED:
                     outcome = "failed"
                 log.warning("video %s: host %s lost mid-job (%s); the job is %s", job_id, assignment.host.host_id,
@@ -752,13 +892,13 @@ class VideoRunner:
                 with contextlib.suppress(Exception):
                     await state.log.record(RequestRecord(
                         request_id=job_id, outcome=outcome, reason=reason, status_code=status_code,
-                        host_id=assignment.host.host_id, worker_id=assignment.worker.worker_id,
+                        host_id=assignment.host.host_id, worker_id=assignment.worker.worker_id, workload=workload,
                         model_requested=row["model"], model_served=assignment.variant.tag,
                         runtime_class=assignment.variant.runtime_class, kind=VIDEO, app=row["app"], tag=row.get("tag"),
                         latency_ms=(time.monotonic() - started) * 1000, request_bytes=len(sent)))
 
     async def _ask(self, assignment: Assignment, job_id: str, inputs: dict[str, Any],
-                   model: str) -> tuple[bytes, str]:
+                   model: str, workload: Optional[str] = None) -> tuple[bytes, str]:
         """One run of the job on its engine: the build's predict, asked for its steps as they come.
         The clip and its media type; `_Lost` where the host was lost, `_Failed` where the job fails."""
         settings = self.settings
@@ -767,7 +907,8 @@ class VideoRunner:
         # pool's file sets one for the shared workload, whose jobs these are (D314); else the defaults,
         # as before.
         on_host = self.state.host_run_limit(assignment.host, tag)
-        own = on_host if on_host is not None else self.state.shared_run_limit(model)
+        own = on_host if on_host is not None else self.state.shared_run_limit(model) if workload is None \
+            else self.state.run_limit_for(workload, model)  # the workload's own for its model (D394)
         run_s = run_seconds(assignment.variant, settings, own)
         steps = self.state.steps_of(tag)
         if steps is not None and inputs.get("steps") is None:
@@ -817,6 +958,7 @@ class VideoRunner:
                 raise  # not the run's limit: there is none
             whose = (f"its model's max_run_s on host {assignment.host.host_id!r}'s entry (hosts[].models[].max_run_s)"
                      if on_host is not None
+                     else "its model's max_run_s in its workload" if own is not None and workload is not None
                      else "its model's max_run_s in the pool's file" if own is not None
                      else "videos.max_run_s, or its task's own deadline")
             raise _Failed("deadline", f"the clip was not made within {run_s:g} s ({whose}); it was not run "
@@ -952,7 +1094,10 @@ class VideoRunner:
         store = store_for(self.state)
 
         def keep() -> str:
-            sealed = sealing.seal(bytes(row["public_key"]), clip, job_id)
+            to = [bytes(row["public_key"])]
+            if row.get("workload"):  # and to each key the pool minted for the workload (D394)
+                to += self.state.registry.workload_store.clip_keys(row["workload"])
+            sealed = sealing.seal_to_each(to, clip, job_id)
             try:
                 staged = store.stage(job_id, sealed)
             except OSError as exc:

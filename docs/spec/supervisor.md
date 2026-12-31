@@ -530,7 +530,8 @@ refusals in the last minute and the clip jobs `queued` — a job only where ever
 clips and, by its build's catalog entry, takes what the job carries (a picture, guidance: D143,
 D326; what a job carries is read only for a model one of whose builds refuses some of it);
 a model asked for
-that no ready rented machine of the shared workload serves is rented for. Nothing passes between
+that no ready rented machine of the shared workload serves is rented for — a workload's own clip
+jobs ask it for nothing (D394). Nothing passes between
 the two processes but those rows.
 
 A machine is rented for such a model when all of these hold:
@@ -1056,7 +1057,7 @@ host of a kind its demand no longer rents is not searched for; it is given up as
 | Still unused `destroy_idle_minutes` (5) after its last request | destroy. Unset, this limit follows `idle_minutes` at the same ratio |
 | Load returns while a host is paused | it is restarted **at once** — no scale-up window, since a restart buys no download |
 | Overflow gone for 600 s | same, one host at a time. Deliberately slower than the 120 s scale-up, so capacity does not flap. Not a host alone serving a model only a rented machine serves (§5.2): the overflow says nothing of that model, so it goes only by the idle limits above |
-| Lease closed or expired | drain all rented hosts → destroy |
+| Lease closed or expired | drain all rented hosts → destroy. A workload's machine that only makes clips: destroy, its jobs having failed with the workload (D394, [workloads.md](workloads.md) §15) |
 | Lease budget nearly spent | stop admitting requests to rented hosts while the remaining dollars still cover the drain window, then drain → destroy |
 | Evicted and not worth holding | destroy, so storage stops billing |
 | Unhealthy and quarantine did not clear it | destroy; replace if the overflow remains |

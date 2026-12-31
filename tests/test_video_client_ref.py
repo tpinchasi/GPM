@@ -245,7 +245,7 @@ def test_a_bad_reference_is_refused_before_anything_is_written(monkeypatch):
 def test_a_workloads_path_refuses_a_job_with_a_reference_as_without(monkeypatch):
     with clip_pool(monkeypatch) as pool, pool.client() as client:
         refused = client.post("/w/team/v1/videos", json={"model": "clips", "prompt": "a", "client_ref": "r"})
-        assert (refused.status_code, refused.json()["reason"]) == (403, "workload_key")
+        assert (refused.status_code, refused.json()["reason"]) == (403, "wrong_workload")
         assert pool.database.query("SELECT COUNT(*) AS n FROM video_jobs")[0]["n"] == 0
 
 

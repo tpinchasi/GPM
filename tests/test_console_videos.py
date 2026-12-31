@@ -73,6 +73,7 @@ def test_the_operator_reads_each_job_the_store_and_its_limits_never_what_was_ask
     assert row["clip_bytes"] > len(FAKE_CLIP) and row["attempts"] == 1 and row["expires_at"] > row["finished_at"]
     assert listed["store"] == {"bytes": row["clip_bytes"], "max_bytes": 10_240_000_000}
     assert listed["settings"] == {"keep_s": 86400.0, "max_attempts": 2, "max_jobs_per_key": 4, "max_clips_per_key": 20,
+                                  "max_jobs_per_workload": 50, "max_clips_per_workload": 50,
                                   "max_running": 8, "max_queued_s": 21600.0, "max_clip_mb": 100.0}
     assert "a secret prompt" not in json.dumps(listed) and "request" not in row and "public_key" not in row
     # What "Try a model" fills in and says for a clip: the pool's defaults, its most, how long one is kept.
