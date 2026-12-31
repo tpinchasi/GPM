@@ -1834,6 +1834,9 @@ class StandInServer:
     def running_version(self) -> Optional[str]:
         return self.version
 
+    def unread(self):
+        return False
+
     async def foreign(self) -> bool:
         if self.hold_looks:
             await self.look_gate.wait()

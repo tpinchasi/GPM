@@ -304,7 +304,16 @@ class RentedHost:
     #: Set by a preparation, so idle release does not reap a host that has no traffic *yet*.
     hold_until: Optional[float] = None
     when_ready: str = "join"
+    #: What fetching its models has cost, at its offer's price: every byte seen fetched, as it arrives
+    #: (`note_fetched`), whichever lease paid for it — and how much of it is not its current lease's to
+    #: pay beside `accrued`: settled into that already, or a lease's before (D391).
     download_cost: float = 0.0
+    download_base: float = 0.0
+    #: The most of each model seen fetched, the ones seen whole, and the bytes fetched over again
+    #: after a model seen whole was found gone.
+    fetched: dict[str, int] = dataclasses.field(default_factory=dict)
+    fetched_whole: set[str] = dataclasses.field(default_factory=set)
+    fetched_again: int = 0
     last_request_at: Optional[float] = None
     idle_since: Optional[float] = None
     released: bool = False
@@ -367,15 +376,53 @@ class RentedHost:
 
     def estimate(self, now: Optional[float] = None) -> float:
         """What it has cost its current lease: what was settled, then the time since at the rate
-        it bills now. Settled when the rate changes kind (parked, restarted) and when it moves
-        to another lease, which pays only from then."""
+        it bills now, and what it has downloaded since at its offer's price (D391). Settled when the
+        rate changes kind (parked, restarted) and when it moves to another lease, which pays only
+        from then."""
         now = now if now is not None else time.time()
         since = self.accrued_at if self.accrued_at is not None else self.created_at
-        return self.accrued + max(0.0, now - since) / 3600 * self.rate()
+        return (self.accrued + max(0.0, now - since) / 3600 * self.rate()
+                + max(0.0, self.download_cost - self.download_base))
 
     def settle(self, now: Optional[float] = None) -> None:
         now = now if now is not None else time.time()
         self.accrued, self.accrued_at = self.estimate(now), now
+        self.download_base = self.download_cost
+
+    def note_fetched(self, tag: str, done: Any, *, whole: bool = False) -> None:
+        """`done` bytes of `tag` are on the machine — `whole`, all of it: counted into what its
+        downloads cost, by the furthest each model was seen to get, so a pull cut and resumed, or a
+        model found still there after a restart, adds nothing twice (D391). One seen whole and then
+        being fetched from near its start again was gone: what comes now is a second download. Never
+        more of a model than the disk it was rented with holds, whatever the machine says."""
+        done = int(_count(done))
+        if self.disk_gb and self.volume_id is None:
+            done = min(done, int(self.disk_gb * 1e9))
+        before = self.fetched.get(tag, 0)
+        if not whole and tag in self.fetched_whole and 0 < done < before:
+            self.fetched_whole.discard(tag)
+            self.fetched_again += before
+            before = 0
+        self.fetched[tag] = max(before, done)
+        if whole:
+            self.fetched_whole.add(tag)
+        self._price_downloads()
+
+    def note_fetched_again(self, moved: int) -> None:
+        """`moved` more bytes of a model seen whole before were seen to arrive."""
+        self.fetched_again += max(0, moved)
+        self._price_downloads()
+
+    def refetch_cost(self) -> float:
+        """What fetching its models once more would cost: what its downloads cost, less what was
+        fetched over again."""
+        return max(0.0, self.download_cost - self.offer.download_per_gb * self.fetched_again / 1e9)
+
+    def _price_downloads(self) -> None:
+        # Never less than it was: a machine taken back from a record that says its cost and not its
+        # bytes is found holding what that cost was for.
+        self.download_cost = max(self.download_cost, self.offer.download_per_gb * (
+            self.fetched_again + sum(self.fetched.values())) / 1e9)
 
     def move_to_lease(self, lease_id: str, now: Optional[float] = None) -> None:
         """From now on it bills `lease_id`, which owes nothing it cost before: neither the pool's
@@ -395,6 +442,7 @@ class RentedHost:
         self.charges_read_estimate = None
         self.lease_id = lease_id
         self.accrued, self.accrued_at = 0.0, now
+        self.download_base = self.download_cost  # downloaded on the lease before, which paid for it
 
 
 #: Each word of a reason holding a digit — a figure, a size, a version, an id, a path with a port in
@@ -2008,7 +2056,7 @@ class Fleet:
             self.config.workloads.engine_load_s)
         if lease.hours_left() <= ready_h:
             return f"its lease has {lease.hours_left() * 60:.0f} minutes left, too few for a replacement to get ready"
-        needed = host.download_cost + host.bid_hourly * ready_h
+        needed = host.refetch_cost() + host.bid_hourly * ready_h
         # The replacement is rented as any host is, wherever a search finds it: what is left
         # there is at least this, the most conservative margin's (D318).
         left = self.budget_left(lease)
@@ -4903,12 +4951,21 @@ class Fleet:
             # `total`), so a small layer after a large one starts again near nothing. The floor judges
             # one layer at a time; the meter adds the layers up.
             layers: dict[int, int] = {}
+            had_it = tag in host.fetched_whole
 
-            def progress(done: int, total: int, tag=tag, attempt=attempt, samples=samples, layers=layers) -> None:
+            def progress(done: int, total: int, tag=tag, attempt=attempt, samples=samples, layers=layers,
+                         had_it=had_it) -> None:
                 now = time.monotonic()
                 if total not in layers:
                     samples.clear()  # a new layer: its own window, not the last one's bytes
+                arrived = done - layers.get(total, done)
                 layers[total] = max(layers.get(total, 0), done)
+                if had_it:
+                    # Asked for again, after a restart: a layer still there is said whole at once,
+                    # and only one seen to grow is downloaded again.
+                    host.note_fetched_again(arrived)
+                else:
+                    host.note_fetched(tag, sum(layers.values()))
                 samples.append((now, done))
                 grace = self.rented.teardown.slow_pull_grace_s
                 # The oldest kept while the next is inside the window, so a full window is ever seen
@@ -4944,6 +5001,7 @@ class Fleet:
                 self.record_download(host, "too slow")
                 return PullResult(tag=tag, ok=False, detail=str(slow), retryable=False)
             if result.ok:
+                host.note_fetched(tag, result.bytes_total, whole=True)
                 host.progress[tag] = {"completed": result.bytes_total, "total": result.bytes_total, "attempt": attempt}
             if result.ok or not result.retryable or attempt == attempts:
                 if not result.ok and attempt > 1:
@@ -5002,6 +5060,20 @@ class Fleet:
             entry["seen_at"] = now
             progress[tag] = entry
         return progress
+
+    def _note_fetched_by_agent(self, host: RentedHost, tags: list[str], report: Mapping[str, Any]) -> None:
+        """What the agent says of each model on this machine, counted into what its downloads cost
+        (`RentedHost.note_fetched`, D391) on every report, so a lease's cap sees a large download while
+        it runs. A model on disk that was never seen arriving came between two reports."""
+        models = report.get("models")
+        for model in models if isinstance(models, list) else ():
+            if not isinstance(model, dict) or model.get("tag") not in tags:
+                continue
+            pulling = model.get("pulling")
+            if isinstance(pulling, dict):
+                host.note_fetched(model["tag"], pulling.get("completed_bytes"))
+            elif model.get("on_disk") or model.get("loaded"):
+                host.note_fetched(model["tag"], model.get("size_bytes"), whole=True)
 
     def _too_slow_through_agent(self, host: RentedHost, tags: list[str], held: dict) -> Optional[str]:
         """Why this host's download, through its agent, is under the slow-download floor — judged over
@@ -5097,6 +5169,7 @@ class Fleet:
             host.agent_detail = "the agent stopped answering while the model set was loading"
             return None
         host.agent_models = report
+        self._note_fetched_by_agent(host, tags, report)
         if self.deliver_uploads is not None:
             # Files uploaded to the pool go to a rented machine as to any (D182), through its tunnel.
             self.deliver_uploads(host.host_id, host.agent, tags, report)
@@ -5138,9 +5211,6 @@ class Fleet:
             if report.get("loads_by_restart"):
                 self._restart_when_downloaded(host, tags, held, report)
             return False
-        host.download_cost = host.offer.download_per_gb * (
-            sum(int(model.get("size_bytes") or 0) for model in held.values()) / 1e9
-        )
         self.record_download(host, "prepared")
         self.events.record(
             "prepared",
@@ -5413,14 +5483,12 @@ class Fleet:
             return False
 
         host.stage = ""
-        download_cost = host.offer.download_per_gb * (moved / 1e9)
-        host.download_cost = download_cost
         self.record_download(host, "prepared")
         self.events.record(
             "prepared",
             f"{host.host_id} holds the pool's model set; download moved {moved / 1e9:.2f}GB "
-            f"at ${download_cost:.4f}",
-            numbers={"bytes": moved, "download_cost": download_cost, "tags": tags},
+            f"at ${host.download_cost:.4f}",
+            numbers={"bytes": moved, "download_cost": host.download_cost, "tags": tags},
             host_id=host.host_id,
             lease_id=host.lease_id,
         )
@@ -5571,6 +5639,12 @@ class Fleet:
             "hold_until": host.hold_until,
             "when_ready": host.when_ready,
             "download_cost": host.download_cost,
+            # What of it is not beside `accrued` for its lease to pay, and the bytes it was for: lost,
+            # a restarted pool would charge a download twice, or to the wrong lease (D391).
+            "download_base": host.download_base,
+            "fetched": dict(host.fetched),
+            "fetched_whole": sorted(host.fetched_whole),
+            "fetched_again": host.fetched_again,
             "workers": host.workers,
             "interruptible": host.interruptible,
             "engine_seen_at": host.engine_seen_at,
@@ -5619,6 +5693,18 @@ class Fleet:
             "charges_read_estimate": host.charges_read_estimate,
             "label": host.instance.label,
         }
+
+    @staticmethod
+    def _take_in_download(host: RentedHost) -> None:
+        """A machine whose record was written before downloads were counted into the estimate (D391):
+        its lease is charged for its download now, once — or not at all where the machine came to it
+        from another lease, on which it was downloaded. Its estimate as it stood when the provider's
+        figure was last read rises with it: that figure held the download already, and the next move
+        to a lease (`move_to_lease`) must not take it for spent since."""
+        if host.charges_base > 0:
+            host.download_base = host.download_cost
+        elif host.charges_read_estimate is not None:
+            host.charges_read_estimate += host.download_cost
 
     async def adopt(self, rows: list) -> Optional[list[str]]:
         """On start, list what the provider has under this pool's label, take back what the
@@ -5728,7 +5814,11 @@ class Fleet:
                 burst=bool(ref.get("burst")),
                 disk_gb=ref.get("disk_gb"),
                 when_ready=ref.get("when_ready") or "join",
-                download_cost=float(ref.get("download_cost") or 0.0),
+                download_cost=_count(ref.get("download_cost"), whole=False),
+                download_base=_count(ref.get("download_base"), whole=False),
+                fetched={str(tag): int(_count(done)) for tag, done in (ref.get("fetched") or {}).items()},
+                fetched_whole={str(tag) for tag in ref.get("fetched_whole") or ()},
+                fetched_again=int(_count(ref.get("fetched_again"))),
                 parked_at=ref.get("parked_at"),
                 idle_since=ref.get("idle_since"),
                 launch_workers=int(ref.get("launch_workers") or 0),
@@ -5747,6 +5837,8 @@ class Fleet:
                 reported_spend_total=_count(ref.get("reported_spend_total"), whole=False),
                 charges_read_estimate=_amount(ref.get("charges_read_estimate")),
             )
+            if "download_base" not in ref:
+                self._take_in_download(host)
             if host.idle_since is not None:
                 # Paused for idleness: load, not the lease, brings it back.
                 self.unit(host.workload, self.group_of_host(host)).idle_gate = True
@@ -8354,7 +8446,7 @@ class Fleet:
         host.state = "parked"
         host.parked_at = time.time()
         parked_hourly = host.offer.parked_hourly
-        break_even_hours = host.download_cost / parked_hourly if parked_hourly else None
+        break_even_hours = host.refetch_cost() / parked_hourly if parked_hourly else None
         self.events.record(
             "parked",
             f"{host.host_id} parked: {reason}",

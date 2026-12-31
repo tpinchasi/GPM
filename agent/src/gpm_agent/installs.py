@@ -1043,6 +1043,8 @@ class Server(Protocol):
 
     def ours(self, *, fresh: bool = False) -> bool: ...
 
+    def unread(self) -> bool: ...  # its process is there and could not be looked at now
+
     def running_version(self) -> Optional[str]: ...
 
     async def foreign(self) -> bool: ...
@@ -1443,7 +1445,7 @@ class Installer:
                     self.record.error = f"{self.source.engine} could not be stopped to start {self.record.running} again: {stopped}"
                     self._save()
                     return
-        if self.clock() < self._start_retry_at or await self.server.foreign():
+        if self.clock() < self._start_retry_at or await self.server.foreign() or self.server.unread():
             return
         async with self._lock:
             running = self.record.running

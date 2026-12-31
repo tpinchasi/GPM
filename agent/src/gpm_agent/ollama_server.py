@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -41,6 +42,8 @@ import httpx
 
 from . import platform as host_platform
 from . import sources
+
+log = logging.getLogger("gpm_agent")
 
 #: What was started, the pool's numbers, and the server's log, in the engine's directory.
 RECORD_FILE = "server.json"
@@ -136,6 +139,8 @@ class OllamaServer:
         self._process: Optional[host_platform.Process] = None
         self._record: Optional[dict[str, Any]] = None
         self._record_read = False
+        #: The last record of a server that stopped reading as this agent's while it may still run (`_disown`).
+        self._disowned: Optional[dict[str, Any]] = None
         #: A process recorded before this agent started, found to be its server, and when —
         #: looked at again once that is more than `IDENTITY_TRUSTED_S` ago.
         self._confirmed: Optional[tuple[int, float]] = None
@@ -188,13 +193,18 @@ class OllamaServer:
 
     def _current(self) -> Optional[dict[str, Any]]:
         if not self._record_read:
-            self._record_read = True
             try:
                 record = json.loads((self.state_dir / RECORD_FILE).read_text())
-            except (OSError, ValueError):
+            except (FileNotFoundError, ValueError):
                 record = None
+            except OSError:
+                return None  # not readable now: read again next time, never "nothing was started"
+            self._record_read = True
             if isinstance(record, dict) and isinstance(record.get("pid"), int) and isinstance(record.get("program"), str):
-                self._record = record
+                if record.get("disowned"):
+                    self._disowned = record
+                else:
+                    self._record = record
         return self._record
 
     def _remember(self, record: dict[str, Any]) -> None:
@@ -203,11 +213,39 @@ class OllamaServer:
         draft = target.with_name(target.name + ".new")
         draft.write_text(json.dumps(record, indent=2))
         os.replace(draft, target)
-        self._record, self._record_read = record, True
+        self._record, self._record_read, self._disowned = record, True, None
 
     def _forget(self) -> None:
         self._record, self._record_read, self._process, self._confirmed = None, True, None, None
+        self._disowned = None
         (self.state_dir / RECORD_FILE).unlink(missing_ok=True)
+
+    def _disown(self, record: dict[str, Any]) -> None:
+        """Hold a server no longer, and keep its record: this agent did not see it end, so it may
+        still run, and is taken back should it be found to (`_take_back`, D391)."""
+        self._remember({**record, "disowned": True})
+        self._record, self._process, self._confirmed, self._disowned = None, None, None, self._record
+
+    def _take_back(self) -> bool:
+        """Hold again the server this agent last started on this port, if a process of this user runs
+        exactly what was recorded for it (`platform.taken_back`, D391). True once it is held.
+
+        `ollama serve` names no port, and another server of this agent or another may run the same
+        command: only the very process recorded is looked at again. The router's command names its
+        port, so any process running it is looked for."""
+        record = self._current() or self._disowned
+        if record is None or record.get("port") != self.port:
+            return False
+        back = host_platform.taken_back(record, search=str(self.port) in (record.get("argv") or []), os_name=self.os_name)
+        if back is None:
+            return False
+        try:
+            self._remember(back)
+        except OSError:
+            self._record, self._disowned = back, None  # held all the same; written at its next change
+        self._process, self._confirmed = None, (back["pid"], time.monotonic())
+        log.info("took back the %s this agent started before: process %s", self.what, back["pid"])
+        return True
 
     def _own_process(self, record: dict[str, Any]) -> Optional[host_platform.Process]:
         if self._process is not None and self._process.pid == record.get("pid"):
@@ -229,12 +267,13 @@ class OllamaServer:
             pid, recorded, created=created if isinstance(created, int) else None, os_name=self.os_name,
         )
 
-    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> bool:
+    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> Optional[bool]:
         """Asked of the process itself when this agent started it; otherwise of the system, with
         its identity looked at again whenever the last look is more than a moment old, or `fresh`
         asks for a look now — a positive answer is kept only that long, and a negative one not at
         all. A look that could not be made (a command that failed or ran out of time) is no
-        answer: the last one stands, and is not kept any longer for it."""
+        answer: the last one stands, and is not kept any longer for it — and where there is none, as
+        just after the agent restarts, the answer is None: not known, never taken for stopped."""
         own = self._own_process(record)
         if own is not None:
             return own.poll() is None
@@ -247,7 +286,7 @@ class OllamaServer:
             return True
         said = self._is_ours(pid, record)
         if said is None:
-            return confirmed is not None
+            return True if confirmed is not None else None
         self._confirmed = (pid, time.monotonic()) if said else None
         return said
 
@@ -255,7 +294,12 @@ class OllamaServer:
         """Is the server this agent started running now — started by this agent process, or by
         the one before it, and still the same program? `fresh` looks again now."""
         record = self._current()
-        return record is not None and self._alive(record, fresh=fresh)
+        return record is not None and self._alive(record, fresh=fresh) is True
+
+    def unread(self) -> bool:
+        """Is its process there, and could not be looked at now — so neither its own nor another's?"""
+        record = self._current()
+        return record is not None and self._alive(record) is None
 
     def pid(self) -> Optional[int]:
         """The process number recorded for the server this agent started, while a process has it —
@@ -273,7 +317,7 @@ class OllamaServer:
         """Why the server this agent started has stopped: its exit, and its last line naming an
         error, if it wrote one."""
         record = self._current()
-        if record is None or self._alive(record):
+        if record is None or self._alive(record) is not False:
             return None
         own = self._own_process(record)
         code = own.returncode if own is not None else None
@@ -305,8 +349,11 @@ class OllamaServer:
         return True
 
     async def foreign(self) -> bool:
-        """Something this agent did not start answers on the port."""
-        return not self.ours() and await self.listening()
+        """Something this agent did not start answers on the port — never its own server whose
+        process could not be looked at now, nor one it lost hold of, which is taken back (D391)."""
+        if self.ours() or self.unread() or not await self.listening():
+            return False
+        return not self.ours() and not self._take_back()
 
     # --- starting and stopping ---
 
@@ -317,6 +364,8 @@ class OllamaServer:
         system, such as a directory this user may not write, is a reason like any other."""
         if self.ours():
             return "this agent's server is already running"
+        if self.unread():
+            return f"whether process {(self._current() or {}).get('pid')} is the {self.what} it started could not be read now"
         if await self.listening():
             return self.foreign_reason
         if not program.is_file():
@@ -367,9 +416,12 @@ class OllamaServer:
         that server; one that cannot be looked at now is neither signalled nor forgotten, and the
         stop fails, saying so, to be asked again (an OSError, as an error from the system is)."""
         record = self._current()
+        if record is None and self._take_back():
+            record = self._current()  # one it lost hold of, still running: its own to stop
         if record is None:
             return
         own = self._own_process(record)
+        ended = own is not None  # seen to end by this agent, here; else its record is kept (`_disown`)
         if own is not None:
             await host_platform.stop(own.pid, process=own, os_name=self.os_name)
         else:
@@ -380,4 +432,10 @@ class OllamaServer:
                     raise OSError(f"whether process {pid} is the {self.what} it started could not be read now")
                 if said:
                     await host_platform.stop(pid, os_name=self.os_name)
-        self._forget()
+                else:
+                    host_platform.not_recognised(pid, record.get("argv") or [], self.what)
+                ended = said
+        if ended:
+            self._forget()
+        else:
+            self._disown(record)

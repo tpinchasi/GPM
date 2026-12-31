@@ -116,6 +116,30 @@ def test_the_pools_public_key_is_installed_after_the_timer_is_armed():
     assert "chmod 600" in script  # sshd refuses a world-readable authorized_keys
 
 
+@pytest.mark.parametrize("user, home", [("root", "/root"), ("ubuntu", "/home/ubuntu")])
+def test_the_login_is_told_to_open_no_terminal_before_the_pools_key_goes_in(user, home):
+    """D391: some machines' logins open tmux for every sign-in, a command's included, and every
+    command the pool sent failed. Off before the pool can sign in — and where the pool puts no key of
+    its own, whose account's keys the provider placed."""
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyMaterialOnly pool"
+    script = onstart_script(_request("http://127.0.0.1:9/x"), window_s=60, public_key=key, ssh_user=user)
+    assert f"touch {home}/.no_auto_tmux" in script
+    assert script.index("deadman.sh") < script.index(".no_auto_tmux") < script.index("authorized_keys")
+    assert ".no_auto_tmux" in onstart_script(None, window_s=60, ssh_user=user)
+
+
+def test_the_file_that_stops_the_terminal_is_written_and_never_fails_the_script(tmp_path):
+    from gpm_server.deadman import no_terminal_multiplexer_command
+
+    home = tmp_path / "new-home"
+    command = no_terminal_multiplexer_command("root").replace("/root", str(home))
+    assert subprocess.run(["sh", "-c", command]).returncode == 0 and (home / ".no_auto_tmux").is_file()
+    (tmp_path / "a-file").write_text("")
+    unwritable = no_terminal_multiplexer_command("root").replace("/root", str(tmp_path / "a-file"))
+    done = subprocess.run(["sh", "-ec", unwritable + "\necho went on"], capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout.strip() == "went on"
+
+
 def test_a_pool_key_with_no_public_half_installs_nothing(tmp_path):
     from gpm_server.supervisor.renting import Fleet  # noqa: F401 - fleet_for below
 

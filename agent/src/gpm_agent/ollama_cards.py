@@ -151,7 +151,8 @@ def read_layout(models_dir: str | Path, port: int, *, look: bool = True) -> Opti
 
 def router_running(models_dir: str | Path, port: int, *, os_name: Optional[str] = None) -> bool:
     """Whether the router this port's record names is running now: its process alive, on this
-    port, running exactly the argument list recorded for it (on Windows, created when recorded)."""
+    port, running exactly the argument list recorded for it (on Windows, created when recorded). A
+    look that could not be made says nothing, and is not taken for a router that has stopped."""
     try:
         record = json.loads((state_dir(models_dir, port) / ROUTER_DIR / RECORD_FILE).read_text())
     except (OSError, ValueError):
@@ -165,7 +166,7 @@ def router_running(models_dir: str | Path, port: int, *, os_name: Optional[str] 
     if not host_platform.alive(pid, os_name=os_name):
         return False
     return host_platform.recognised(pid, argv, created=created if isinstance(created, int) else None,
-                                    os_name=os_name) is True
+                                    os_name=os_name) is not False
 
 
 def copy_urls(models_dir: str | Path, port: int) -> list[str]:
@@ -586,6 +587,12 @@ class OllamaCards:
                     and self._router().ours(fresh=fresh))
         return self.single.ours(fresh=fresh)
 
+    def unread(self) -> bool:
+        """Is a process of what this machine's layout runs there, and could not be looked at now?"""
+        layout = self.recorded()
+        running = [*self._copies(), self._router()] if layout and layout["servers"] else [self.single]
+        return any(member.unread() for member in running)
+
     def pid(self) -> Optional[int]:
         """The one server's process, where this agent runs it — None with a server per card, whose
         runners are found by their files alone (D288)."""
@@ -609,10 +616,10 @@ class OllamaCards:
 
     async def foreign(self) -> bool:
         """Something this agent did not start answers on the engine's port: neither the one server
-        nor the router is its own."""
+        nor the router is its own — nor one of them it lost hold of (`OllamaServer.foreign`)."""
         if self.single.ours() or self._router().ours():
             return False
-        return await self.single.listening()
+        return await self.single.foreign() and await self._router().foreign()
 
     def _port_taken(self, port: int) -> bool:
         """Whether a card's server could not listen on `port`: asked by binding it, as the server

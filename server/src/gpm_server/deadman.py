@@ -276,6 +276,15 @@ def install_public_key_command(
     )
 
 
+def no_terminal_multiplexer_command(ssh_user: str = "root") -> str:
+    """Some machines' own login scripts open a terminal multiplexer (tmux) for whoever signs in, a
+    command sent over SSH included, which has no terminal: it fails with "open terminal failed: not a
+    terminal" and the command never runs (D391, seen live). This file in the login user's home is how
+    such a machine is told not to; on any other it is an empty file nothing reads."""
+    home = "/root" if ssh_user == "root" else f"/home/{ssh_user}"
+    return f"{{ mkdir -p {home} && touch {home}/.no_auto_tmux; }} 2>/dev/null || true"
+
+
 def onstart_script(
     request: Optional["SelfTerminateRequest"],
     *,
@@ -291,7 +300,8 @@ def onstart_script(
 
     Armed first on purpose — a host that fails later in its start-up must still be able to end
     itself rather than bill until somebody notices. The pool's public key goes in next, so the
-    supervisor can reach the host to heartbeat the timer and forward the engine.
+    supervisor can reach the host to heartbeat the timer and forward the engine — and just before
+    it, the file that keeps the machine's login from opening a terminal the pool's commands lack.
 
     With no `request` — a provider whose instances hold no credential to end themselves — there
     is no timer, and the rest is the same: the pool still needs its way in and its engine. Such a
@@ -309,6 +319,7 @@ def onstart_script(
             f"chmod +x {state_dir}/deadman.sh",
             f"nohup {state_dir}/deadman.sh >{state_dir}/deadman.log 2>&1 &",
         ]
+    lines.append(no_terminal_multiplexer_command(ssh_user))
     if public_key:
         lines.append(install_public_key_command(public_key, ssh_user))
     if extra:

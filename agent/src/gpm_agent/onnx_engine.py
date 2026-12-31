@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -40,6 +41,8 @@ from .whisper_cpp import (
     _refusing,
     _server_environment,
 )
+
+log = logging.getLogger("gpm_agent")
 
 DEFAULT_MODELS_PATH = "~/gpm-onnx-models"
 DEFAULT_ENGINE_URL = "http://127.0.0.1:8190"
@@ -179,6 +182,8 @@ class OnnxFacts:
         self._process: Optional[host_platform.Process] = None
         self._record: Optional[dict[str, Any]] = None
         self._record_read = False
+        #: The last record of a server that stopped reading as this agent's while it may still run (`_disown`).
+        self._disowned: Optional[dict[str, Any]] = None
         self._confirmed: Optional[tuple[int, float]] = None
         self._lock = asyncio.Lock()
         self.installer: Any = None
@@ -268,7 +273,10 @@ class OnnxFacts:
                 return None
             self._record_read = True
             if isinstance(record, dict) and isinstance(record.get("pid"), int):
-                self._record = record
+                if record.get("disowned"):
+                    self._disowned = record
+                else:
+                    self._record = record
         return self._record
 
     def _remember(self, record: dict[str, Any]) -> None:
@@ -276,19 +284,43 @@ class OnnxFacts:
         draft = target.with_name(target.name + ".new")
         draft.write_text(json.dumps(record, indent=2))
         draft.replace(target)
-        self._record, self._record_read = record, True
+        self._record, self._record_read, self._disowned = record, True, None
 
     def _forget(self) -> None:
         self._record, self._record_read, self._process, self._confirmed = None, True, None, None
+        self._disowned = None
         with _refusing(f"could not remove {PROGRAM}'s record from {self._state_dir}"):
             (self._state_dir / RECORD_FILE).unlink(missing_ok=True)
+
+    def _disown(self, record: dict[str, Any]) -> None:
+        """Hold a server no longer, and keep its record: this agent did not see it end, so it may
+        still run, and is taken back should it be found to (`_take_back`, D391)."""
+        with _refusing(f"could not record in {self._state_dir} that {PROGRAM} is not held"):
+            self._remember({**record, "disowned": True})
+        self._record, self._process, self._confirmed, self._disowned = None, None, None, self._record
+
+    def _take_back(self) -> bool:
+        """Where this agent holds no live server and its port is answered: hold again the server it
+        last started, if a process of this user runs exactly what was recorded for it
+        (`platform.taken_back`, D391). True once it is held; anything else on the port is left alone."""
+        record = self._current() or self._disowned
+        back = host_platform.taken_back(record)
+        if back is None:
+            return False
+        try:
+            self._remember(back)
+        except OSError:
+            self._record, self._disowned = back, None  # held all the same; written at its next change
+        self._process, self._confirmed = None, (back["pid"], time.monotonic())
+        log.info("took back the %s this agent started before: process %s", PROGRAM, back["pid"])
+        return True
 
     def _own_process(self, record: dict[str, Any]) -> Optional[host_platform.Process]:
         if self._process is not None and self._process.pid == record.get("pid"):
             return self._process
         return None
 
-    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> bool:
+    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> Optional[bool]:
         if record.get("stopped"):
             return False
         own = self._own_process(record)
@@ -303,7 +335,7 @@ class OnnxFacts:
             return True
         said = _is_our_server(pid, record)
         if said is None:
-            return confirmed is not None
+            return True if confirmed is not None else None
         self._confirmed = (pid, time.monotonic()) if said else None
         return said
 
@@ -318,12 +350,13 @@ class OnnxFacts:
     async def describe(self, client: httpx.AsyncClient) -> dict[str, Any]:
         python, _, version = self._program()
         record = self._current()
-        alive = record is not None and self._alive(record)
+        # None: its process is there and could not be looked at now — neither loaded nor failed.
+        alive = self._alive(record) if record is not None else False
         loaded, failed = (await self._served(client)) if alive else ([], {})
-        if record is not None and not alive and not record.get("stopped"):
+        if record is not None and alive is False and not record.get("stopped"):
             failed = {tag: self._why_stopped(record) for tag in record.get("tags", [])}
         return {
-            "name": self.name, "answers": alive and await self._answers(client), "version": version,
+            "name": self.name, "answers": alive is True and await self._answers(client), "version": version,
             "binary": python, "models_on_disk": self._on_disk(), "models_loaded": loaded, "models_failed": failed,
         }
 
@@ -426,7 +459,7 @@ class OnnxFacts:
                 plan[tag] = {"path": str(model_file), **self.specs[tag]}
         return plan
 
-    async def _serve(self, client: httpx.AsyncClient) -> None:
+    async def _serve(self, client: httpx.AsyncClient, *, again: bool = False) -> None:
         missing = sorted(t for t in self._wanted if t not in self.specs)
         if missing:
             raise _refused(f"the pool has not said what {missing[0]} takes in and gives back")
@@ -449,6 +482,8 @@ class OnnxFacts:
         if python is None or server is None:
             raise _refused(self._no_program())
         if await self._answers(client):
+            if not again and self._take_back():
+                return await self._serve(client, again=True)  # its own: kept, or stopped and replaced
             raise _refused(f"something else already answers on port {self._port()}, where this agent starts {PROGRAM}")
         record = self._start(python, server, plan, digest, version)
         if await self._answered_within(client, record, START_TIMEOUT_S):
@@ -504,6 +539,7 @@ class OnnxFacts:
             return
         pid = record["pid"]
         own = self._own_process(record)
+        ended = own is not None  # seen to end by this agent, here; else its record is kept (`_disown`)
         with _refusing(f"could not stop {PROGRAM} (process {pid})"):
             if own is not None:
                 await host_platform.stop(pid, process=own, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
@@ -513,8 +549,14 @@ class OnnxFacts:
                     raise _refused(f"whether process {pid} is the {PROGRAM} it started could not be read now; it is not stopped")
                 if said:
                     await host_platform.stop(pid, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
+                else:
+                    host_platform.not_recognised(pid, record.get("argv") or [], PROGRAM)
+                ended = said
         if forget:
-            self._forget()
+            if ended:
+                self._forget()
+            else:
+                self._disown(record)
         else:
             self._process, self._confirmed = None, None
             with _refusing(f"could not record in {self._state_dir} that {PROGRAM} was stopped"):
@@ -592,14 +634,22 @@ class InstalledServer:
 
     def ours(self, *, fresh: bool = False) -> bool:
         record = self.engine._current()
-        return record is not None and self.engine._alive(record, fresh=fresh)
+        return record is not None and self.engine._alive(record, fresh=fresh) is True
+
+    def unread(self) -> bool:
+        record = self.engine._current()
+        return record is not None and self.engine._alive(record) is None
 
     def running_version(self) -> Optional[str]:
         record = self.engine._current()
         return record.get("version") if record is not None and self.engine._alive(record) else None
 
     async def foreign(self) -> bool:
-        return not self.ours() and await self.engine._answers(self.client)
+        """Something this agent did not start answers on the port — never its own server whose
+        process could not be looked at now, nor one it lost hold of, which is taken back (D391)."""
+        if self.ours() or self.unread() or not await self.engine._answers(self.client):
+            return False
+        return not self.ours() and not self.engine._take_back()
 
     def pool_environment(self) -> Optional[dict[str, str]]:
         return None

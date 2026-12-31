@@ -1158,6 +1158,9 @@ class RunsWhatItIsGiven:
     def running_version(self):
         return self.version
 
+    def unread(self):
+        return False
+
     async def foreign(self):
         return False
 

@@ -376,7 +376,7 @@ together with `install_engines`); the pool never sends a path or a command. Its 
   real server stops with it. The server
   outlives an agent restart and is recognised when the agent comes back by running exactly the
   argument list recorded for it (behind a script's interpreter, as the system runs one), looked
-  at again on every pass.
+  at again on every pass, and taken back if the agent lost hold of it (§2.3, D391).
 - **Facts.** The program's version as its installation names it (1.9.2 has no version flag),
   where it was found, whether `ffmpeg` is present (`--convert` needs it: without it the server
   exits at start), the file on disk, whether `GET /` answers, the build loaded only when the
@@ -1279,7 +1279,22 @@ On Windows, where a process number goes to the next program at once, the time Wi
 process was created is recorded at its start and compared, in one call, instead of reading its
 command line through PowerShell. A look that could not be made — a command that failed or ran out
 of time — is no answer: the last one stands, and a server that cannot be looked at is neither
-signalled nor forgotten. Why it stopped is its exit code and the last line of its log naming an
+signalled nor forgotten — just after the agent restarts there is no last one, and the engine is then neither
+loaded nor failed, nothing is started in its place, and the next look decides (D391). Only what the
+command writes on its standard output is read, and a name in parentheses, which macOS's `ps` prints
+for a process whose arguments it cannot read, is a look that could not be made.
+
+**A server the agent lost hold of is taken back (D391).** One that does not read as its own, and that
+the agent did not see end, is not signalled; its record is kept, marked `disowned`, and the agent's log
+says what was read, never the arguments. While the agent holds no server and its port is answered —
+on a pass, or when a restart is asked for — it looks at the process recorded again, and holds it if
+it reads as its own now; else it holds the one process of its user that runs exactly the recorded argument
+list as the leader of a session of its own, as the agent starts them, where there is exactly one. Then
+a restart asked for stops and starts it as any other. Whatever else answers is another program's,
+reported and left alone. `ollama serve` names no port and may be another agent's, so there — and on
+Windows, where a number and a creation time name a process — only the process recorded is looked at.
+vLLM is known by its launcher's list, in which a process that could not be looked at stays. Why a
+server stopped is its exit code and the last line of its log naming an
 error, never a line about a request. The log begins afresh at every start; the one before is kept
 beside it (`ollama.log.1`, likewise `whisper-server.log.1`), its last 20 MB at most.
 
