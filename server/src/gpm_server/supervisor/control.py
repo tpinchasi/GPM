@@ -938,6 +938,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "state_not_written": agents.state_not_written(view),
                     "asked_at": view.asked_at if view else None,
                     "facts": view.facts if view and view.reachable else None,
+                    # Its cards' heat and clock, checked and judged (D396); None where it says none.
+                    "cards": supervisor.cards.view(host.host_id),
                     "manages_models": host.config.agent.manage_models,
                     "wanted_engine_settings": agents.wanted_engine_settings(host.config.workers, len(host.required_tags)),
                     "models": view.models if view and view.reachable else None,
@@ -1010,6 +1012,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                         "hardware": host.offer.hardware,
                         # Where its provider says it is (D392); null where it does not say.
                         "country": host.offer.country,
+                        "card_slowed": host.card_slowed,
                         "bid_hourly": host.bid_hourly,
                         # A pool may hold both at once (D55): which can be outbid, which cannot.
                         "interruptible": host.interruptible,
@@ -3660,6 +3663,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - a detail view never fails over a detail
                 detail["provider"] = {"state": "unknown", "detail": str(exc)}
 
+        # Its cards' heat and clock, and whether one has slowed itself down (D396); None where its
+        # agent says nothing of them.
+        detail["cards"] = supervisor.cards.view(host_id)
         detail["required_tags"] = sorted(required)
         # This machine's own engine, not the pool's default (D93): asked with the wrong
         # adapter, a vLLM host read as "not answering: 405 /api/ps" while it was.
@@ -4013,7 +4019,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             await fleet.destroy(host, "operator asked")
         else:
             return _error(400, "unknown_action", f"{action!r} is not park, drain or release")
-        return JSONResponse({"host_id": host_id, "action": action})
+        # What was done: a host not worth keeping parked is released instead (D139, D396).
+        done = "release" if action == "park" and host.released else action
+        return JSONResponse({"host_id": host_id, "action": done})
 
     @app.post("/pool/down")
     async def down() -> JSONResponse:

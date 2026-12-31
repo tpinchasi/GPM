@@ -92,6 +92,9 @@ class Server:
     def running_version(self) -> str | None:
         return self.running
 
+    def unread(self):
+        return False
+
     async def foreign(self) -> bool:
         return False
 

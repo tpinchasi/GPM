@@ -41,6 +41,10 @@ AGENT_PORT = 8195
 #: and twenty gigabytes of weights there would be twenty gigabytes the engine cannot use.
 MODELS_DIR = "/opt/gpm/models"
 
+#: What a terminal multiplexer says when a machine's login opened one for a command, which has no
+#: terminal (D391): with a failure, the command did not run.
+_LOGIN_WANTED_A_TERMINAL = "open terminal failed"
+
 _KEY = re.compile(r"\b(gpmg_[0-9a-f]{64})\b")
 
 #: The agent's own process, and nothing else on the machine. Anchored to an interpreter as the
@@ -114,7 +118,16 @@ async def install(
     `run(command) -> (code, output)` and `push(data, path) -> (code, output)` are the pool's
     existing ways of reaching a rented host: one SSH exec, and one with a file on its input.
     """
-    code, found = await run("command -v python3 || true")
+    async def reached(answer) -> tuple[int, str]:
+        code, output = await answer
+        if code != 0 and _LOGIN_WANTED_A_TERMINAL in output:
+            # The start-up script turns this off (`no_terminal_multiplexer_command`) but has not got
+            # there yet, and nothing sent over SSH can: the login takes every command. So it is a
+            # machine not ready, asked again on a later pass, never one whose agent failed.
+            raise HostNotReachable("its login still opens a terminal for every command, so none runs yet")
+        return code, output
+
+    code, found = await reached(run("command -v python3 || true"))
     if code != 0:
         # The command cannot fail on the machine (`|| true`), so a failure is the connection's.
         # Found live: a booting machine refusing SSH was read as "no python3", three times, and
@@ -126,7 +139,7 @@ async def install(
             "(an image that carries one — the provider's own build, say — would get it one)"
         )
 
-    code, output = await push(archive.read_bytes(), ARCHIVE)
+    code, output = await reached(push(archive.read_bytes(), ARCHIVE))
     if code != 0:
         raise AgentInstallFailed(f"the agent could not be copied: {output.strip()[:200]}")
 
@@ -134,7 +147,7 @@ async def install(
     # an engine that fetches for itself keeps its models where it always has, and the agent
     # measures free disk there.
     models_flag = f"--models-path {shlex.quote(models_path)} " if models_path else ""
-    code, output = await run(
+    code, output = await reached(run(
         f"mkdir -p {REMOTE_DIR} && chmod 700 {REMOTE_DIR} && rm -f {SETTINGS} && "
         f"python3 {ARCHIVE} -c {SETTINGS} init "
         f"--host 127.0.0.1 --port {agent_port} "
@@ -157,7 +170,7 @@ async def install(
             # material — fixed at installation, never sent over the protocol (D63 amending D41).
             f"--restart-command {ENGINE_RESTART} --engine-env-file {ENGINE_ENV}"
         )
-    )
+    ))
     if code != 0:
         raise AgentInstallFailed(f"the agent could not be set up: {output.strip()[:200]}")
     minted = _KEY.search(output)
@@ -169,7 +182,7 @@ async def install(
         lines = f"HF_TOKEN={shlex.quote(hub_token)}\nexport HF_TOKEN\n"
         if hub_endpoint:
             lines += f"HF_ENDPOINT={shlex.quote(hub_endpoint)}\nexport HF_ENDPOINT\n"
-        code, output = await push(lines.encode(), HUB_ENV)
+        code, output = await reached(push(lines.encode(), HUB_ENV))
         if code != 0:
             # Its output is the machine's shell's, never the token: the token went on its input.
             raise AgentInstallFailed(f"the hub's read token could not be copied: {output.strip()[:200]}")
@@ -184,12 +197,12 @@ async def install(
     # pool spent the host's whole life being refused by an agent holding the previous key.
     # The pattern names the agent's process and cannot match the shell that runs it
     # (`AGENT_PROCESS`); a BSD `pkill` spares its ancestors, a Linux one does not.
-    code, output = await run(
+    code, output = await reached(run(
         f"pkill -f '{AGENT_PROCESS}' 2>/dev/null; sleep 0.5; "
         f"({environment}setsid nohup python3 {ARCHIVE} -c {SETTINGS} serve "
         f">{REMOTE_DIR}/agent.log 2>&1 &) ; sleep 1; "
         f"kill -0 $(pgrep -f '{AGENT_PROCESS}' | head -1) 2>/dev/null && echo started"
-    )
+    ))
     if code != 0 or "started" not in output:
         raise AgentInstallFailed(f"the agent did not start: {output.strip()[:200]}")
     return minted.group(1)
