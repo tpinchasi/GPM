@@ -432,6 +432,9 @@ rented:
   profile_images:                       # a profile's own image, pinned by digest; unnamed: its engine's
     big-moe: { image: "vllm/vllm-openai:custom-moe@sha256:<64 hex>", capabilities: [] }
   profile_engine_options: { big-moe: [expert_parallel] }   # beside engine_options, for its machines alone
+  profile_offer_policy:                 # a profile's own offer-policy values; what it does not name is the pool's
+    small-mix: { max_all_in_hourly: 0.25 }
+    big-moe:   { max_all_in_hourly: 4.00, min_download_mbps: 800, allowed_countries: [EU] }
 ```
 
 - **Each machine is bought as exactly one profile**, and holds exactly its builds — whatever the
@@ -521,6 +524,21 @@ rented:
   be removed, and never removes it. The console's Profiles tab shows both, and its save keeps them
   for the profiles still there, dropping a removed or renamed profile's. A workload's machines start
   from their engine's image and options.
+- **A profile may state its own offer-policy values** (D393): `profile_offer_policy` gives it any
+  fields of `offer_policy` (supervisor.md §6.1) but `accelerators`, which are its
+  `profile_accelerators`. Those it names replace the pool-wide ones, whichever search is in force,
+  for every machine bought as the profile — the shared lease's, and a workload's created naming it —
+  in what the provider is asked, what is refused and why, the disk rented, the bid, a re-bid, a
+  restart from a park and a spot price that moves; the rest are inherited, and every other machine
+  is held to the pool-wide policy. Naming either country list replaces both of the pool's. What the
+  profile's builds need still raises the least card memory and disk. The pool's hourly burn, host,
+  daily and lease caps bound its machines as any; the worst case shown is counted at the highest
+  ceiling any profile states, which is also the most a lease may be given as its own. The file
+  refuses values for a profile not defined, an entry that states none, a ceiling or a disk taken
+  away, and values no machine could pass with those inherited, over every saved search. Raising a
+  profile's ceiling, or widening its countries, is loosening and confirmed as the pool-wide one is.
+  The console's Profiles tab shows them; its save keeps them for the profiles still there. They are
+  edited in the file.
 - **Every build of a profile is one its engine fetches as written** (D211; the owner's choice,
   2026-11-29): its engine's own tag rule where it states one, a repository `owner/name` for an
   engine that builds from the hub, anything for Ollama. Where renting is set up, a profile holding

@@ -84,8 +84,21 @@ and disk are raised for each profile to what its builds need, never lowered. A c
 build's weights plus a tenth, plus about 3 GB of working memory, within 90% of the card. So
 `flux-schnell`'s `size_gb: 33.7` makes its machines search for a card of at least **45 GB**:
 48 GB cards qualify, 40 GB ones do not. `chat` machines search from 24 GB, or from what
-`gemma4:31b`'s measured size needs. The price ceiling, `max_all_in_hourly`, is shared: set it for
-the dearest profile, knowing the cheaper profile's machines may cost up to it too.
+`gemma4:31b`'s measured size needs.
+
+**A price per profile.** `max_all_in_hourly` holds for every profile unless one says otherwise. Give
+the dearer profile its own, so the cheaper one's machines cannot cost as much; any other field of
+`offer_policy` but `accelerators` may be stated the same way, and what is not named is inherited:
+
+```yaml
+rented:
+  offer_policy:
+    max_all_in_hourly: 0.40    # beside its other fields, as above
+  profile_offer_policy:
+    images: { max_all_in_hourly: 0.80 }
+```
+
+Raising one is confirmed as raising the shared one is, and `limits` still bound every machine.
 
 **Check it before it takes effect.** This spends nothing:
 

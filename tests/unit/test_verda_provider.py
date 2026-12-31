@@ -575,3 +575,35 @@ async def test_its_offers_say_neither_driver_nor_cuda_so_none_is_rented_for_pyto
         assert offer.accelerator == "cuda", "its instance type's maker, NVIDIA"
         assert "cuda: this machine says neither its driver nor the CUDA it runs, and CUDA 13.0 is required" \
             in reject_reasons(offer, OfferPolicy(min_cuda_version="13.0"))
+
+
+# --- the country a machine is in (D392) ---
+
+LOCATIONS = [{"code": "FIN-01", "name": "Finland 1", "country_code": "FI"},
+             {"code": "ICE-01", "name": "Iceland 1", "country_code": "IS"}]
+
+
+async def test_an_offer_says_its_locations_country_and_a_limit_leaves_the_others_out():
+    api = Api(**{"GET /v1/locations": LOCATIONS})
+    p = provider(api)
+    assert {o.machine_id.split(":")[0]: o.country for o in await p.search_offers(ON_DEMAND)} == {
+        "FIN-01": "FI", "ICE-01": "IS"}
+    only = await p.search_offers(dataclasses.replace(ON_DEMAND, allowed_countries=("FI",)))
+    assert {o.country for o in only} == {"FI"}
+    but = await p.search_offers(dataclasses.replace(ON_DEMAND, excluded_countries=("FI",)))
+    assert {o.country for o in but} == {"IS"}
+    assert api.paths().count("GET /v1/locations") == 1, "read once an hour"
+
+
+async def test_locations_that_cannot_be_read_leave_offers_with_no_country_and_never_fail_the_search():
+    p = provider(Api())  # the stub answers 404 for /locations
+    offers = await p.search_offers(dataclasses.replace(ON_DEMAND, allowed_countries=("FI",)))
+    assert offers and {o.country for o in offers} == {None}, "left for the pool to refuse, saying so"
+
+
+async def test_a_machine_is_created_in_the_offers_one_location_and_says_its_country():
+    api = Api(**{"GET /v1/locations": LOCATIONS, "POST /v1/instances": "i-1"})
+    p = provider(api)
+    offer = next(o for o in await p.search_offers(SPOT) if o.machine_id.startswith("FIN-01:1H100"))
+    instance = await p.create(offer, spec(), None)
+    assert instance.country == "FI" and api.bodies("POST", "/v1/instances")[0]["location_code"] == "FIN-01"

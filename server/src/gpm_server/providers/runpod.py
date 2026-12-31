@@ -47,6 +47,7 @@ from typing import Any, ClassVar, Optional
 
 import httpx
 
+from ..countries import country_code
 from .base import (
     AccountStatus,
     Charges,
@@ -55,6 +56,7 @@ from .base import (
     InstanceSpec,
     InstanceState,
     InstanceStatus,
+    LandedElsewhere,
     Offer,
     OfferGone,
     OfferQuery,
@@ -136,6 +138,12 @@ _COMPUTE_CAPABILITY = {
 #: How the catalog names a slice of a card (NVIDIA's Multi-Instance GPU): the card's own id, then
 #: ` MIG ` and the slice's profile (`NVIDIA B300 SXM6 AC MIG 1g.34gb`).
 _MIG_SLICE = re.compile(r"\sMIG\s")
+#: How the provider names its data centers, `EU-RO-1`, `US-KS-2`, `EUR-IS-1`: it gives their country
+#: in no field of its own (D392), so it is read from the name, in these two forms alone — a country
+#: and a place in it, or a region and a country. Any other name says no country.
+_DATA_CENTER = re.compile(r"^([A-Z]+)-([A-Z]+)-\d+$")
+_DC_COUNTRIES = frozenset({"US", "CA"})
+_DC_REGIONS = frozenset({"EU", "EUR", "AP", "OC", "SEA"})
 #: RunPod runs the image as it is, and starts no SSH daemon of its own: the start-up script does.
 _SSH_DAEMON = SSH_DAEMON
 #: A 400 on create means either "this request breaks a rule" or "no capacity", told apart only by
@@ -168,6 +176,25 @@ def _compute_capability(gpu_id: str) -> Optional[str]:
     """A GPU type's compute capability from NVIDIA's table (`_COMPUTE_CAPABILITY`), a slice's its
     card's; None for a type not in it."""
     return _COMPUTE_CAPABILITY.get(_MIG_SLICE.split(gpu_id, maxsplit=1)[0])
+
+
+def _data_center_country(name: Any) -> Optional[str]:
+    """The country a data center's name says (D392): `US-KS-2` US, `EU-RO-1` RO — or None."""
+    found = _DATA_CENTER.match(name) if isinstance(name, str) else None
+    if found is None:
+        return None
+    first, second = found.groups()
+    return first if first in _DC_COUNTRIES else country_code(second) if first in _DC_REGIONS else None
+
+
+def _stocked_by_country(row: dict[str, Any]) -> dict[Optional[str], list[str]]:
+    """The data centers this GPU type is free in now, by country; under None, those whose name says
+    none (D392)."""
+    places: dict[Optional[str], list[str]] = {}
+    for entry in row.get("dataCenters") or []:
+        if isinstance(entry, dict) and entry.get("id") and str(entry.get("availability") or "NONE").upper() != "NONE":
+            places.setdefault(_data_center_country(str(entry["id"])), []).append(str(entry["id"]))
+    return places
 
 
 def _problem(response: httpx.Response) -> str:
@@ -298,6 +325,10 @@ class RunPodProvider:
         self._volume_dcs: Optional[tuple[float, Optional[frozenset[str]]]] = None
         self.datacenters_cache_s = 3600.0
         self.datacenters_retry_s = 300.0
+        #: Where a limit on countries is set (D392), how often a new pod is read again for the data
+        #: center it was given, and how long between: one that still says none is destroyed.
+        self.landing_reads = 5
+        self.landing_wait_s = 2.0
         #: After a create that made a volume and then failed, how long the provider's Retry-After
         #: may hold up deleting it: waited out, rather than leave a volume billing behind.
         self.cleanup_wait_s = 30.0
@@ -460,6 +491,10 @@ class RunPodProvider:
             # created held to (`gpu.minRamPerGpu`, the catalog multiplying it by `count` as the
             # create does), so each offer can say it (D301).
             params["minRamPerGpu"] = ram_per_card
+        if query.allowed_countries is not None:
+            # Stock, price and `dataCenters` scoped to these countries, by the catalog's own field for
+            # it (D392). It has none for countries to leave out: those go by each data center's own.
+            params["countryCodes"] = ",".join(query.allowed_countries)
         answers: list[tuple[str, list[Any]]] = []
         for cloud in self.clouds:
             if query.verified_only and cloud != "SECURE":
@@ -477,7 +512,7 @@ class RunPodProvider:
             for row in rows:
                 offer = self._to_offer(row, cloud, gpus, query, volume_dcs)
                 if offer is not None:
-                    found.append(offer)
+                    found.extend(self._by_country(offer, query))
         found.sort(key=lambda o: (o.all_in_hourly, o.offer_id))
         return found[: max(0, int(query.limit))]
 
@@ -504,6 +539,22 @@ class RunPodProvider:
                           if isinstance(r, dict) and r.get("id") and r.get("networkVolumeTypes"))
         self._volume_dcs = (now, found)
         return found
+
+    @staticmethod
+    def _by_country(offer: Offer, query: OfferQuery) -> list[Offer]:
+        """The offer, or — where the search limits countries (D392) — one for each allowed country
+        it is in stock in, which says that country and is created only in its data centers. One in
+        stock nowhere it can say (a Community type lists no data center) stays as one offer that
+        says no country, for the pool to refuse in words; one in stock elsewhere alone is not offered."""
+        if not query.limits_countries:
+            return [offer]
+        places = _stocked_by_country(offer.raw)
+        allowed = [c for c in places if c is not None and query.allows_country(c)]
+        if not allowed:
+            return [offer] if None in places or not places else []
+        return [dataclasses.replace(offer, offer_id=f"{offer.offer_id}@{country}", country=country,
+                                    locations=tuple(dc for dc in offer.locations if dc in places[country]))
+                for country in sorted(allowed)]
 
     @staticmethod
     def _locations(row: dict[str, Any], volume_dcs: frozenset[str]) -> tuple[str, ...]:
@@ -684,14 +735,16 @@ class RunPodProvider:
             raise ProviderError("RunPod rents on demand only: a pod is created at its listed price, never with a bid")
         cloud, _, rest = offer.offer_id.partition(":")
         gpu_id, _, count = rest.rpartition(":")
-        if cloud not in _CLOUDS or not gpu_id or not count.isdigit():
+        count, _, country = count.partition("@")  # the one country it was offered in (D392)
+        if cloud not in _CLOUDS or not gpu_id or not count.isdigit() or (country and country != offer.country):
             raise ProviderError(f"not an offer from this provider: {offer.offer_id!r}")
         registry = await self._registry_for(registry_login) if registry_login is not None else None
         try:
             if spec.volume is None:
                 pod = await self._create_pod(offer, spec, cloud, gpu_id, int(count), registry=registry)
                 return Instance(instance_id=str(pod["id"]), label=spec.label, machine_id=offer.machine_id, raw=pod,
-                                location=str(pod.get("dataCenterId") or "") or None)
+                                location=str(pod.get("dataCenterId") or "") or None,
+                                country=_data_center_country(pod.get("dataCenterId")))
             return await self._create_with_volume(offer, spec, cloud, gpu_id, int(count), registry=registry)
         except ProviderError:
             if registry is not None:
@@ -748,6 +801,8 @@ class RunPodProvider:
         if volume.volume_id:
             volume_id = volume.volume_id
             where = volume.location or await self._volume_location(volume_id)
+            if offer.country is not None and _data_center_country(where) != offer.country:
+                raise OfferGone(f"{offer.hardware} was offered in {offer.country}, and volume {volume_id} is in {where}")
             if offer.locations and where not in offer.locations:
                 # The catalog says this GPU is not free there now: a pod asked for would be
                 # refused, or placed elsewhere and given up — a rental for nothing.
@@ -798,7 +853,7 @@ class RunPodProvider:
                         ) from exc
             raise
         return Instance(instance_id=pod_id, label=spec.label, machine_id=offer.machine_id, raw=pod,
-                        volume_id=volume_id, location=landed or where)
+                        volume_id=volume_id, location=landed or where, country=_data_center_country(landed or where))
 
     async def _create_pod(self, offer: Offer, spec: InstanceSpec, cloud: str, gpu_id: str, count: int,
                           network: Optional[tuple[str, str, str]] = None,
@@ -838,6 +893,13 @@ class RunPodProvider:
             body["dataCenterIds"] = [where]
         elif volume_gb is not None:
             body["mounts"] = {"persistent": {"size": volume_gb, "path": self.volume_path}}
+        if offer.country is not None and network is None:
+            # Only this country's data centers, by the create's own field for it (D392) — which the
+            # provider calls preferred, so where the pod landed is read back below.
+            allowed = sorted(_stocked_by_country(offer.raw).get(offer.country, ()))
+            if not allowed:
+                raise OfferGone(f"{offer.hardware} is in stock in no data center in {offer.country}")
+            body["dataCenterIds"] = allowed
         if spec.env:
             body["env"] = {str(k): str(v) for k, v in spec.env.items()}
         if registry is not None:
@@ -897,7 +959,41 @@ class RunPodProvider:
                 ) from exc
             raise ProviderError(f"pod {pod_id} was created {status.lower()}, and has been destroyed")
         self._remember(pod)
+        if offer.country is not None:
+            await self._landed_in_country(pod, spec.label, offer)
         return pod
+
+    async def _landed_in_country(self, pod: dict[str, Any], label: str, offer: Offer) -> None:
+        """The provider chose the pod's data center: read which it was, and destroy a pod in another
+        country than its offer said, or one that does not say (D392) — never handed back."""
+        pod_id = str(pod["id"])
+        try:
+            for _ in range(self.landing_reads):
+                if pod.get("dataCenterId"):
+                    break
+                await asyncio.sleep(self.landing_wait_s)
+                self._instances.pop(pod_id, None)
+                try:
+                    pod.update(await self._pod(pod_id))
+                except ProviderError as exc:
+                    log.warning("pod %s: its data center could not be read yet: %s", pod_id, exc)
+            where = pod.get("dataCenterId")
+            country = _data_center_country(where)
+            if country == offer.country:
+                return
+            said = f"landed in {where}" if where else "does not say which data center it is in"
+            said += f", and its offer was for {offer.country}"
+        except asyncio.CancelledError:
+            try:
+                await self.destroy(Instance(pod_id, label=label))
+            except ProviderError as exc:
+                log.error("pod %s, given up while its data center was read, could not be destroyed: %s", pod_id, exc)
+            raise
+        try:
+            await self.destroy(Instance(pod_id, label=label))
+        except ProviderError as exc:
+            raise ProviderUnavailable(f"pod {pod_id} {said}, and it could not be destroyed: {exc}") from exc
+        raise LandedElsewhere(f"{offer.hardware}: pod {pod_id} {said}: it has been destroyed")
 
     async def _after_unclear(self, label: str, cause: ProviderError) -> ProviderError:
         """After a create whose outcome is not known: end whatever the label names, then report
@@ -957,7 +1053,8 @@ class RunPodProvider:
             self._remember(entry)
             found.append(Instance(instance_id=str(entry.get("id")), label=label,
                                   machine_id=self._machine_of(entry), raw=entry,
-                                  location=str(entry.get("dataCenterId") or "") or None))
+                                  location=str(entry.get("dataCenterId") or "") or None,
+                                  country=_data_center_country(entry.get("dataCenterId"))))
         return found
 
     async def status(self, instance: Instance) -> InstanceStatus:
@@ -983,6 +1080,7 @@ class RunPodProvider:
             detail=f"status {said or '?'}",
             # `args` is the container's command as stored: the start-up script, where one was given.
             startup_material=bool(entry["args"]) if "args" in entry else None,
+            country=_data_center_country(entry.get("dataCenterId")),
         )
 
     async def connection(self, instance: Instance) -> ConnectionInfo:

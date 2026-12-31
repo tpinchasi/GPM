@@ -27,7 +27,8 @@ from gpm_server.providers import (
     ProviderUnavailable,
     RunPodProvider,
 )
-from gpm_server.providers.base import VolumeSpec
+from gpm_server.providers.base import LandedElsewhere, VolumeSpec
+from gpm_server.providers.runpod import _data_center_country
 
 CATALOG = json.loads((pathlib.Path(__file__).parent.parent / "fixtures" / "runpod_catalog.json").read_text())
 BASE = "https://api.runpod.io/v2"
@@ -1583,3 +1584,125 @@ async def test_a_pod_is_created_held_to_the_machine_memory_its_offer_was_searche
     api = Api()
     await provider(api).create(await an_offer(), SPEC, None)
     assert "minRamPerGpu" not in api.body("POST", "/v2/pods")["gpu"]
+
+
+# --- the country a pod is in (D392) ---
+
+
+def stocked(*places, **more):
+    """A GPU type in stock in these data centers."""
+    return {**row(**more), "dataCenters": [{"id": p, "availability": "LOW"} for p in places]}
+
+
+def in_countries(*codes, **more):
+    return dataclasses.replace(ON_DEMAND, allowed_countries=tuple(codes), **more)
+
+
+@pytest.mark.parametrize("name, country", [
+    ("US-KS-2", "US"), ("CA-MTL-1", "CA"), ("EU-RO-1", "RO"), ("EUR-IS-1", "IS"), ("AP-JP-1", "JP"),
+    ("OC-AU-1", "AU"), ("SEA-SG-1", "SG"), ("US-CA-2", "US"),
+    # Not one of the two forms known: no country, never a guess.
+    ("EU-RO", None), ("XX-RO-1", None), ("EU-ZZ-1", None), ("DE-FRA-1", None), ("eu-ro-1", None), ("", None), (None, None),
+])
+def test_a_data_centers_name_says_its_country_or_none(name, country):
+    assert _data_center_country(name) == country
+
+
+async def test_a_limited_search_offers_each_allowed_country_apart_and_asks_the_catalog_for_them():
+    seen = []
+    p = provider(catalog(stocked("US-KS-2", "US-TX-3", "EU-RO-1", "CA-MTL-1"), seen=seen))
+    offers = await p.search_offers(in_countries("RO", "US", verified_only=True))
+    assert {(o.offer_id, o.country, o.locations) for o in offers} == {
+        ("SECURE:NVIDIA Test 1:1@RO", "RO", ("EU-RO-1",)),
+        ("SECURE:NVIDIA Test 1:1@US", "US", ("US-KS-2", "US-TX-3"))}
+    assert {o.machine_id for o in offers} == {"SECURE:NVIDIA Test 1:1"}, "one class of machine"
+    assert seen[0].url.params["countryCodes"] == "RO,US"
+
+
+async def test_an_exclusion_goes_by_each_data_centers_own_country():
+    seen = []
+    p = provider(catalog(stocked("US-KS-2", "EU-RO-1"), seen=seen))
+    offers = await p.search_offers(dataclasses.replace(ON_DEMAND, excluded_countries=("US",), verified_only=True))
+    assert [o.country for o in offers] == ["RO"] and "countryCodes" not in seen[0].url.params
+    alone = provider(catalog(stocked("US-KS-2")))
+    assert await alone.search_offers(dataclasses.replace(ON_DEMAND, excluded_countries=("US",), verified_only=True)) == []
+
+
+async def test_a_type_that_says_no_data_center_is_offered_with_no_country():
+    offers = await provider(catalog(row())).search_offers(in_countries("US"))
+    assert offers and {o.country for o in offers} == {None}, "for the pool to refuse, in words"
+
+
+async def test_a_search_with_no_limit_offers_each_type_once_as_before():
+    offers = await provider(catalog(stocked("US-KS-2", "EU-RO-1"))).search_offers(ON_DEMAND)
+    assert sorted(o.offer_id for o in offers) == ["COMMUNITY:NVIDIA Test 1:1", "SECURE:NVIDIA Test 1:1"]
+    assert {o.country for o in offers} == {None}
+
+
+async def an_offer_in(country="US", places=("US-KS-2", "US-TX-3", "EU-RO-1")):
+    (offer,) = await provider(catalog(stocked(*places))).search_offers(in_countries(country, verified_only=True))
+    return offer
+
+
+def quick(api):
+    p = provider(api)
+    p.landing_wait_s = 0.0
+    return p
+
+
+async def test_a_pod_is_asked_for_in_the_countrys_data_centers_alone_and_says_where_it_landed():
+    api = Api()
+    instance = await quick(api).create(await an_offer_in(), SPEC, None)
+    assert api.body("POST", "/v2/pods")["dataCenterIds"] == ["US-KS-2", "US-TX-3"]
+    assert (instance.country, instance.location) == ("US", "US-KS-2")
+    assert ("DELETE", "/v2/pods/pod1") not in api.calls()
+
+
+async def test_a_pod_that_lands_in_another_country_is_destroyed_and_never_handed_back():
+    api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId="EU-RO-1"))})
+    with pytest.raises(LandedElsewhere, match="landed in EU-RO-1, and its offer was for US"):
+        await quick(api).create(await an_offer_in(), SPEC, None)
+    assert api.calls()[-1] == ("DELETE", "/v2/pods/pod1")
+
+
+async def test_a_pod_whose_place_is_said_a_moment_later_is_read_again():
+    api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(status="PROVISIONING", dataCenterId=None)),
+                 "GET_/v2/pods/pod1": httpx.Response(200, json=pod(dataCenterId="US-TX-3"))})
+    instance = await quick(api).create(await an_offer_in(), SPEC, None)
+    assert (instance.country, instance.location) == ("US", "US-TX-3")
+
+
+async def test_a_pod_that_never_says_where_it_is_is_destroyed():
+    api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(status="PROVISIONING", dataCenterId=None)),
+                 "GET_/v2/pods/pod1": httpx.Response(200, json=pod(dataCenterId=None))})
+    with pytest.raises(LandedElsewhere, match="does not say which data center"):
+        await quick(api).create(await an_offer_in(), SPEC, None)
+    assert api.calls()[-1] == ("DELETE", "/v2/pods/pod1")
+
+
+async def test_a_pod_elsewhere_that_cannot_be_destroyed_says_so_and_is_no_gone_offer():
+    api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId="EU-RO-1")),
+                 "DELETE_/v2/pods/pod1": problem(500, "no")})
+    with pytest.raises(ProviderUnavailable, match="could not be destroyed"):
+        await quick(api).create(await an_offer_in(), SPEC, None)
+
+
+async def test_a_volume_in_another_country_than_the_offer_is_never_followed():
+    api = Api(**{"GET_/v2/network-volumes/vol1": httpx.Response(200, json=volume(dc="EU-RO-1"))})
+    with pytest.raises(OfferGone, match="offered in US, and volume vol1 is in EU-RO-1"):
+        await quick(api).create(await an_offer_in(), with_volume(volume_id="vol1"), None)
+    assert ("POST", "/v2/pods") not in api.calls()
+
+
+async def test_a_pod_landing_elsewhere_with_a_new_volume_leaves_neither():
+    api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId="EU-RO-1"))})
+    with pytest.raises(LandedElsewhere):
+        await quick(api).create(await an_offer_in(), with_volume(size_gb=20), None)
+    assert {("DELETE", "/v2/pods/pod1"), ("DELETE", "/v2/network-volumes/vol1")} <= set(api.calls())
+
+
+async def test_a_pods_status_and_listing_say_its_country():
+    api = Api(**{"GET_/v2/pods/pod1": httpx.Response(200, json=pod(dataCenterId="EU-RO-1")),
+                 "GET_/v2/pods": httpx.Response(200, json={"pods": [pod(dataCenterId="EU-RO-1")]})})
+    (instance,) = await provider(api).list_instances("p/")
+    assert instance.country == "RO" and (await provider(api).status(instance)).country == "RO"
