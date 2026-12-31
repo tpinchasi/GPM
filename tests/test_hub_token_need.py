@@ -639,6 +639,24 @@ def test_a_machine_that_serves_a_model_by_another_build_is_ready_only_while_that
     rented.wait(lambda: host.released)
 
 
+def test_a_build_the_catalog_does_not_list_is_never_asked_for(onnx_pool, monkeypatch):
+    """Whatever a machine says is on its disk or loaded: only builds the operator's catalog lists for
+    its models are asked for, in place of one set aside too."""
+    monkeypatch.setattr(KeepsItOnDisk, "reloading", [0])
+    rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch, KeepsItOnDisk)
+    host, fleet = rented.host, rented.fleet
+    fleet.hub_read_token = lambda: None
+    fleet.config.catalog[CLASSIFIER].variants.reverse()
+    rented.passes(4)
+    assert fleet.builds_wanted(host) == {ONNX_FILE}
+    planted = "0/not-the-operators.onnx"  # first by name, on its disk and loaded
+    for there in ([planted], [planted, ONNX_FILE], [planted, "chatter:7b", ONNX_FILE]):
+        host.last_facts = {"engine": {"models_on_disk": [{"tag": tag} for tag in there]}}
+        host.last_held = frozenset(there)
+        wanted = fleet.builds_wanted(host)
+        assert wanted <= {ONNX_FILE, CLOSED}, wanted
+
+
 def test_a_machine_with_a_build_set_aside_whose_agent_is_silent_for_good_is_given_up(onnx_pool, monkeypatch):
     rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch)
     host = rented.host

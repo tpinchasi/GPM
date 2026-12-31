@@ -94,11 +94,18 @@ def test_only_the_supervisor_pulls_and_only_for_configured_tags():
     # request and never from a guessed name. Since D94 each host is prepared for the models it
     # was bought for, which are chosen from configuration at purchase — so what is asserted is
     # that every pull loop takes its tags from that resolution and from nowhere else.
-    assert "tags = sorted(self.tags_for(host))" in text
-    assert text.count("tags = sorted(") == text.count("tags = sorted(self.tags_for(host))")
+    # `builds_wanted` is `tags_for` less what is set aside, and in its place a build the catalog lists
+    # for the same model (D395): that a machine cannot add one of its own to it is asserted by running
+    # it (`test_a_build_the_catalog_does_not_list_is_never_asked_for`, tests/test_hub_token_need.py).
+    assert "tags = sorted(self.builds_wanted(host))" in text
+    assert text.count("tags = sorted(") == (text.count("tags = sorted(self.tags_for(host))")
+                                            + text.count("tags = sorted(self.builds_wanted(host))"))
+    tree = ast.parse(text)
+    wanted = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "builds_wanted")
+    asked = {n.func.attr for n in ast.walk(wanted) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+    assert asked == {"tags_for", "set_aside", "_there", "_build_of_each_model", "items", "_listed"}
 
     # And that the resolution itself is the catalog's, against the models the pool assigned.
-    tree = ast.parse(text)
     resolver = next(
         node for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef) and node.name == "tags_for"
