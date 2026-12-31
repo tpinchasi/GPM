@@ -19,6 +19,7 @@ from gpm_server.config import SlowedCardsConfig
 from gpm_server.db import Database
 from gpm_server.ledger import EventLog
 from gpm_server.providers import FakeProvider, default_offer
+from gpm_server.strategies import Load
 from gpm_server.supervisor import Supervisor, hostagent
 from gpm_server.supervisor.card_watch import CardWatch
 from gpm_server.supervisor.control import create_control_app
@@ -304,10 +305,24 @@ def test_it_is_over_only_once_it_has_run_without_it_as_long():
     assert follow((WELL, 20), (HOT, 10), (WELL, 15), track=slowed, at=310.0).slowed
 
 
-def test_a_long_rest_does_not_end_it_nor_bring_its_end_nearer():
+def test_a_rest_does_not_end_it_however_long_and_healthy_work_adds_up_across_rests():
     slowed = follow((HOT, 31), (WELL, 20), (IDLE, 60))
-    assert slowed.slowed and follow((WELL, 20), track=slowed, at=1110.0).slowed
-    assert not follow((WELL, 31), track=slowed, at=1110.0).slowed
+    assert slowed.slowed and slowed.level_s == 100.0, "two hundred seconds of healthy work stand"
+    assert follow((WELL, 9), track=slowed, at=1110.0).slowed
+    assert not follow((WELL, 10), track=slowed, at=1110.0).slowed
+    assert follow((HOT, 31), (IDLE, 6 * 360)).slowed, "six idle hours end nothing"
+
+
+def test_a_healthy_card_working_in_short_pieces_ends_it():
+    pieces = [(WELL, 12), (IDLE, 48)]  # two minutes of work, eight of nothing
+    assert follow((HOT, 31), *pieces * 2).slowed
+    assert not follow((HOT, 31), *pieces * 3).slowed
+
+
+def test_a_slowed_card_working_in_short_pieces_far_apart_is_not_noticed():
+    """The spec says so: what is counted towards noticing is forgotten over a longer gap."""
+    assert not follow(*[(HOT, 24), (IDLE, 48)] * 20).slowed
+    assert follow(*[(HOT, 24), (IDLE, 24)] * 2).slowed
 
 
 @pytest.mark.parametrize("wrong", [{"clock_below": 0}, {"clock_below": 1.5}, {"for_minutes": 0}, {"hot_c": 10}, {"hot": 1}])
@@ -522,11 +537,97 @@ async def parked(db):
     return fleet, host, fleet.open_lease(workers=4, max_hours=2, max_spend=1.0, allow_rent=True)
 
 
-async def test_a_parked_host_on_such_a_machine_is_released_where_it_would_be_started_again(db):
+async def test_a_parked_host_on_such_a_machine_is_not_started_again_and_the_pass_releases_it(db):
     fleet, host, lease = await parked(db)
+    prepared_under = host.lease_id
     fleet.avoid_slowed_machine(host, "787 of 2430 MHz")
     assert await fleet.restart_parked(lease) is None
-    assert host.released and not [i for i in fleet.provider.instances.values() if i.state != "destroyed"]
+    assert host.state == "parked" and fleet.leases.get(prepared_under).is_open, "only passed over"
+    await fleet.release_parked_put_aside()
+    assert host.released and not billing(fleet)
+    assert not fleet.leases.get(prepared_under).is_open and fleet.leases.get(lease.lease_id).is_open
+
+
+def billing(fleet):
+    return [i for i in fleet.provider.instances.values() if i.state != "destroyed"]
+
+
+DEMAND = {"ready_workers_higher_tiers": 0, "idle_seconds": {}, "pressure": True,
+          "load": Load(busy_workers=0, ready_workers=0, waiting=8)}
+
+
+def fleet_that_rents_at_once(db, allocation):
+    return make_fleet(db, FakeProvider(offers=offers()), allocation=allocation,
+                      dynamic={"window_s": 0, "ramp_backoff_s": 0}, teardown={"idle_minutes": 1})
+
+
+@pytest.mark.parametrize("allocation", ["lease", "dynamic"])
+async def test_nothing_is_rented_under_the_lease_a_released_parked_host_closed(db, allocation):
+    fleet = fleet_that_rents_at_once(db, allocation)
+    fleet.rented.teardown.avoid_slowed_machine_days = 0
+    host = await fleet.prepare(max_spend=1.00, max_hours=2)
+    host.card_slowed = "787 of 2430 MHz"
+    await fleet.park(host, "between runs")
+    assert host.state == "parked"
+    host.idle_since, fleet.unit().idle_gate = time.time(), True  # load would start it again at once
+    fleet.rented.teardown.avoid_slowed_machine_days = 7
+    await fleet.pass_once(**DEMAND)
+    assert host.released and not fleet.leases.get(host.lease_id).is_open
+    assert not billing(fleet) and not fleet.hosts
+
+
+@pytest.mark.parametrize("allocation", ["lease", "dynamic"])
+async def test_nothing_is_rented_under_a_lease_closed_since_the_caller_read_it(db, allocation, monkeypatch):
+    fleet = fleet_that_rents_at_once(db, allocation)
+    lease = fleet.open_lease(workers=4, max_hours=2, max_spend=1.0, allow_rent=True)
+    search = fleet.provider.search_offers
+
+    async def closed_meanwhile(query):
+        if fleet.leases.get(lease.lease_id).is_open:
+            fleet.leases.close(lease.lease_id, "the operator closed it")
+        return await search(query)
+
+    monkeypatch.setattr(fleet.provider, "search_offers", closed_meanwhile)
+    await fleet.acquire([lease], 0, pressure=True, load=DEMAND["load"])
+    assert not fleet.provider.instances and not fleet.hosts
+    assert "no longer an open lease" in fleet.events.recent(5, kind="rent_refused")[0]["summary"]
+
+
+@pytest.mark.parametrize("allocation", ["lease", "dynamic"])
+async def test_an_outbid_host_on_such_a_machine_is_released_and_another_machine_rented(db, allocation):
+    fleet = fleet_that_rents_at_once(db, allocation)
+    fleet.open_lease(workers=4, max_hours=2, max_spend=1.0, allow_rent=True)
+    await fleet.pass_once(**DEMAND)
+    (host,) = fleet.hosts.values()
+    fleet.avoid_slowed_machine(host, "787 of 2430 MHz")
+    fleet.provider.evict(host.instance.instance_id)
+    await fleet.pass_once(**DEMAND)
+    assert host.released
+    (event,) = fleet.events.recent(20, kind="eviction")
+    assert event["numbers"]["action"] == "replace" and "not won back" in event["numbers"]["reasons"][0]
+    assert "slowed itself down" in event["summary"]
+    (other,) = fleet.hosts.values()
+    assert other.offer.machine_id != host.offer.machine_id
+
+
+@pytest.mark.parametrize("allocation", ["lease", "dynamic"])
+async def test_an_outbid_prepared_host_on_such_a_machine_is_not_replaced(db, allocation):
+    fleet = fleet_that_rents_at_once(db, allocation)
+    host = await fleet.prepare(max_spend=1.00, max_hours=2)
+    fleet.avoid_slowed_machine(host, "787 of 2430 MHz")
+    fleet.provider.evict(host.instance.instance_id)
+    await fleet.pass_once(**DEMAND)
+    assert host.released and not fleet.leases.get(host.lease_id).is_open and not billing(fleet)
+    assert not fleet.events.recent(20, kind="rent_refused"), "its closed lease was not even weighed"
+
+
+async def test_an_outbid_host_is_won_back_where_the_operator_lifted_it(db):
+    fleet = make_fleet(db, FakeProvider(offers=offers()), teardown={"avoid_slowed_machine_days": 0})
+    host = await fleet.prepare(max_spend=1.00, max_hours=2)
+    host.card_slowed = "787 of 2430 MHz"
+    fleet.provider.evict(host.instance.instance_id)
+    await fleet.handle_evictions()
+    assert not host.released and host.rebid_at is not None
 
 
 async def test_a_parked_host_avoided_for_another_reason_is_started_as_before(db):

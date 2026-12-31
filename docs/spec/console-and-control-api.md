@@ -234,7 +234,7 @@ closed lease, which may spend nothing more — `hours_left` — a closed lease's
 closed — and `reported_after_release` — the dollars its providers reported for its machines after each was released — and `charges_awaited`, how many of its released machines' charges are still asked for (D323); the console's Leases screen says both under the spent figure where they are not zero |
 | `POST /pool/hosts/test` | Test connection for an unsaved host definition |
 | `POST /pool/hosts/prepare`, `GET /pool/hosts/prepare/{id}` | Prepare a rented host; progress. Optional `kind` (`interruptible` · `on_demand`) rents the best offer of that kind; optional `offer_id` rents that one offer or nothing (D55). A refusal says the actual reason and that nothing was spent |
-| `POST /pool/hosts/{id}/drain | release | park | restart | disable | enable` | Per-host actions |
+| `POST /pool/hosts/{id}/drain | release | park | restart | disable | enable` | Per-host actions. The answer's `action` is what was done: `release` where *park* released the host instead (supervisor.md §3.5, §8) |
 | `POST /pool/hosts/{id}/engine/upgrade`, `POST /pool/hosts/{id}/engine/rollback` | For a host whose agent installs its engine (D153): switch to the staged version now, through the same drain and check; or go back to the previous version. The host id typed again (`confirm`) |
 | `POST /pool/hosts/{id}/funds-restored` | A hosted API's money is back (D164): the router routes to it again. 404 for a host that is not a hosted API; the event names what the provider had said |
 | `GET /pool/balances` | Every provider account's balance: source (`provider`, `typed`, `unknown`), amount and its moment, spent here since, the estimate left, whether the provider can be read, and the last read's words (D188) |

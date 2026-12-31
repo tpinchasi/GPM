@@ -175,14 +175,15 @@ def follow(track: Track, card: Card, at: float, cfg: "SlowedCardsConfig") -> Tra
     working and not slowed takes the same away, and one that cannot judge it — idle between two pieces
     of work — changes nothing: a card slowed for most of its work is noticed, however its looks are
     mixed, and one that is hot for moments is not. Once no look has judged it for longer than it takes
-    to count, what was counted towards a change is forgotten: work that ended long ago says nothing of
-    work now, and an episode is not over for want of it. The same look answered twice is not two."""
+    to count, what was counted towards noticing it is forgotten: work that ended long ago says nothing
+    of work now. An episode under way keeps its level through any rest: only healthy work ends it, and
+    pieces of that add up however far apart. The same look answered twice is not two."""
     if track.looked_at is not None and at - track.looked_at < 0.5:
         return track
     found, needed = judge(card, cfg), cfg.for_minutes * 60
     level, judged_at, slowed = min(track.level_s, needed), track.judged_at, track.slowed
-    if judged_at is not None and at - judged_at > needed + MOST_BETWEEN_LOOKS_S:
-        level = needed if slowed else 0.0
+    if not slowed and judged_at is not None and at - judged_at > needed + MOST_BETWEEN_LOOKS_S:
+        level = 0.0
     if found.state != NOT_JUDGED:
         step = 0.0 if track.looked_at is None else min(at - track.looked_at, MOST_BETWEEN_LOOKS_S)
         level = min(needed, level + step) if found.state == SLOWED else max(0.0, level - step)

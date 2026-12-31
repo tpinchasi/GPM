@@ -127,7 +127,8 @@ limit. A lease belongs to a workload ([workloads.md](workloads.md), D115): one o
 belongs to the shared workload; `gpm workload create` opens one bound to the workload it makes. The models are the pool's own set. `--allow-rent` is what permits money to be spent;
 without it the lease is served by local and fixed hosts only. **A lease that can rent must carry
 a dollar cap.** Inside an open lease the supervisor may bid, recover and replace unattended;
-with no lease, or a lease exhausted, rented hosts are drained and released. A lease may tighten
+with no lease, or a lease exhausted, rented hosts are drained and released. Right before a provider is
+asked for a machine the lease is read again: one closed since the rental began rents nothing (D396). A lease may tighten
 the pool's configured limits, never loosen them. An abandoned lease expires by its time limit.
 
 **A rented host is watched while it comes up** (D54). `teardown.max_starting_minutes`: its
@@ -367,9 +368,11 @@ same away, each a minute at most, and one that does not judge it changes nothing
 slowed once the figure reaches the top, and no longer once it is back at 0 — so a card slowed for
 most of its work is noticed though it recovers for a moment between two jobs, in as long as
 slowed work takes to outweigh the rest by five minutes; one hot for moments is not, the work between
-them taking away what they added. After no look has judged it for longer than `for_minutes` and a
-minute, what was counted towards a change is forgotten: a figure on its way up is 0 again, and an
-episode under way needs its whole `for_minutes` to end. The same look at the cards answered twice
+them taking away what they added. After no look has judged a card that does not count for longer than
+`for_minutes` and a minute, its figure is 0 again. So a card that is always slowed, but works for less
+than `for_minutes` at a time with longer gaps than that between, is not noticed. A card that counts
+keeps its figure through any rest: healthy work ends the episode, in pieces however far apart, and a
+card that only idles never ends it. The same look at the cards answered twice
 (`cards_read_age_s`) is one. Nothing is asked more often than it was: the pass's own looks are the
 samples. An AMD card that gives only its hottest point's temperature is not judged: `hot_c` is about
 the edge, and its files give no reason.
@@ -382,8 +385,11 @@ offer) is not rented again for `rented.teardown.avoid_slowed_machine_days` (7), 
 (§6.1): from when it was noticed, and from its release where a card still counts then. Where the
 provider's id names a class of machine (`machine_ids_are_machines` false) it is not put aside, and
 the event says so. A host whose card counts as slowed, or whose machine is put aside for one, is
-released where it would be parked — by an operator's *Park* too — and one already parked is released
-where it would be started again: it would come back to the same card, and parked it bills for its disk.
+released where it would be parked — by an operator's *Park* too, which then answers `release` — and one
+already parked is released by the next pass, before the pass reads the leases it rents under: it would
+come back to the same card, and parked it bills for its disk. One that is outbid is not bid for
+again: it is released, and its lease rents another where it still needs one. As with any release, a
+**prepared** host's lease closes with its last host, where parking would have kept it open.
 **An operator has such machines back** by setting `avoid_slowed_machine_days` to 0: none is then
 skipped, parked or not, those put aside before included; set above 0 again, those whose days are not
 over are skipped again. These avoidances are kept apart from every other (`slowed_card` in the

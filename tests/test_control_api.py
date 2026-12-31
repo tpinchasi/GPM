@@ -497,6 +497,19 @@ def test_allocation_can_be_switched_on_from_the_rented_screen(control, tmp_path)
     assert reloaded.rented.dynamic.max_round == 3
 
 
+def test_park_answers_with_what_was_done(control):
+    """A host whose card slowed itself down is released where it would be parked (D396)."""
+    supervisor, url, _ = control
+    with client(url) as http:
+        for slowed, done in ((None, "park"), ("787 of 2430 MHz", "release")):
+            http.post("/pool/hosts/prepare", json={"max_spend": 1.0, "max_hours": 1, "when_ready": "join"})
+            (host,) = supervisor.fleet.hosts.values()
+            host.card_slowed = slowed
+            answer = http.post(f"/pool/hosts/{host.host_id}/park")
+            assert answer.json() == {"host_id": host.host_id, "action": done}
+            http.post(f"/pool/hosts/{host.host_id}/release")
+
+
 # --- what the console needs to see (D93, D94) ---
 
 

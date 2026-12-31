@@ -4001,7 +4001,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             await fleet.destroy(host, "operator asked")
         else:
             return _error(400, "unknown_action", f"{action!r} is not park, drain or release")
-        return JSONResponse({"host_id": host_id, "action": action})
+        # What was done: a host not worth keeping parked is released instead (D139, D396).
+        done = "release" if action == "park" and host.released else action
+        return JSONResponse({"host_id": host_id, "action": done})
 
     @app.post("/pool/down")
     async def down() -> JSONResponse:

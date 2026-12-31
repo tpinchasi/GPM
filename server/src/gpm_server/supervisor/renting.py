@@ -1862,6 +1862,7 @@ class Fleet:
         await self.beat_deadman_timers()
         await self.sweep_orphans()
         await self.expire_parked()
+        await self.release_parked_put_aside()
 
         await self.record_spend_all()
         # Before the limits, so a lease still open is held to a figure read after a release (D323).
@@ -1889,6 +1890,9 @@ class Fleet:
                 open_leases, idle_seconds, ready_workers_higher_tiers if workload is None else 0,
                 workload=workload, group=group, load=None if workload is None else per_unit(loads, workload, group),
             )
+        # And again: a prepared host released above — evicted, idle, or put aside for its card —
+        # closed its lease with it (D47), which must rent nothing now.
+        open_leases = self.leases.open_leases()
         for workload, group in units:
             await self.acquire(
                 open_leases, ready_workers_higher_tiers if workload is None else 0,
@@ -5521,10 +5525,9 @@ class Fleet:
                 continue
             if holding is not None and holding not in self.models_of(host):
                 continue
-            slowed = self.put_aside_for_its_card(host)
-            if slowed is not None:
-                # Never started again, so parked it would only bill for its disk (D396).
-                await self.destroy(host, f"released rather than started again: {slowed}")
+            if self.put_aside_for_its_card(host) is not None:
+                # Never started again (D396). Only passed over here: releasing it can close the very
+                # lease the caller goes on to rent under, so the pass releases it, before any.
                 continue
             if host.connection_name not in self.searchable():
                 continue  # a disabled connection rents nothing, a restart included (D129)
@@ -5615,6 +5618,17 @@ class Fleet:
                 await self.destroy(
                     host, f"parked longer than the {self.rented.teardown.max_park_hours}h limit"
                 )
+
+    async def release_parked_put_aside(self) -> None:
+        """A parked host put aside for its card is never started again, so it would only bill for its
+        disk (D396). A step of its own, before the pass reads the leases it rents under: a prepared
+        host's lease closes with it (D47)."""
+        for host in list(self.hosts.values()):
+            if host.released or host.state != "parked":
+                continue
+            slowed = self.put_aside_for_its_card(host)
+            if slowed is not None:
+                await self.destroy(host, f"released rather than kept parked: {slowed}")
 
     # --- adopting what a previous supervisor rented (spec §1.2) ---
 
@@ -6123,8 +6137,11 @@ class Fleet:
 
             offers = await self._offers(fresh=True)
             same_machine = next((o for o in offers if self._at(o) == self._at(host.offer) and o.bidding), None)
-            if not host.offer.bidding:
-                same_machine = None  # a spot host taken back is replaced: there is no bid to win it with
+            slowed = self.put_aside_for_its_card(host)
+            if not host.offer.bidding or slowed is not None:
+                # Won back, it would be the same slowed card (D396); and a spot host taken back is
+                # replaced: there is no bid to win it with.
+                same_machine = None
             elif same_machine is None and host.interruptible:
                 # Outbid means someone else holds it now, so the search does not list it: ask
                 # for this machine's own price (D109).
@@ -6148,6 +6165,7 @@ class Fleet:
                 self._lease_view(lease),
                 self.rented.bidding,
                 self.rented.policy_in_force,
+                not_wanted=slowed,
             )
             # Say what happens next, not the strategy's label for it. Found live: "was outbid:
             # replace … replacing on 43532" on a prepared host, whose lease closed with it a
@@ -6182,7 +6200,7 @@ class Fleet:
                     self.replace_later(host)
             self.events.record(
                 "eviction",
-                f"{host.host_id} was outbid: {outcome}",
+                f"{host.host_id} was outbid: {outcome}" + (f"; not won back: {slowed}" if slowed else ""),
                 numbers={"action": decision.action, "reasons": decision.reasons, "bid": decision.bid, **said},
                 host_id=host.host_id,
                 lease_id=lease.lease_id,
@@ -7536,6 +7554,14 @@ class Fleet:
                 # The last guard (D210): an offer from before the key went missing, or one handed in.
                 self.last_refusal = blocked
                 continue
+            # The lease as it is now, not as the caller read it: the searches above take a while, and
+            # what closed it meanwhile — an operator, or its last host's release — ended what it
+            # may spend. Nothing is awaited from here to the create.
+            now_held = self.leases.get(lease.lease_id)
+            if now_held is None or not now_held.is_open or not now_held.allow_rent:
+                self.last_refusal = f"{lease.lease_id} is no longer an open lease that may rent; nothing is rented under it"
+                self.events.record("rent_refused", self.last_refusal, lease_id=lease.lease_id)
+                return None
             created = True
             host_id = f"rented-{uuid.uuid4().hex[:6]}"
             workers, workers_why = self.workers_for(offer, workload, tuple(for_this_host) if spec is not None else None)
