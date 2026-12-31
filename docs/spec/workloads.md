@@ -818,7 +818,7 @@ takes effect at the first minute after it, and one it repeats, at the first occu
 - **A switch is paid for before it is allowed.** The lease's `workers` is the largest `parallel`
   any reachable steady state has. The derived budget (§2 step 4) is priced hour by hour at the
   dearest state the rules can reach, **plus the overlap** of each reachable switch (both sets of
-  hosts for the 90th-percentile time to ready); a typed budget must hold it, and the pool caps
+  hosts for the 90th-percentile time to ready); a typed budget must hold that, without the downloads a derived one holds (§2), and the pool caps
   checked at creation (§2) count it. A switch the caps have no room for when it comes due waits,
   and the Now line says why.
 - **Time windows** take effect at the first pass after their boundary, never before.

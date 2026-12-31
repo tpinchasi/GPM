@@ -60,6 +60,11 @@ def _machines_said(was: Optional[dict[str, Any]], code: str, message: Optional[s
             **({"coming": sorted(on_the_way)} if on_the_way else {}), **({"given_up": given_up} if given_up else {})}
 
 
+def _without_downloads(plan: dict[str, Any]) -> float:
+    """A plan's derived budget less the downloads in it (D394): each machine's own, and one to spare."""
+    return round(plan["derived_budget"] - 2 * plan["spare_download"], 2)
+
+
 class WorkloadRefused(Exception):
     """A workload that cannot be created, extended or ended as asked — said in words."""
 
@@ -625,6 +630,10 @@ class Workloads:
         here_hourly = float(plan.get("hourly_total") or 0.0)
         here_min = float(plan.get("minutes_to_serve") or 0.0)
         needed, dearest, overlaps, times = plan["derived_budget"], req.kind, 0.0, 0
+        # What a typed one must hold: the same without its downloads, which a derived one holds (D394).
+        # The dearest kind is judged so too: one with a dear download may not be the dearest to run.
+        here = least = _without_downloads(plan)
+        dearest_typed = req.kind
         others: dict[str, dict[str, Any]] = {}
         for rule in serving.rules:
             if not (rule.switch or "").startswith("rented:"):
@@ -638,26 +647,30 @@ class Workloads:
                 others[kind] = other
                 if other["derived_budget"] > needed:
                     needed, dearest = other["derived_budget"], kind
+                if _without_downloads(other) > least:
+                    least, dearest_typed = _without_downloads(other), kind
             other = others[kind]
             count = _switch_times(rule, req.hours)
             times += count
             overlaps += count * (here_hourly * float(other["minutes_to_serve"])
                                  + float(other["hourly_total"]) * here_min) / 60
-        needed = round(needed + overlaps, 2)
+        needed, least = round(needed + overlaps, 2), round(least + overlaps, 2)
+
+        def said(kind: str, dollars: float) -> str:
+            return (f"its rules can switch steady to {kind} machines: priced there for every hour, with both sets of "
+                    f"hosts while each is prepared, both ways, up to {times} time(s) — ${dollars:.2f}")
+
         plan["switch_budget"] = {"needed": needed, "dearest": dearest, "switches": switches,
                                  "overlaps": round(overlaps, 2), "times": times}
         if needed > plan["derived_budget"]:
-            said = (f"its rules can switch steady to {dearest} machines: priced there for every hour, with both sets of "
-                    f"hosts while each is prepared, both ways, up to {times} time(s) — ${needed:.2f}")
-            plan["reasons"].append(said)
+            plan["reasons"].append(said(dearest, needed))
             plan["derived_budget"] = needed
             if dearest in others:
                 plan["spare_download"] = others[dearest]["spare_download"]
             if plan["budget_derived"]:
                 plan["max_spend"] = needed
-            elif req.max_spend is not None and req.max_spend < round(needed - plan["spare_download"], 2):
-                # A typed one need not hold what a derived one keeps to spare (D394).
-                plan["refused"] = f"{said}, more than the ${req.max_spend:.2f} typed"
+        if not plan["budget_derived"] and req.max_spend is not None and least > here and req.max_spend < least:
+            plan["refused"] = f"{said(dearest_typed, least)}, more than the ${req.max_spend:.2f} typed"
         return plan
 
     def _plan_without_machines(self, req: WorkloadRequest) -> dict[str, Any]:
