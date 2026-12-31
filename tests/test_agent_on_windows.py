@@ -62,6 +62,7 @@ def test_a_windows_machine_with_nvidia_cards_is_described_as_linux_would_describ
     # The same queries Linux asks, and nothing else: no rocm-smi, no sysctl.
     assert asked == [
         ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+        *agent_facts.NVIDIA_DETAILS_NOW,  # refused here, as by a tool that knows none of its forms (D396)
         ["nvidia-smi", "--query-gpu=compute_cap,driver_version", "--format=csv,noheader"],
     ]
 

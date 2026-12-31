@@ -231,6 +231,8 @@ class RentedHost:
     agent: Optional[hostagent.RentedAgent] = None
     agent_facts: Optional[dict] = None
     agent_models: Optional[dict] = None
+    #: Why its card counts as having slowed itself down, while it does (D396).
+    card_slowed: Optional[str] = None
     #: For an engine that loads by being restarted (D97): the models on disk the last time the
     #: pool asked for that restart, and when. One ask per set of downloaded models — a restart
     #: takes minutes, and asking again every pass would only ever interrupt it.
@@ -1210,6 +1212,9 @@ class Fleet:
         #: Machines that just failed to start or to download, and until when they are skipped.
         #: In memory only: a restart forgets, which costs at most one more try.
         self.avoided: dict[str, tuple[float, str]] = {}
+        #: The same for machines whose card slowed itself down (D396), apart: they are skipped only
+        #: while `avoid_slowed_machine_days` is above 0.
+        self.slowed_machines: dict[str, tuple[float, str]] = {}
         self._value_avoids_restored = False
         #: Models whose build the directory has not measured, from the last size worked out: the
         #: disk check and the download cost leave them out, and the preview says so (D108).
@@ -1733,6 +1738,11 @@ class Fleet:
                 log.warning("%s's estimate to its release was not written: %s", host.host_id, exc)
         self.await_charges(host.connection_name, host.instance, host.host_id, host.lease_id, host.charges_base,
                            released_at)
+        if host.card_slowed:
+            try:
+                self.avoid_slowed_machine(host, host.card_slowed)  # counted from when it could be rented again
+            except Exception as exc:  # noqa: BLE001 — as above: the release stands
+                log.warning("%s's machine was not put aside at its release: %s", host.host_id, exc)
 
     async def read_charges_after_release(self) -> None:
         """Each released machine's charge, asked of its provider every
@@ -1908,6 +1918,7 @@ class Fleet:
         await self.beat_deadman_timers()
         await self.sweep_orphans()
         await self.expire_parked()
+        await self.release_parked_put_aside()
 
         await self.record_spend_all()
         # Before the limits, so a lease still open is held to a figure read after a release (D323).
@@ -1935,6 +1946,9 @@ class Fleet:
                 open_leases, idle_seconds, ready_workers_higher_tiers if workload is None else 0,
                 workload=workload, group=group, load=None if workload is None else per_unit(loads, workload, group),
             )
+        # And again: a prepared host released above — evicted, idle, or put aside for its card —
+        # closed its lease with it (D47), which must rent nothing now.
+        open_leases = self.leases.open_leases()
         for workload, group in units:
             await self.acquire(
                 open_leases, ready_workers_higher_tiers if workload is None else 0,
@@ -4249,7 +4263,8 @@ class Fleet:
             }
             if decision.rent and lease is not None:
                 parked = next((h.host_id for h in self.hosts_of(None)
-                               if h.state == "parked" and model in self.models_of(h)), None)
+                               if h.state == "parked" and model in self.models_of(h)
+                               and self.put_aside_for_its_card(h) is None), None)
                 refusal = self._refuse_for_caps(Demand(wanted_workers=lease.workers, ready_workers_higher_tiers=0,
                                                        rented_workers=0), lease)
                 stopped = self.stop_in_force(self.shared_stop_key(lease.lease_id, profile, holds))
@@ -4628,24 +4643,67 @@ class Fleet:
             numbers={"machine": machine_id, "minutes": minutes, "avoid_until": until, "why": why},
         )
 
+    def avoid_slowed_machine(self, host: RentedHost, why: str) -> Optional[float]:
+        """Do not rent this host's machine again for `avoid_slowed_machine_days`: its card slowed
+        itself down (D396). Until when — or None where it is not put aside: the setting is 0, or its
+        provider's id names a class of machine, whose good ones avoiding it would bar too (as
+        `give_up_for_value`). Called as it is noticed and again at its release, which counts the days
+        from there. Kept apart from every other avoidance: neither shortens nor hides the other."""
+        days = self.rented.teardown.avoid_slowed_machine_days
+        if days <= 0 or not self._capability(host, "machine_ids_are_machines", True):
+            return None
+        machine, until = host.offer.machine_id, time.time() + days * 86400
+        why = f"has a card that slowed itself down ({why})"
+        self.slowed_machines[machine] = (until, why)
+        self.events.record(
+            "machine_avoided", f"machine {machine} {why}; not renting it for {days:g} days",
+            numbers={"machine": machine, "minutes": days * 1440, "avoid_until": until, "why": why, "slowed_card": True},
+            host_id=host.host_id, lease_id=host.lease_id)
+        return until
+
+    def put_aside_for_its_card(self, host: RentedHost) -> Optional[str]:
+        """Why this host is not to be kept parked, nor started again once it is: its card counts as
+        slowed down, or its machine is put aside for one (D396) — or None, as always while
+        `avoid_slowed_machine_days` is 0."""
+        if self.rented.teardown.avoid_slowed_machine_days <= 0:
+            return None
+        if host.card_slowed:
+            return f"its machine has a card that slowed itself down ({host.card_slowed})"
+        self._restore_avoided()
+        until, why = self.slowed_machines.get(host.offer.machine_id, (0.0, ""))
+        return f"its machine {why}" if until > time.time() else None
+
+    #: How many of the newest avoidances are read back at a start: a machine put aside for days must
+    #: be found behind every bid lost since, each an avoidance of its own.
+    AVOIDANCES_READ = 5000
+
+    def _restore_avoided(self) -> None:
+        """Read back after a restart, once: a machine given up for bad value would be bought straight
+        back, as the cheapest (D75), and one whose bid just lost bid on again at once — the burst of
+        creates that tripped the provider's request limits (D124)."""
+        if self._value_avoids_restored:
+            return
+        self._value_avoids_restored = True
+        now = time.time()
+        for event in self.events.recent(200, kind="replaced_for_value"):
+            until, machine = event["numbers"].get("avoid_until"), event["numbers"].get("machine")
+            if until and machine and until > now:
+                self.avoided.setdefault(machine, (until, "given up for bad value"))
+        for event in self.events.recent(self.AVOIDANCES_READ, kind="machine_avoided"):
+            numbers = event["numbers"] or {}
+            until, machine = numbers.get("avoid_until"), numbers.get("machine")
+            if isinstance(until, (int, float)) and isinstance(machine, str) and until > now:
+                kept = self.slowed_machines if numbers.get("slowed_card") is True else self.avoided
+                kept.setdefault(machine, (until, str(numbers.get("why") or "avoided before a restart")))
+
     def avoided_now(self) -> dict[str, str]:
         now = time.time()
-        if not self._value_avoids_restored:
-            # Read back after a restart: a machine given up for bad value would be bought straight
-            # back, as the cheapest (D75), and one whose bid just lost bid on again at once — the
-            # burst of creates that tripped the provider's request limits (D124).
-            self._value_avoids_restored = True
-            for event in self.events.recent(200, kind="replaced_for_value"):
-                until, machine = event["numbers"].get("avoid_until"), event["numbers"].get("machine")
-                if until and machine and until > now:
-                    self.avoided.setdefault(machine, (until, "given up for bad value"))
-            for event in self.events.recent(200, kind="machine_avoided"):
-                numbers = event["numbers"] or {}
-                until, machine = numbers.get("avoid_until"), numbers.get("machine")
-                if isinstance(until, (int, float)) and isinstance(machine, str) and until > now:
-                    self.avoided.setdefault(machine, (until, str(numbers.get("why") or "avoided before a restart")))
+        self._restore_avoided()
         self.avoided = {m: (until, why) for m, (until, why) in self.avoided.items() if until > now}
+        self.slowed_machines = {m: (until, why) for m, (until, why) in self.slowed_machines.items() if until > now}
         skipped = {m: why for m, (_, why) in self.avoided.items()}
+        if self.rented.teardown.avoid_slowed_machine_days > 0:  # at 0 an operator has them all back
+            skipped |= {m: why for m, (_, why) in self.slowed_machines.items()}
         # A machine this pool already rents still appears in the interruptible listing — its
         # GPU is "available" to anyone who outbids the tenant, and the tenant is us. Bidding on
         # it either fails or evicts our own host at a higher price (seen live: both).
@@ -5544,6 +5602,10 @@ class Fleet:
                 continue
             if holding is not None and holding not in self.models_of(host):
                 continue
+            if self.put_aside_for_its_card(host) is not None:
+                # Never started again (D396). Only passed over here: releasing it can close the very
+                # lease the caller goes on to rent under, so the pass releases it, before any.
+                continue
             if host.connection_name not in self.searchable():
                 continue  # a disabled connection rents nothing, a restart included (D129)
             limit = self.lease_hours_on(host.connection_name)
@@ -5633,6 +5695,17 @@ class Fleet:
                 await self.destroy(
                     host, f"parked longer than the {self.rented.teardown.max_park_hours}h limit"
                 )
+
+    async def release_parked_put_aside(self) -> None:
+        """A parked host put aside for its card is never started again, so it would only bill for its
+        disk (D396). A step of its own, before the pass reads the leases it rents under: a prepared
+        host's lease closes with it (D47)."""
+        for host in list(self.hosts.values()):
+            if host.released or host.state != "parked":
+                continue
+            slowed = self.put_aside_for_its_card(host)
+            if slowed is not None:
+                await self.destroy(host, f"released rather than kept parked: {slowed}")
 
     # --- adopting what a previous supervisor rented (spec §1.2) ---
 
@@ -6166,8 +6239,11 @@ class Fleet:
 
             offers = await self._offers(fresh=True)
             same_machine = next((o for o in offers if self._at(o) == self._at(host.offer) and o.bidding), None)
-            if not host.offer.bidding:
-                same_machine = None  # a spot host taken back is replaced: there is no bid to win it with
+            slowed = self.put_aside_for_its_card(host)
+            if not host.offer.bidding or slowed is not None:
+                # Won back, it would be the same slowed card (D396); and a spot host taken back is
+                # replaced: there is no bid to win it with.
+                same_machine = None
             elif same_machine is None and host.interruptible:
                 # Outbid means someone else holds it now, so the search does not list it: ask
                 # for this machine's own price (D109).
@@ -6191,6 +6267,7 @@ class Fleet:
                 self._lease_view(lease),
                 self.rented.bidding,
                 self.rented.policy_in_force,
+                not_wanted=slowed,
             )
             # Say what happens next, not the strategy's label for it. Found live: "was outbid:
             # replace … replacing on 43532" on a prepared host, whose lease closed with it a
@@ -6225,7 +6302,7 @@ class Fleet:
                     self.replace_later(host)
             self.events.record(
                 "eviction",
-                f"{host.host_id} was outbid: {outcome}",
+                f"{host.host_id} was outbid: {outcome}" + (f"; not won back: {slowed}" if slowed else ""),
                 numbers={"action": decision.action, "reasons": decision.reasons, "bid": decision.bid, **said},
                 host_id=host.host_id,
                 lease_id=lease.lease_id,
@@ -7579,6 +7656,14 @@ class Fleet:
                 # The last guard (D210): an offer from before the key went missing, or one handed in.
                 self.last_refusal = blocked
                 continue
+            # The lease as it is now, not as the caller read it: the searches above take a while, and
+            # what closed it meanwhile — an operator, or its last host's release — ended what it
+            # may spend. Nothing is awaited from here to the create.
+            now_held = self.leases.get(lease.lease_id)
+            if now_held is None or not now_held.is_open or not now_held.allow_rent:
+                self.last_refusal = f"{lease.lease_id} is no longer an open lease that may rent; nothing is rented under it"
+                self.events.record("rent_refused", self.last_refusal, lease_id=lease.lease_id)
+                return None
             created = True
             host_id = f"rented-{uuid.uuid4().hex[:6]}"
             workers, workers_why = self.workers_for(offer, workload, tuple(for_this_host) if spec is not None else None)
@@ -8446,6 +8531,10 @@ class Fleet:
             # Its models are on its workload's volume, so a stopped host would keep nothing the
             # next host lacks, and would bill for it (D139).
             await self.destroy(host, f"{reason}; released rather than parked: its models are kept on its model volume")
+            return
+        slowed = self.put_aside_for_its_card(host)
+        if slowed is not None:
+            await self.destroy(host, f"{reason}; released rather than parked: {slowed}")  # (D396)
             return
         try:
             await self.provider_for(host).stop(host.instance)

@@ -251,6 +251,19 @@ async function drawHost() {
   refill(document.getElementById("host-dialog-body"), ...hostPanel(detail).filter(Boolean));
 }
 
+// Each card's heat and clock as its agent last said them, and what the pool made of them (D396).
+function cardsHeat(cards) {
+  const said = (value, unit) => (value === null || value === undefined ? null : `${value}${unit}`);
+  return el("div", {},
+    cards.slowed ? el("div", { class: "error" },
+      `A card has slowed itself down since ${clock(cards.slowed_since)}: ${cards.slowed_why || ""}. The machine works on, slower.`) : null,
+    ...(cards.cards || []).map((c) => el("div", {}, `${c.card}: `,
+      [said(c.temperature_c, " °C"), said(c.junction_temperature_c, " °C at its hottest point"),
+        c.core_clock_mhz == null ? null : `${c.core_clock_mhz}${c.core_clock_max_mhz == null ? "" : ` of ${c.core_clock_max_mhz}`} MHz`,
+        said(c.busy_percent, "% busy")].filter(Boolean).join(" · "),
+      (c.held_by || []).length ? el("span", { class: "muted" }, ` · clock held by ${c.held_by.join(", ").replaceAll("_", " ")}`) : null)));
+}
+
 function hostPanel(d) {
   const engine = d.engine || {};
   const progress = Object.entries(d.progress || {});
@@ -267,6 +280,7 @@ function hostPanel(d) {
     facts.push(["lease", d.lease_id || "—"]);
   }
   if (d.provider) facts.push(["the provider says", `${d.provider.state}${d.provider.detail ? " · " + d.provider.detail : ""}`]);
+  if (d.cards) facts.push(["cards", cardsHeat(d.cards)]);
   if (d.tunnel) facts.push(["tunnel", `${d.tunnel.up ? "up" : "down"} on :${d.tunnel.local_port} · ${d.tunnel.restarts} restart(s)`]);
   facts.push(["engine", engine.answers
     ? `answers · ${(engine.on_disk || []).length} on disk, ${(engine.loaded || []).length} loaded`
@@ -658,6 +672,7 @@ function agentPanel(host) {
     el("div", { class: "kv" },
       el("div", { class: "k" }, "machine"), el("div", {}, `${facts.os} · ${facts.arch}`),
       el("div", { class: "k" }, "accelerators"), el("div", {}, accelerators),
+      ...(agent.cards ? [el("div", { class: "k" }, "cards now"), cardsHeat(agent.cards)] : []),
       el("div", { class: "k" }, "capabilities"), el("div", {},
         (host.capabilities || []).join(", ") || "—",
         el("span", { class: "muted" }, (host.configured_capabilities || []).length ? " — as configured" : " — found by the agent")),
@@ -2704,7 +2719,8 @@ async function rentedHostsTab(status) {
         // What this machine was bought to serve, and what runs it (D93, D94). A pool buying
         // the wrong thing used to look exactly like one buying the right thing.
         el("td", {}, boughtFor(host)),
-        el("td", { class: "muted" }, `${host.machine} · ${host.hardware || ""}`),
+        el("td", { class: "muted" }, `${host.machine} · ${host.hardware || ""}`,
+          host.card_slowed ? el("div", { class: "error" }, "its card has slowed itself down") : null),
         el("td", {}, pricedPill(host), host.connection ? el("div", { class: "muted" }, host.connection) : null),
         el("td", { class: "num" }, rate(host.bid_hourly)),
         el("td", { class: "num" }, rate(host.storage_hourly)),
@@ -2784,6 +2800,7 @@ const TEARDOWN_FIELDS = [
   ["teardown", "pull_retry_after_s", "range", "wait before the second try; it doubles after", 1, 120, 1],
   ["teardown", "avoid_failed_machine_minutes", "range", "a machine that just failed is skipped for this long", 0, 240, 10],
   ["teardown", "avoid_lost_bid_minutes", "range", "a machine a bid just lost on is not bid on again for this long", 0, 240, 5],
+  ["teardown", "avoid_slowed_machine_days", "range", "a machine whose card slowed itself down for heat is not rented again for this many days; 0 has every such machine back", 0, 30, 1],
   ["teardown", "max_hours_without_deadman", "range", "the longest lease allowed where nothing on the host can stop it billing", 0.5, 12, 0.5],
 ];
 
@@ -4731,7 +4748,7 @@ const marketPanel = (market) => {
   }
   const skipped = Object.entries(market.avoided || {});
   const avoidedNote = skipped.length ? el("p", { class: "muted" },
-    "Skipped for now because they just failed: ",
+    "Skipped for now, each for its own reason: ",
     skipped.map(([machine, why]) => `${machine} (${why})`).join(" · ")) : null;
   // "Could not ask" is not "nothing out there" — say which, or an operator reads a throttled
   // provider as an empty market and goes looking for the wrong problem (D44).

@@ -202,6 +202,10 @@ class Machine:
 
     def stop_everything(self) -> None:
         for record in self.started():
+            # Only while the number is still this test's own fake: it may be another program's by now.
+            said = host_platform.command_line(record["pid"]) or b""
+            if str(self.root / "fake_whisper_server.py").encode() not in said:
+                continue
             try:
                 os.kill(record["pid"], signal.SIGKILL)
             except OSError:

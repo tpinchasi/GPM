@@ -882,19 +882,22 @@ def decide_eviction(
     lease: Optional[LeaseView],
     cfg: BiddingConfig,
     policy: OfferPolicy,
+    not_wanted: Optional[str] = None,
 ) -> EvictionDecision:
     """Outbid: win the machine back if a bid within the ceilings can, and otherwise let it go
     (D109). The machine already holds the disk and the models it was prepared with; a bid that
     wins it back is worth more than anything a new rental could give sooner. Whether that bid
     won is judged after it is placed — the supervisor releases a host its re-bid did not bring
-    back."""
+    back. `not_wanted`: why the machine is not to be won back at any price (D396)."""
     if lease is None or not lease.allow_rent:
         return EvictionDecision(
             "destroy", None, ["no lease allows renting, so the host is not replaced"]
         )
 
     reasons: list[str] = []
-    if same_machine_offer is None:
+    if not_wanted is not None:
+        reasons.append(f"not won back: {not_wanted}")
+    elif same_machine_offer is None:
         reasons.append("the machine's price could not be read, so there is nothing to bid against")
     else:
         rebid = price_bid(same_machine_offer, cfg, policy, lease.max_all_in_hourly)

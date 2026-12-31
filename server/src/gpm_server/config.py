@@ -1991,6 +1991,26 @@ class MakeRoomConfig(BaseModel):
     max_unloads: int = Field(default=4, ge=1, le=16)
 
 
+class SlowedCardsConfig(BaseModel):
+    """When a card counts as having slowed itself down (D396), from what its machine's agent says of
+    it at each pass: busy, far below its highest clock, held there by heat or a hardware slowdown,
+    for long enough. It is said once an episode; a rented machine is then not rented again for
+    `rented.teardown.avoid_slowed_machine_days`. The machine itself is never given up for it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    #: A card less busy than this is not judged: an idle one lowers its clock by design.
+    busy_percent: float = Field(default=50.0, ge=1, le=100)
+    #: Slowed is a core clock below this share of the card's highest.
+    clock_below: float = Field(default=0.5, gt=0, le=0.95)
+    #: For this many minutes of work more than it was not, over many looks — and as many to be over.
+    for_minutes: float = Field(default=5.0, ge=1, le=240)
+    #: Where the maker's tool does not say what holds the clock down, a card this hot (°C) is taken
+    #: to be held down by heat; below it, it is not.
+    hot_c: float = Field(default=85.0, ge=50, le=120)
+
+
 class AnswerCacheConfig(BaseModel):
     """Answers kept for a session and given again to the same request of it (D245). Off unless
     the operator turns it on: it is the one place the pool keeps what apps send and get."""
@@ -2325,6 +2345,8 @@ class PoolSettings(BaseModel):
     answer_cache: AnswerCacheConfig = Field(default_factory=AnswerCacheConfig)
     #: Room made across the engines of one machine after a `does_not_fit` refusal (D273).
     make_room: MakeRoomConfig = Field(default_factory=MakeRoomConfig)
+    #: A card held far below its clock by heat, noticed and said (D396).
+    slowed_cards: SlowedCardsConfig = Field(default_factory=SlowedCardsConfig)
     voices: VoicesConfig = Field(default_factory=VoicesConfig)
     #: Sound from words (S29, D346): how long a sound may be asked, and is where unsaid.
     sounds: SoundsConfig = Field(default_factory=SoundsConfig)
@@ -2898,6 +2920,10 @@ class TeardownConfig(BaseModel):
     #: A machine a bid just lost is not bid on again for this long (D124): the listing shows its
     #: least bid, not the bid holding it, so the same bid would lose again.
     avoid_lost_bid_minutes: float = Field(default=30.0, ge=0)
+    #: A rented machine whose card slowed itself down (`pool.slowed_cards`, D396) is not rented again
+    #: for this many days — long enough for work sent once a day. 0 avoids none, those put aside
+    #: before included: how an operator has them back.
+    avoid_slowed_machine_days: float = Field(default=7.0, ge=0, le=90)
     #: How many times one model's download is tried before the host is given up. A cut
     #: download resumes from what arrived, so a retry is cheap; a host is not.
     pull_attempts: int = Field(default=4, ge=1, le=10)
