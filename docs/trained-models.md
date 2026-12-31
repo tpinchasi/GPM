@@ -113,8 +113,8 @@ machines in one of two ways, your choice per model:
   save beside the write token (*Read-only token* on the same panel, or `read_token`; one that can
   write is refused): copied over the SSH
   connection the pool installs the agent on, into an owner-only file the agent reads as
-  `HF_TOKEN` (with the hub it was checked against as `HF_ENDPOINT`), only on a machine that holds a
-  hub file, and gone with the machine. It is never in the provider's instance settings, a log or an
+  `HF_TOKEN` (with the hub it was checked against as `HF_ENDPOINT`), only on a machine that fetches
+  from a private or gated repository — or one the pool could not ask the hub about — and gone with the machine. It is never in the provider's instance settings, a log or an
   event, but the owner of the rented machine could read it while it runs: make it a fine-grained
   token limited to your model repositories. A fine-grained token that may write is refused. The
   panel says whether each token is saved, and when — never the token — and is offered only over

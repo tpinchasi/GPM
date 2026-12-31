@@ -139,7 +139,7 @@ screens do not cover.
      will:") and writes it once you confirm. Only the path is sent; the key never leaves the
      pool's machine. Without a usable key, turning RunPod on is
      refused, saying so, and so is *Remove* while RunPod is on.
-3. **The hub's read-only token**, for weights fetched from the hub, and for a gated model such as
+3. **The hub's read-only token**, for weights in a private repository of yours, and for a gated model such as
    FLUX.1-schnell after accepting its terms on the hub. *Models → Model hub tokens*: *Read-only
    token → Type in*, paste it, *Test and save*. The pool asks the hub who the token is; one that can
    write is refused. The panel then says *saved* and when — never the token. It is offered only

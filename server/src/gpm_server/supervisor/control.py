@@ -303,6 +303,8 @@ def _stage_of(detail: dict[str, Any]) -> str:
             more = f" (and {len(behind) - 1} more)" if len(behind) > 1 else ""
             return (f"ready — serving {len(models) - len(behind)} of {len(models)} models; "
                     f"{first['tag']} not yet: {first.get('state', '')} — {first.get('detail', '')}{more}")
+        if detail.get("set_aside"):
+            return f"ready — serving requests, without {', '.join(sorted(detail['set_aside']))}"
         return "ready — serving requests"
     if detail.get("state") == "parked":
         return "parked — stopped, disk kept, billing storage only"
@@ -3632,7 +3634,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             # set — exactly as the supervisor prepares it (service: `fleet.tags_for`). Read from
             # the shared set, a workload's host serving gemma4:26b and e4b was shown as still to
             # download the shared pool's gemma4:31b (found live, 2026-10-06).
-            required = set(supervisor.fleet.tags_for(rented))
+            set_aside = supervisor.fleet.set_aside(rented)  # what it serves without, and why (D395)
+            required = set(supervisor.fleet.tags_for(rented)) - set(set_aside)
+            detail["set_aside"] = set_aside
             client = supervisor._rented_clients.get(host_id)
             detail.update(
                 kind="rented-interruptible" if rented.interruptible else "rented-on-demand",
@@ -3651,6 +3655,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "detail": rented.agent_detail,
                     "facts": rented.agent_facts,
                     "models": rented.agent_models,
+                    # Whether it was given the hub's read-only token, and why (D395); never the token.
+                    "hub_token": rented.hub_token,
                 },
                 tunnel=(
                     {"up": t.up, "local_port": t.local_port, "restarts": t.restarts, "last_error": t.last_error}
@@ -3728,6 +3734,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             on_demand=(frozenset(tag for tag in required if configured.residency_of(tag) == "on_demand")
                        if configured is not None else False),
         )
+        detail["models"] += [{"tag": tag, "state": "set aside", "detail": why}
+                             for tag, why in sorted((detail.get("set_aside") or {}).items())]
         detail["stage_detail"] = _stage_of(detail)
         return JSONResponse(detail)
 

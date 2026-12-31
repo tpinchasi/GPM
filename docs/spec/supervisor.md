@@ -135,7 +135,7 @@ the pool's configured limits, never loosen them. An abandoned lease expires by i
 engine has never answered — stuck scheduling or starting — so it is ended early rather than
 billed for the whole preparing window. `teardown.min_pull_mbps` over `slow_pull_grace_s`: its
 download is far below what the offer advertised — over the engine's API or through the host's agent
-alike (D208). `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
+alike (D208), a wait the hub's rate limit asked for (`hub_busy`, D395) not counted (`max_preparing_minutes` still counts it, §8). `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
 retrying with no layer finishing (Docker's `Retrying in N seconds`, as Vast relays it), so it is
 given up with the provider's words (`image_pull_stuck`) rather than left to the start limit. A container build's image its provider could not pull for a reason that is the image's — Docker's `manifest unknown`, `manifest for … not found`, `pull access denied`, `repository does not exist`, `requested access to the resource is denied`, `unauthorized: authentication required` or `no matching manifest for linux/amd64`, in the words the provider relays while the host starts — gives the host up at once, its machine not avoided, and the image is remembered (§8, *An image that failed*; D331). Only the provider's status is read so: a machine's own boot output is never acted on (D78). Each rental's download speed is measured and recorded once (`download_measured`), and
 read back as the machine's history. Either way, and on a download that fails for
@@ -1004,8 +1004,86 @@ changes, its figures aside — not for a machine already on its way, nor with no
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
    `InstanceSpec.min_ram_gb`, providers §11). The agent is installed
    with `--install-engines` and `--models-path /opt/gpm/models`, is told each build's memory as an
-   owned machine's agent is, for the platform its facts name, and is given the hub's read token as
-   any machine whose agent fetches a hub build is (D184).
+   owned machine's agent is, for the platform its facts name, and is given the hub's read token where
+   any machine whose agent fetches a hub build is (D184, D395: below).
+
+   **The hub's read-only token goes only to a machine that needs it (D395)**: one that fetches at
+   least one repository that is not open to anyone. Every repository its builds name counts, at the revision
+   it is fetched at: an ONNX build's, a container build's `weights`, each of a `pytorch` build's. The pool asks the hub,
+   **without the token**, for the repository's `gated` and `private` fields (`GET
+   /api/models/<repo>/revision/<revision>`; redirects only on the hub's own host): its file listing
+   says nothing, since the hub answers a gated repository's to anyone and refuses the files. A `401`
+   or `403` is a repository that needs it. Asked in the background for every build rented machines
+   may fetch, at the pool's pace for the hub, only while a read token is saved (without one, only of those last said
+   to be closed); kept in the database;
+   asked again after 6 hours, a question that failed after 15 minutes. The last answer stands while the hub cannot be
+   asked; where it never answered, the token **is** placed and the event says why, since a private
+   file refused would waste a machine already paid for. An agent whose machine waits for a first
+   answer goes on at the pass after it, 2 minutes at most: its repositories are asked before the others
+   waiting for a turn, and each question has a minute from when it is sent. No pass waits. Recorded as
+   `hub_token_placed`, naming the repository, or `hub_token_not_placed`, and in the machine's detail
+   (`agent.hub_token`). A machine given none that later needs it — its builds changed, or its agent
+   could not fetch one and the hub, asked again then, says it is gated now — has its agent put on
+   again with the token; where the hub still says anyone can read it, the machine is given up with
+   the agent's words. Where the
+   hub does not answer that question and the machine was refused a file (`401`, `403`), the earlier
+   answer is dropped and the token placed, as where the hub never said. A try that did not stop
+   the agent there (no SSH, a copy that failed) leaves it working. A machine still preparing has
+   `rented.agent_attempts` tries, 30 s apart, and is then given up in words. `prepare_failed`, which
+   counts against the machine in its history, is recorded only where it was not recovered so.
+
+   **A machine that serves is not given up for want of the token.** The builds it does not hold and
+   cannot fetch without it — and, while a try has left it without an agent, any it does not hold —
+   are *set aside* there: not held against its readiness, not offered on it, shown with the reason in
+   its detail (`set_aside`) and said once each as `build_unavailable`. What is set aside is worked out
+   at each look from what the machine holds and what the hub last said, so a build that arrived, whose
+   repository was opened to anyone, or that is no longer the machine's leaves it by itself. Tries to
+   put the agent on again go on for as long as it serves: `rented.agent_attempts` of them 30 s apart,
+   then one every 10 minutes. *Serves* means that it holds a build the catalog still lists for one of its
+   models; with none, it is as one still preparing. A token given and refused still ends it, as before
+   D395: a machine whose agent has the token, and is refused a file all the same, is given up with the
+   agent's words, whatever it serves.
+
+   What it holds is what its engine, or its agent for it, **last said**. An agent that does not answer has
+   not said that it holds nothing: the machine is out of routing meanwhile, but what is set aside
+   there stays so, and it is not asked for those builds. A build on its disk and not loaded is still
+   there: a server started again answers before it has loaded any, and the machine is out of routing
+   until it has. One that answers with none loaded and none on its disk has
+   lost them, and is as one still preparing. One silent for good is given up as below.
+
+   Where another build of the same model is there, it is what the machine is to hold in place of the one
+   set aside (not on a machine bought with a profile's builds): the machine is not ready until it is loaded.
+
+   A model whose build is set aside, no other build of it held, is **not served there** wherever the pool
+   counts: a request for it is told that no machine serves it and asks for one (D315), and a
+   workload's group is not ready by that machine. During the first tries it counts as on its way;
+   once they are spent the machine counts for none of its lease's workers, so another may be
+   rented under the lease's own caps, and it is the first to go once it is surplus. The new
+   machine is given the token as its agent goes on, so it serves the model.
+
+   **With no read token saved, and a repository known to be gated or private**, there is no try to wait
+   for: a machine short of such a build counts so at once, and **no machine is rented to hold it**, under
+   any lease — it would be refused the file and given up. No market is asked; the refusal names the
+   repository and says that no token is saved (`rent_refused`, the plan and the market preview's
+   `no_hub_token`, a workload's plan `refused`). Another profile holding the model without that build is
+   bought instead where there is one. Requests for a model no machine can be rented for are answered `no_lease`,
+   saying why without the repository's name, not `machine_starting`: the supervisor publishes those models (`pool_meta`), and
+   the router reads them with the leases. Saving a token ends it at the next pass; so does the hub, asked
+   again every 6 hours about those repositories alone, saying that one was opened. A repository nothing
+   is known of refuses nothing.
+
+   **A supervisor that restarts loses** what the machine was last seen to hold, its agent's key and
+   the count of tries. Its agent is put on afresh, without the token where the machine served before: its
+   agent says first what is left to fetch, and only then is the token given, if one of those needs it.
+   Until that agent answers, a machine only its agent can speak for (ONNX, `pytorch`) is out of
+   routing; if none can be put on, it is given up, whatever it serves.
+
+   An engine whose builds only an agent can prepare (vLLM, ONNX, `pytorch`, a container's weights) is
+   not prepared over its own API while an agent may still come. The wait ends with the machine given
+   up: once `rented.agent_attempts` installs failed, or — SSH not getting through is not an attempt —
+   at `max_preparing_minutes`. An ONNX or `pytorch` machine whose installed agent stops answering is
+   given up after three preparations in a row it left unanswered, about a minute.
+   vLLM's builds are fetched without a token on a rented machine, as before.
 
    **A profile split across cards searches for whole groups of them (D114).** With
    `rented.split_across_cards` giving the next host's profile N cards per copy, each card holds a

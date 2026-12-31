@@ -19,6 +19,7 @@ import pathlib
 import re
 import socket
 import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -728,6 +729,25 @@ async def test_at_start_the_agent_asks_what_its_token_may_do_and_warns_where_it_
     assert await engine.check_hub_token() == {"can_write": False, "where": []}
     assert hub.seen[-1].url.path == "/api/whoami-v2" and hub.seen[-1].headers["authorization"] == "Bearer hf_fake_from_file"
     assert "hf_fake_from_file" not in caplog.text
+
+
+async def test_neither_the_tokens_check_nor_a_header_waits_out_the_hubs_rate_limit(tmp_path, monkeypatch):
+    """A `429` is waited out for the weights alone (D395): these can be done without."""
+    monkeypatch.setenv("HF_TOKEN", "hf_fake")
+
+    async def waited(seconds):
+        raise AssertionError(f"waited {seconds} s")
+
+    monkeypatch.setattr(modelhub, "_wait_out", waited)
+    hub = Hub()
+    hub.answer = lambda request: httpx.Response(429, headers={"Retry-After": "60"})
+    engine = engine_for(tmp_path, hub)
+    assert await engine.check_hub_token() is None
+    path = "unet/diffusion_pytorch_model.fp16.safetensors"
+    checked = SimpleNamespace(files=[path], task="text-to-image", class_name="StableDiffusionPipeline")
+    async with engine._hub() as client:
+        await engine._remote_loaded(client, {"hub": REPO, "revision": COMMIT, "dtype": "float16"}, tmp_path / "x", checked)
+    assert engine._loaded["x", "float16"][path] == (None, False), "counted at the most it may take"
 
 
 def test_the_token_never_reaches_the_server_it_starts(tmp_path, monkeypatch):

@@ -29,6 +29,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
+from . import modelhub
 from .engines import SIZE_FROM as FREED_FROM
 from .engines import EngineBusy, EngineRefused, OllamaFacts, UnloadRefused, cloud_tag
 
@@ -507,7 +508,9 @@ class ModelWork:
                     "loaded": tag in loaded,
                     "residency": "pinned" if self.desired.pinned(tag) else "on_demand",
                     "pinned_by_agent": tag in self.pinned_by_agent,
-                    "pulling": dict(self.pulling) if self.pulling and self.pulling["tag"] == tag else None,
+                    # `hub_busy`: waiting out the hub's rate limit, not a slow download (D395).
+                    "pulling": ({**self.pulling, **({"hub_busy": True} if modelhub.hub_busy() else {})}
+                                if self.pulling and self.pulling["tag"] == tag else None),
                     # Downloaded, and waiting for the engine to be started with it — the normal
                     # state of such an engine between its fetch and its restart, not a failure.
                     "awaiting_restart": (

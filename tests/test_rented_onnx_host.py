@@ -179,6 +179,7 @@ def test_the_hub_token_goes_to_the_machine_as_an_owner_only_file_never_on_a_comm
     assert data.decode() == f"HF_TOKEN={TOKEN}\nexport HF_TOKEN\n"
     assert "chmod 600" in hostagent.push_command(hostagent.HUB_ENV)
     assert all(TOKEN not in command for command in ran), "never on a command line the machine could list"
+    assert f"{hostagent.HUB_ENV} {hostagent.HUB_ENV}.new &&" in next(c for c in ran if " init " in c), "before a new copy too"
     serve = next(c for c in ran if " serve " in c)
     assert serve.index(f". {hostagent.HUB_ENV};") < serve.index("setsid nohup python3")
 
@@ -188,7 +189,15 @@ def test_the_hub_token_goes_to_the_machine_as_an_owner_only_file_never_on_a_comm
 
     ran, pushed = install_with(None)
     assert [path for path, _ in pushed] == [hostagent.ARCHIVE]
-    assert all("hub.env" not in command for command in ran)
+    assert all(f". {hostagent.HUB_ENV}" not in command for command in ran)
+    init = next(c for c in ran if " init " in c)
+    gone = f"rm -f {hostagent.SETTINGS} {hostagent.HUB_ENV} {hostagent.HUB_ENV}.new &&"
+    assert gone in init, "one an earlier agent was given goes, and what a copy cut short left of it (D395)"
+
+    ran, pushed = install_with(None, "https://hub.example")
+    (data,) = [data for path, data in pushed if path == hostagent.HUB_ENV]
+    assert data.decode() == "HF_ENDPOINT=https://hub.example\nexport HF_ENDPOINT\n", "the operator's own hub, no token"
+    assert f". {hostagent.HUB_ENV};" in next(c for c in ran if " serve " in c)
 
 
 def test_a_machine_is_given_the_token_only_for_a_hub_file_its_agent_fetches(monkeypatch):
@@ -230,15 +239,16 @@ def test_a_machine_is_given_the_token_only_for_a_hub_file_its_agent_fetches(monk
             time.sleep(0.1)
         assert given == [TOKEN], "an ONNX file on the hub: the machine's agent fetches it with the token"
         summaries = [e["summary"] for e in pool.supervisor.events.recent(50)]
-        assert any("hub's read-only token" in s for s in summaries)
+        assert any("hub's read-only token, because the hub did not say whether anyone can read" in s
+                   for s in summaries), "the hub away, and never answered: placed, and said why (D395)"
         assert all(TOKEN not in s for s in summaries)
 
         (host,) = [h for h in fleet.hosts.values() if not h.released]
         monkeypatch.setattr(fleet, "tags_for", lambda _host: {"upload/" + "a" * 64})
-        assert fleet.hub_token_for(host) is None, "a file the pool sends needs no token"
+        assert fleet.hub_token_need(host) is None, "a file the pool sends needs no token"
         fleet.hub_read_token = None
         monkeypatch.setattr(fleet, "tags_for", lambda _host: {ONNX_FILE})
-        assert fleet.hub_token_for(host) is None
+        assert fleet.hub_token_need(host).needed is False
 
 
 def test_only_the_read_only_token_saved_for_this_hub_is_ever_placed(tmp_path, monkeypatch):
