@@ -1597,7 +1597,7 @@ class PytorchFacts:
             return None
         try:
             async with self._hub() as hub:
-                response = await modelhub._send(hub, f"{modelhub._endpoint()}/api/whoami-v2")
+                response = await modelhub._send(hub, f"{modelhub._endpoint()}/api/whoami-v2", patient=False)
                 await response.aread()
             if response.status_code != 200:
                 log.warning("the hub did not say what this machine's hub token may do (it answered %s)", response.status_code)

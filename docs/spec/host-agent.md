@@ -211,6 +211,11 @@ has and mints one it lacks.
 one — `HF_TOKEN` in the agent's environment, else the owner's `hub_token_file` (§2.3, D307) — goes
 only to the hub's own host — the scheme, host and port of `HF_ENDPOINT` — never on a
 redirect to another host, never from https to plain http, and at most 5 redirects are followed.
+A `429` — the hub was asked too often — is waited out and asked again, never a failed fetch
+(D395): as long as `Retry-After` or the hub's `RateLimit` header says (1 s to 5 minutes; a minute
+where neither does), 15 minutes in all for one request, then refused in words. Meanwhile the
+model's `pulling` says `hub_busy: true`, so the pool does not take the wait for a slow download. A `401`
+or `403` says a gated or private repository needs a token, or that the one sent was refused.
 
 **A request whose caller goes stops on the machine too** (D312), not only at the pool's router,
 which closes its connection (app contract §5 rule 1): the router on the machine closes its own to the
@@ -2317,15 +2322,20 @@ agent, with the same closed verbs, and **the pool still dials**.
   start-up script, which a provider stores and can read. The pool reaches the agent through a
   second forward on the SSH connection it already holds (stage 4).
 - **The one secret it may carry: the hub's read-only token** (D184), only where one of the host's
-  builds is a hub file the agent fetches, or a container build whose weights it fetches (D208) — copied on that SSH connection's input as an owner-only
+  builds — an ONNX file, a `pytorch` build, a container build's weights (D208) — is fetched from a
+  repository that is gated or private (D395; how the pool knows, supervisor §6) — copied on that SSH connection's input as an owner-only
   file (`/var/run/gpm/hub.env`) and read into the agent's environment as `HF_TOKEN` when it
   starts; never on a command line, in its settings or the start-up script. Its engine's server is
-  never given it.
+  never given it. An agent put on again without it (after the supervisor restarts) has the file
+  removed. A hub of the operator's own (`HF_ENDPOINT`) goes in that file without the token too.
+- **What fetching without the token gives up** (D395): the hub holds a request without one to a
+  lower limit, counted by the machine's address — which other customers of the same provider may
+  share — so an agent there may have to wait out a `429` (§2.1) on a machine already billing.
 - **A rented container host gets no agent** (D183): the machine is the build's image, whose server
   is the build's own; an agent there would look for a Docker to run images with — **unless its
   build names `weights`** (D208). Then the agent goes on first, as for ONNX, set up `--in-place`
-  (`container_in_place`): it never runs Docker, fetches the weights into `/opt/gpm/models` with the
-  hub's read-only token, and reports the build on disk once they are complete and loaded once the
+  (`container_in_place`): it never runs Docker, fetches the weights into `/opt/gpm/models`, with the
+  hub's read-only token where their repository needs it (D395), and reports the build on disk once they are complete and loaded once the
   server answers. The pool's start-up script starts the build's `start` only when the weights'
   complete marker is there. The server is not given the token, but runs as the same user, so the
   catalogued image could read the token's file.

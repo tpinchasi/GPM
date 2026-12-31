@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 
 from gpm_agent import volume as model_volume
 
-from .. import agentpkg, download_speed, history
+from .. import agentpkg, download_speed, history, hub_access
 from .. import workloads as workload_math
 from ..architectures import refusal_words
 from ..config import (
@@ -60,6 +60,8 @@ from ..engines import get_engine
 from ..engines.base import PullResult
 from ..engines.trained import container_start_line, weights_directory
 from ..history import adjustment as history_adjustment
+from ..hub_access import HubAccess, TokenNeed
+from ..hubbuilds import DEFAULT_HUB
 from ..hubbuilds import hub_url as hub_endpoint
 from ..ledger import EventLog, Lease, LeaseRefused, LeaseStore, SpendLedger
 from ..providers.base import (
@@ -231,6 +233,9 @@ class RentedHost:
     agent: Optional[hostagent.RentedAgent] = None
     agent_facts: Optional[dict] = None
     agent_models: Optional[dict] = None
+    #: Whether its agent was given the hub's read-only token, `{"given": bool, "why": words}` (D395)
+    #: — None where it fetches nothing from the hub that may need one, or has no agent yet.
+    hub_token: Optional[dict] = None
     #: For an engine that loads by being restarted (D97): the models on disk the last time the
     #: pool asked for that restart, and when. One ask per set of downloaded models — a restart
     #: takes minutes, and asking again every pass would only ever interrupt it.
@@ -1198,6 +1203,8 @@ class Fleet:
         from ..architectures import Architectures
 
         self.architectures = Architectures(self.leases.db)
+        #: Which hub repositories anyone can read, so the hub's token goes only where one needs it (D395).
+        self.hub_access = HubAccess(self.leases.db)
         #: Each profile whose own image was said removable, with the image that would now do: said
         #: once a pair (D366).
         self._said_image_unneeded: dict[str, str] = {}
@@ -3538,15 +3545,16 @@ class Fleet:
             stdin=data,
         )
 
-    async def install_agent(self, host: RentedHost) -> None:
-        """Put the agent on a host once its SSH answers. Never fatal (D63).
+    async def install_agent(self, host: RentedHost, *, again: bool = False) -> None:
+        """Put the agent on a host once its SSH answers. Never fatal (D63). `again`: in place of the
+        one the pool put there, for a hub token that one was not given (D395).
 
         Tried a few times, because SSH answers before the machine has settled — and then left
         alone. A host that cannot take an agent is not going to start being able to, and
         asking it every pass costs an SSH round trip a pass and fills the log with one host's
         refusal (seen in the simulation: 153 events for two hosts).
         """
-        if host.agent is not None or not self.rented.agent_on_rented_hosts:
+        if (host.agent is not None and not again) or not self.rented.agent_on_rented_hosts:
             return
         if host.agent_attempts >= self.rented.agent_attempts:
             return
@@ -3561,7 +3569,14 @@ class Fleet:
         if archive is None:
             host.agent_detail = "the agent could not be packed on the pool's machine"
             return
-        hub_token = self.hub_token_for(host)
+        need = self.hub_token_need(host)
+        if need is not None and need.needed is None:
+            # Asked off the pass, and answered or given up on within a minute: the next pass looks
+            # again, and at once — nothing was tried on the machine (D395).
+            host.agent_detail = need.why
+            host.agent_tried_at = None
+            return
+        hub_token = self._held_hub_token() if need is not None and need.needed else None
         try:
             key = await hostagent.install(
                 run=lambda command: self.run_on_host(host, command),
@@ -3579,7 +3594,10 @@ class Fleet:
                 # An engine its agent installs from the locked set it carries (ONNX Runtime, S15).
                 installs_engine=bool(getattr(self.engine_of(host), "installed_by_agent", False)),
                 hub_token=hub_token,
-                hub_endpoint=hub_endpoint() if hub_token else None,
+                # A hub of the operator's own goes to the machine without the token too: it was asked, and
+                # answered for its own copy, not the public hub's.
+                hub_endpoint=hub_endpoint() if hub_token or (
+                    need is not None and self._held_hub_token() is not None and hub_endpoint() != DEFAULT_HUB) else None,
                 in_place=in_place,
             )
         except hostagent.HostNotReachable as exc:
@@ -3605,6 +3623,12 @@ class Fleet:
             log.warning("installing the agent on %s failed: %s", host.host_id, exc)
             return
 
+        # Kept with the token's need as it was decided: what the agent now running was given.
+        host.hub_token = {"given": bool(hub_token), "why": need.why} if need is not None else None
+        if again:
+            host.agent_models = None  # the last one's report, its failures with it
+            if (replaced := self.agent_tunnels.pop(host.host_id, None)) is not None:
+                await replaced.stop()
         url = None
         if host.connection is not None:
             url = await self._open_agent_tunnel(host.host_id, host.connection, hostagent.AGENT_PORT)
@@ -3621,10 +3645,19 @@ class Fleet:
             lease_id=host.lease_id,
         )
         if hub_token:
-            # Where the read token went is the operator's to know (D184); the token itself, never.
+            # Where the read token went, and for what, is the operator's to know (D184, D395); the
+            # token itself, never.
             self.events.record(
                 "hub_token_placed",
-                f"{host.host_id} was given the hub's read-only token, to fetch a private hub file; it leaves with the machine",
+                f"{host.host_id} was given the hub's read-only token, {need.why}; it leaves with the machine",
+                numbers={"repositories": list(need.repositories)},
+                host_id=host.host_id,
+                lease_id=host.lease_id,
+            )
+        elif need is not None and self._held_hub_token() is not None:
+            self.events.record(
+                "hub_token_not_placed",
+                f"{host.host_id} was given no hub token: {need.why}",
                 host_id=host.host_id,
                 lease_id=host.lease_id,
             )
@@ -3639,19 +3672,60 @@ class Fleet:
             return None
         return found(image)
 
-    def hub_token_for(self, host: RentedHost) -> Optional[str]:
-        """The hub's read-only token for this machine, where one of its builds is a file on the hub
-        its agent fetches (D184) — never for a machine with none, never the write token."""
-        token = getattr(self, "hub_read_token", None)
-        if token is None:
+    def hub_token_need(self, host: RentedHost, tags: Optional[Iterable[str]] = None) -> Optional[TokenNeed]:
+        """Whether this machine needs the hub's read-only token — never the write token — for a
+        build its agent fetches from the hub (D184, D208): for one repository, at least, that is
+        not open to anyone (D395). `tags`: these of its builds alone. None where it fetches none."""
+        engine = self.engine_of(host).name
+        if engine not in hub_access.GIVEN_TOKEN:
             return None
-        if self.weights_through_agent(host):
-            return token()  # its build's weights are on the hub, and its agent fetches them (D208)
-        if not getattr(self.engine_of(host), "installed_by_agent", False):
+        wanted = hub_access.repositories(self.config, self.tags_for(host) if tags is None else tags, engine)
+        if not wanted:
             return None
-        if not any(not tag.startswith("upload/") for tag in self.tags_for(host)):
-            return None
-        return token()
+        if self._held_hub_token() is None:
+            return TokenNeed(False, "the pool holds no read-only hub token")
+        return self.hub_access.token_need(wanted)
+
+    def _held_hub_token(self) -> Optional[str]:
+        return self.hub_read_token() if self.hub_read_token is not None else None
+
+    def awaiting_hub_answer(self, host: RentedHost) -> bool:
+        """Whether this host's agent waits for the hub to say if it needs the token (D395)."""
+        need = self.hub_token_need(host) if host.agent is None else None
+        return need is not None and need.needed is None
+
+    def ask_hub_access(self) -> None:
+        """Start asking the hub about the repositories rented machines may fetch, where no recent
+        answer is kept — before a machine waits for one. Nothing is asked where the pool holds no
+        token to decide about."""
+        if self._held_hub_token() is None:
+            return
+        tags = {*self.required_tags, *self.workload_builds()}
+        for host in self.hosts.values():
+            tags |= self.tags_for(host)
+        self.hub_access.ask(hub_access.repositories(self.config, tags))
+
+    async def give_hub_token_late(self, host: RentedHost, *, refused: bool = False) -> bool:
+        """Put the agent on again with the hub's token, where it was given none and a build still to
+        be fetched needs it (D395): its builds changed since, or a repository was gated since — asked
+        of the hub now where its agent could not fetch one (`refused`). True where the next pass is to
+        look again: it was put on again, or the hub is still being asked. Called off the pass."""
+        if host.agent is None or (host.hub_token or {}).get("given"):
+            return False
+        reported = {m.get("tag"): m for m in (host.agent_models or {}).get("models") or [] if isinstance(m, dict)}
+        missing = [tag for tag in self.tags_for(host) if not (reported.get(tag) or {}).get("on_disk")]
+        need = self.hub_token_need(host, missing)
+        if refused and need is not None and need.needed is False and self._held_hub_token() is not None:
+            await self.hub_access.ask_now(hub_access.repositories(self.config, missing, self.engine_of(host).name))
+            need = self.hub_token_need(host, missing)
+        if need is None or need.needed is False:
+            return False
+        if need.needed:
+            before = host.agent
+            await self.install_agent(host, again=True)
+            if host.agent is before:
+                host.agent = None  # its key may be gone with it: one is put on afresh, as on any host
+        return True
 
     #: Lines in a machine's boot output worth repeating when a host never answered. A stuck
     #: host writes thousands of lines and almost all of them are ordinary; these are the ones
@@ -5119,7 +5193,9 @@ class Fleet:
             )
             return False
         host.progress = self._progress_from_agent(host, tags, held)
-        self.note_download(host, any((held.get(tag) or {}).get("pulling") for tag in tags))
+        # A wait the hub asked for (its rate limit) is no part of the link's speed (D395).
+        self.note_download(host, any((p := (held.get(tag) or {}).get("pulling")) and not p.get("hub_busy")
+                                     for tag in tags))
         slow = self._too_slow_through_agent(host, tags, held)
         if slow is not None:
             # The same floor as a download over the engine's own API (D208): the same link on the

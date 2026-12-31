@@ -279,7 +279,7 @@ def _headers() -> dict[str, str]:
 
 
 #: What a refusal by the hub's own host says is missing where no token was sent (D307).
-NEEDS_TOKEN = ("a gated repository needs HF_TOKEN in this machine's environment, or a readable hub_token_file "
+NEEDS_TOKEN = ("a gated or private repository needs HF_TOKEN in this machine's environment, or a readable hub_token_file "
                "in the agent's settings")
 #: ...and where one was.
 TOKEN_REFUSED = ("this machine's hub token was sent and refused: it may have expired, or its account may not "
@@ -299,6 +299,39 @@ def _endpoint() -> str:
 MAIN = "main"
 #: A commit, in full: what a pinned build names (D216 (2)).
 REVISION = re.compile(r"^[0-9a-f]{40}$")
+#: How long the hub's rate limit is waited out, over one request, before it is refused: three of the
+#: hub's own five-minute windows. An agent without a token is held to the hub's lower limit for
+#: its address, which other machines behind the same address share (D395).
+HUB_BUSY_MOST_S = 900.0
+#: What one wait may be, where the hub says how long, and is, where it does not.
+HUB_BUSY_LEAST_S, HUB_BUSY_LONGEST_S, HUB_BUSY_UNSAID_S = 1.0, 300.0, 60.0
+#: Requests now waiting out the hub's rate limit.
+_waiting_out = 0
+
+
+def hub_busy() -> bool:
+    """Whether a fetch here is waiting because the hub said it was asked too often (429): said in
+    this agent's report, so a pool does not take the wait for a slow download."""
+    return _waiting_out > 0
+
+
+def _asked_to_wait(response: httpx.Response) -> float:
+    """How long a 429 says to wait, in seconds: `Retry-After`, else the time left in the hub's window
+    (`RateLimit: "api";r=0;t=42`)."""
+    said = re.fullmatch(r"\s*(\d{1,6})\s*", response.headers.get("retry-after", "")) or re.search(
+        r";\s*t=(\d{1,6})", response.headers.get("ratelimit", ""))
+    return min(max(float(said.group(1)), HUB_BUSY_LEAST_S), HUB_BUSY_LONGEST_S) if said else HUB_BUSY_UNSAID_S
+
+
+async def _wait_out(seconds: float) -> None:
+    global _waiting_out
+    _waiting_out += 1
+    try:
+        await asyncio.sleep(seconds)
+    finally:
+        _waiting_out -= 1
+
+
 #: How many redirects one request follows: the hub sends a large file to its storage once.
 MAX_REDIRECTS = 5
 
@@ -323,20 +356,34 @@ def _same_host(url: str, endpoint: str) -> bool:
 
 async def _send(client: httpx.AsyncClient, url: str, *, params: Optional[dict] = None,
                 headers: Optional[dict[str, str]] = None, stream: bool = False,
-                timeout: object = httpx.USE_CLIENT_DEFAULT) -> httpx.Response:
+                timeout: object = httpx.USE_CLIENT_DEFAULT, patient: bool = True) -> httpx.Response:
     """GET `url`, following redirects here rather than in the client, so the machine's hub token
     (`_headers`) goes only to the hub's own host — scheme, host and port the same as
     `HF_ENDPOINT`'s — and never on a redirect elsewhere: the hub hands large files to its storage
     on another host, with a signed address that needs no token (D216 (5)). At most
-    `MAX_REDIRECTS`, and never from https to plain http."""
+    `MAX_REDIRECTS`, and never from https to plain http. A `429` — asked too often — is waited out
+    as long as it says and asked again, for `HUB_BUSY_MOST_S` in all, unless not `patient`: a
+    download is not failed, nor a rented machine given up, for the hub's rate limit (D395)."""
     endpoint = _endpoint()
     extra = dict(headers or {})
-    for _ in range(MAX_REDIRECTS + 1):
+    waited, redirects = 0.0, 0
+    while redirects <= MAX_REDIRECTS:
         sent = {**extra, **(_headers() if _same_host(url, endpoint) else {})}
         request = client.build_request("GET", url, params=params, headers=sent, timeout=timeout)
         response = await client.send(request, stream=stream, follow_redirects=False)
+        if response.status_code == 429 and patient:
+            pause = _asked_to_wait(response)
+            await response.aclose()
+            if waited + pause > HUB_BUSY_MOST_S:
+                raise HubRefused(f"the hub said it was asked too often (429) and still does after {waited:.0f} s of "
+                                 "waiting" + ("" if hub_token() else "; its limit is lower for a machine without a token"))
+            log.info("the hub said it was asked too often (429); asking again in %.0f s", pause)
+            await _wait_out(pause)
+            waited += pause
+            continue
         if not response.is_redirect:
             return response
+        redirects += 1
         location = response.headers.get("location") or ""
         await response.aclose()
         following = str(response.url.join(location))

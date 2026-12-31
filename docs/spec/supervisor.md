@@ -134,7 +134,7 @@ the pool's configured limits, never loosen them. An abandoned lease expires by i
 engine has never answered — stuck scheduling or starting — so it is ended early rather than
 billed for the whole preparing window. `teardown.min_pull_mbps` over `slow_pull_grace_s`: its
 download is far below what the offer advertised — over the engine's API or through the host's agent
-alike (D208). `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
+alike (D208), a wait the hub's rate limit asked for (`hub_busy`, D395) not counted. `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
 retrying with no layer finishing (Docker's `Retrying in N seconds`, as Vast relays it), so it is
 given up with the provider's words (`image_pull_stuck`) rather than left to the start limit. A container build's image its provider could not pull for a reason that is the image's — Docker's `manifest unknown`, `manifest for … not found`, `pull access denied`, `repository does not exist`, `requested access to the resource is denied`, `unauthorized: authentication required` or `no matching manifest for linux/amd64`, in the words the provider relays while the host starts — gives the host up at once, its machine not avoided, and the image is remembered (§8, *An image that failed*; D331). Only the provider's status is read so: a machine's own boot output is never acted on (D78). Each rental's download speed is measured and recorded once (`download_measured`), and
 read back as the machine's history. Either way, and on a download that fails for
@@ -900,8 +900,27 @@ changes, its figures aside — not for a machine already on its way, nor with no
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
    `InstanceSpec.min_ram_gb`, providers §11). The agent is installed
    with `--install-engines` and `--models-path /opt/gpm/models`, is told each build's memory as an
-   owned machine's agent is, for the platform its facts name, and is given the hub's read token as
-   any machine whose agent fetches a hub build is (D184).
+   owned machine's agent is, for the platform its facts name, and is given the hub's read token where
+   any machine whose agent fetches a hub build is (D184, D395: below).
+
+   **The hub's read-only token goes only to a machine that needs it (D395)**: one that fetches at
+   least one repository that is not open to anyone. Every repository its builds name counts, at the revision
+   it is fetched at: an ONNX build's, a container build's `weights`, each of a `pytorch` build's. The pool asks the hub,
+   **without the token**, for the repository's `gated` and `private` fields (`GET
+   /api/models/<repo>/revision/<revision>`; redirects only on the hub's own host): its file listing
+   says nothing, since the hub answers a gated repository's to anyone and refuses the files. A `401`
+   or `403` is a repository that needs it. Asked in the background for every build rented machines
+   may fetch, at the pool's pace for the hub, only while a read token is saved; kept in the database;
+   asked again after 6 hours, a question that failed after 15 minutes. The last answer stands while the hub cannot be
+   asked; where it never answered, the token **is** placed and the event says why, since a private
+   file refused would waste a machine already paid for. An agent whose machine waits for a first
+   answer goes on at the pass after it, a minute at most; no pass waits. Recorded as
+   `hub_token_placed`, naming the repository, or `hub_token_not_placed`, and in the machine's detail
+   (`agent.hub_token`). A machine given none that later needs it — its builds changed, or its agent
+   could not fetch one and the hub, asked again then, says it is gated now — has its agent put on
+   again with the token; where the hub still says anyone can read it, the machine is given up with
+   the agent's words. An adopted machine's agent is put on afresh, and decided about afresh.
+   vLLM's builds are fetched without a token on a rented machine, as before.
 
    **A profile split across cards searches for whole groups of them (D114).** With
    `rented.split_across_cards` giving the next host's profile N cards per copy, each card holds a

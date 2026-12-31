@@ -106,7 +106,8 @@ async def install(
     over the same connection and read into the agent's environment as `HF_TOKEN` when it starts,
     so it never appears in a command line, the agent's settings or the provider's instance spec.
     `hub_endpoint` goes with it as `HF_ENDPOINT`: the token is sent only to the hub it was checked
-    against.
+    against — or alone, a hub that needs no token. Where neither is given, the file an earlier agent
+    here was given is removed (D395).
 
     `in_place`: the machine is a container build's image (D208) — the agent fetches the build's
     weights beside its server and runs nothing; the pool's start-up script starts the server.
@@ -134,8 +135,12 @@ async def install(
     # an engine that fetches for itself keeps its models where it always has, and the agent
     # measures free disk there.
     models_flag = f"--models-path {shlex.quote(models_path)} " if models_path else ""
+    # The hub's token and address, for the agent's environment alone (D184).
+    hub_lines = f"HF_TOKEN={shlex.quote(hub_token)}\nexport HF_TOKEN\n" if hub_token else ""
+    if hub_endpoint:
+        hub_lines += f"HF_ENDPOINT={shlex.quote(hub_endpoint)}\nexport HF_ENDPOINT\n"
     code, output = await run(
-        f"mkdir -p {REMOTE_DIR} && chmod 700 {REMOTE_DIR} && rm -f {SETTINGS} && "
+        f"mkdir -p {REMOTE_DIR} && chmod 700 {REMOTE_DIR} && rm -f {SETTINGS}{'' if hub_lines else ' ' + HUB_ENV} && "
         f"python3 {ARCHIVE} -c {SETTINGS} init "
         f"--host 127.0.0.1 --port {agent_port} "
         # Which engine this machine runs (D93): the agent holds models and reads settings in
@@ -165,14 +170,11 @@ async def install(
         raise AgentInstallFailed("the agent did not mint a key this pool could read")
 
     environment = ""
-    if hub_token:
-        lines = f"HF_TOKEN={shlex.quote(hub_token)}\nexport HF_TOKEN\n"
-        if hub_endpoint:
-            lines += f"HF_ENDPOINT={shlex.quote(hub_endpoint)}\nexport HF_ENDPOINT\n"
-        code, output = await push(lines.encode(), HUB_ENV)
+    if hub_lines:
+        code, output = await push(hub_lines.encode(), HUB_ENV)
         if code != 0:
             # Its output is the machine's shell's, never the token: the token went on its input.
-            raise AgentInstallFailed(f"the hub's read token could not be copied: {output.strip()[:200]}")
+            raise AgentInstallFailed(f"the hub's read token or address could not be copied: {output.strip()[:200]}")
         environment = f". {HUB_ENV}; "
 
     # Started detached, so it outlives this SSH session; its log stays on the host for an

@@ -3630,6 +3630,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "detail": rented.agent_detail,
                     "facts": rented.agent_facts,
                     "models": rented.agent_models,
+                    # Whether it was given the hub's read-only token, and why (D395); never the token.
+                    "hub_token": rented.hub_token,
                 },
                 tunnel=(
                     {"up": t.up, "local_port": t.local_port, "restarts": t.restarts, "last_error": t.last_error}

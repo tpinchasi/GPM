@@ -4956,7 +4956,7 @@ screens.models = (status) => {
 // as the dialog closes: the Models screen redraws on every status, so it never holds one.
 const hubView = { saved: null, problem: null };
 const HUB_ROLES = {
-  read: { label: "Read-only token", use: "Given to rented machines that fetch a model's weights, or a gated model, from the hub. One that can write is refused." },
+  read: { label: "Read-only token", use: "Given only to rented machines that fetch from a gated or private repository of the hub, or one it could not be asked about. One that can write is refused." },
   write: { label: "Write token", use: "Stays on the pool's machine: puts files uploaded here into your own hub repository. Never given to a machine." },
 };
 
@@ -5342,7 +5342,7 @@ function trainedPanel(status) {
               placeholder: "one pattern a line, e.g.\nmodel_index.json\ntransformer/*\nvae/*",
               oninput: (e) => { trained.weightsInclude = e.target.value; weightsChanged(); } }, trained.weightsInclude)),
             el("p", { class: "muted" }, "With weights named, the pool's agent fetches these onto each machine that holds the model — ",
-              "a rented one with the hub's read-only token if one is saved, your own with its own HF_TOKEN — and the server finds them ",
+              "a rented one with the hub's read-only token if one is saved and the repository needs it, your own with its own HF_TOKEN — and the server finds them ",
               "at $GPM_WEIGHTS (read-only, offline). Test reads the hub as a rented machine would."),
             el("p", { class: "muted" }, "No files listed: the agent's usual ",
               "choice — everything but documentation, one weight format. On rented machines the pool's agent must go on them ",

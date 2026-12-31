@@ -251,9 +251,7 @@ def test_a_rented_machine_gets_its_agent_first_fetches_its_weights_and_serves(mo
             answer = client.post("/v1/predict", json={"model": DETECTOR, "inputs": {"frame": "aGk="}})
         assert answer.status_code == 200, answer.text
         assert answer.headers["X-GPM-Host"] == host.host_id
-
-        monkeypatch.setattr(fleet, "rented_weights_dir", lambda *_: None)
-        assert fleet.hub_token_for(host) is None, "a container build carrying its own weights is given no token"
+        assert host.hub_token["given"] is True and TOKEN not in str(host.hub_token)
 
 
 def test_a_rented_weights_build_needs_the_pools_agent_on_rented_hosts():

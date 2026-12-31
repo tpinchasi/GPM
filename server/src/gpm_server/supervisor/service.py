@@ -406,6 +406,8 @@ class Supervisor:
         self.fleet.make_tunnel = self.make_tunnel
         self.fleet.deliver_uploads = self.deliver_uploads_to
         self.fleet.hub_read_token = self.hub_read_token
+        self.fleet.hub_access.pace = self.directory._paced
+        self.fleet.hub_access.transport = lambda: self._hub_transport
         self.fleet.registry_login = self.registry_login_for
 
     def _start_renting(self, new: PoolConfig) -> None:
@@ -807,6 +809,8 @@ class Supervisor:
             task.cancel()
         if self._architecture_refresh is not None and not self._architecture_refresh.done():
             self._architecture_refresh.cancel()
+        if self.fleet is not None:
+            self.fleet.hub_access.cancel()
         for client in self._rented_clients.values():
             await client.aclose()
         if self.fleet is not None:
@@ -824,6 +828,7 @@ class Supervisor:
         """
         self._refresh_images()
         self._refresh_architectures()
+        self._refresh_hub_access()
         if self.fleet is not None and self.config.rented is not None:
             self.fleet.say_profile_images_unneeded()  # said once; never acted on (D366)
         async with self.pass_lock:
@@ -883,6 +888,16 @@ class Supervisor:
             fleet.architectures.refresh(releases, repos, hub=hubbuilds.hub_url(), transport=self._architecture_transport,
                                         pace=self.directory._paced),
             name="gpm:architectures")
+
+    def _refresh_hub_access(self) -> None:
+        """Ask the hub which of the rented builds' repositories anyone can read, where no recent
+        answer is kept (D395): each a task of its own, at the pool's pace, never on a pass's way."""
+        if self.fleet is None or self.config.rented is None:
+            return
+        try:
+            self.fleet.ask_hub_access()
+        except Exception:  # noqa: BLE001 - a pass must never stop over a lookup
+            log.exception("the rented builds could not be looked over for their hub repositories")
 
     async def architecture_warnings(self, candidate: Any) -> list[str]:
         """What `gpm config validate`, `plan` and a model's Add say of a file's rented builds whose
@@ -2150,6 +2165,8 @@ class Supervisor:
                 # whole life. The install is still never allowed to fail the preparation, and
                 # the model download carries on regardless (D63).
                 await self.fleet.install_agent(host)
+                if self.fleet.awaiting_hub_answer(host):
+                    continue  # its agent goes on once the hub has said (D395): nothing is judged without it
                 await self.fleet.ask_agent(host)
             if host.engine_seen_at is None:
                 host.engine_seen_at = time.time()  # it has started; "stuck starting" is over
@@ -2340,6 +2357,8 @@ class Supervisor:
             # An Ollama host with several cards runs a server on each once its agent's launcher
             # is there (D190): started again so, before anything is pulled — once.
             await self.fleet.start_per_card(host)
+            if await self.fleet.give_hub_token_late(host):
+                return  # its agent was put on again with the hub's token, or the hub is being asked (D395)
             # A host with an agent is fetched by its agent: one pull at a time, each model
             # loaded as its own download finishes (D57). Without one, the pool does it the way
             # it always has, over the engine's own API.
@@ -2350,6 +2369,8 @@ class Supervisor:
                     for model in (host.agent_models or {}).get("models", [])
                     if (model or {}).get("error")
                 ]
+                if errors and await self.fleet.give_hub_token_late(host, refused=True):
+                    return  # a repository gated since it was asked about: fetched with the token now (D395)
                 if errors:
                     # The reason the machine gave, not a summary of it: "could not hold the
                     # model set" told the operator nothing about a process that had died.

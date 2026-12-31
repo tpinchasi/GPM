@@ -83,6 +83,18 @@ def _no_architecture_reads(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_hub_access_reads(monkeypatch):
+    """Every test runs without the network (CLAUDE.md): whether anyone can read a hub repository
+    (D395) is asked of a hub that is away. A test of it hands it a hub of its own."""
+    import httpx
+
+    def away(request):
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr("gpm_server.hub_access.default_transport", httpx.MockTransport(away))
+
+
+@pytest.fixture(autouse=True)
 def _no_runner_reading(monkeypatch):
     """Every test sees the same machine wherever it runs: an Ollama agent made in a test reads no
     runner's memory from this machine's processes (D288), which on a Mac it otherwise would. A test
