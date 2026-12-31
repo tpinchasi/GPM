@@ -7,14 +7,15 @@
 > why things are as they are is in [docs/decisions.md](docs/decisions.md). Earlier versions of this
 > file, with the day-by-day narrative they held, are in git history (cleaned 2026-11-24).
 
-## Current state — 2026-12-22
+## Current state — 2026-12-31
 
-**Released: v0.165.0** (2026-12-22, marked Latest): gpm-server 0.165.0, gpm-client 0.35.0,
-gpm-agent 0.87.0, gpm-mcp 0.3.1, wheels and `SHA256SUMS` attached: v0.164.0 plus D389
+**Released: v0.166.0** (2026-12-31, marked Latest): gpm-server 0.166.0, gpm-client 0.35.0,
+gpm-agent 0.88.0, gpm-mcp 0.3.1, wheels and `SHA256SUMS` attached: v0.165.0 plus D390 (a clip and
+its sound from a modular pipeline; MiniMax H3). Install commands in the README, the client's README
+and the quickstart point at it. Before it: **v0.165.0** (2026-12-22): v0.164.0 plus D389
 (`GET /pool/status` says each model's `outputs` and a complete `inputs`; a clip build may say
 `makes_sound: true`, and a text-to-video build `audio` for a speech track; description only, routing
-unchanged). Install commands in the README, the client's README and the quickstart point at it.
-Before it: **v0.164.0** (2026-12-22): D388 (a pool video build may say it takes pictures). Before
+unchanged). Before it: **v0.164.0** (2026-12-22): D388 (a pool video build may say it takes pictures). Before
 that: **v0.163.0** (2026-12-22): D387 (`client_ref` on video jobs). Before that:
 **v0.162.0** (2026-12-22): D386 (background removal by BiRefNet, its network from the package
 `birefnet-torch`; PyTorch set 2.15.0.6). Before that:
@@ -106,9 +107,9 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 | #284 | Install links pointed at v0.159.0 | — |
 | #285 | A chat request to OpenAI's own API is sent `max_completion_tokens`; a hosted API out of money does not count toward `ready`, and a workload's hosted-alone model counts only hosted APIs (gpm-server 0.160.0) | D381, D382 |
 
-`main` is at **2ccff9a8: gpm-server 0.165.0, gpm-agent 0.87.0, gpm-client 0.35.0, gpm-mcp 0.3.1**, released as v0.165.0.
-**The owner's pool runs 2ccff9a8** (gpm-server 0.165.0, every agent 0.87.0, the Mac's PyTorch engine on set 2.15.0.6), deployed idle on 2026-12-22 at the owner's word; `client_ref`'s `400` and list filter checked live, its `409` not yet (it needs a real job). Its catalog gained `gemini-nano-banana-3`, `gemini-3.1-flash-lite-image`, `gpt-image-2.6-flare` (with per-size picture prices) and `birefnet` on `mac-pytorch` (`pool.cutouts` on); Wan 2.1 VACE was removed (29.5 GB freed). Its catalog now says which models take pictures (`inputs`, asked by KingPartners' admin model picker): `[image]` on the Claude models, `gemma4:31b`, `flux3-klein`, the four picture models and the four video models; `[image, audio]` on `gemini-flash-lite` and `gemma-4-e4b` (Gemma and Opus each named a test picture's colour through the pool); `gpt-6.2-astra` left unsaid (not verified). Since v0.165.0 its catalog says which clips carry sound (`makes_sound: true` on kandinsky6-lite, kandinsky-s2v-lite and gemini-omni-video; wan22-5b silent) and that kandinsky-s2v-lite follows a speech track (`inputs: [image, audio]`); KingPartners was told the shapes.
-**D390** (`feat/modular-clips`), a clip and its sound from a modular pipeline (MiniMax H3), is merged for v0.166.0
+`main` is at **3666756f: gpm-server 0.166.0, gpm-agent 0.88.0, gpm-client 0.35.0, gpm-mcp 0.3.1**, released as v0.166.0.
+**The owner's pool runs 3666756f** (gpm-server 0.166.0, every agent 0.88.0, the Mac's PyTorch engine on set 2.15.0.6), deployed idle on 2026-12-31 at the owner's word; H3 is **not** in its catalog, and its limits are unchanged: running it there needs an entry and rental limits of the owner's choosing. After the restart the Mac's speech model did not come back by itself: its whisper-server, started by the agent before, still held port 8179, and the new agent refused it (`agent_model_failed`; `host restart-engine` did not take it either). Ending that process by hand let the agent start its own. To be fixed. Earlier: `client_ref`'s `400` and list filter checked live, its `409` not yet (it needs a real job). Its catalog gained `gemini-nano-banana-3`, `gemini-3.1-flash-lite-image`, `gpt-image-2.6-flare` (with per-size picture prices) and `birefnet` on `mac-pytorch` (`pool.cutouts` on); Wan 2.1 VACE was removed (29.5 GB freed). Its catalog now says which models take pictures (`inputs`, asked by KingPartners' admin model picker): `[image]` on the Claude models, `gemma4:31b`, `flux3-klein`, the four picture models and the four video models; `[image, audio]` on `gemini-flash-lite` and `gemma-4-e4b` (Gemma and Opus each named a test picture's colour through the pool); `gpt-6.2-astra` left unsaid (not verified). Since v0.165.0 its catalog says which clips carry sound (`makes_sound: true` on kandinsky6-lite, kandinsky-s2v-lite and gemini-omni-video; wan22-5b silent) and that kandinsky-s2v-lite follows a speech track (`inputs: [image, audio]`); KingPartners was told the shapes.
+**D390** (`feat/modular-clips`), a clip and its sound from a modular pipeline (MiniMax H3), is merged (#298) and released as v0.166.0
 (gpm-agent 0.88.0, gpm-server 0.166.0; the owner, 2026-12-31: "push the H3 fix and install it on main GPM"). **Run live 2026-12-30** on one rented RTX PRO 6000 Server (96 GB): five clips of 5 s from a picture, 50 steps, at 512x512, 512x640 and 736x416, each 120 frames at 24 a second; no failure of the engine. The card's memory in use never passed 74,797 MiB (read every 2 s), so an 80 GB card would hold these sizes with little room; none was tried. Ready 45 s after the 144.1 GB were down. A clip took 190 to 385 s, but the card grew hot (84 °C) and ran at a third of its clock from the first clip's middle on: its first tenths took 9 s each, its last 24 s. Not tried: sides past 736, longer than 5 s, a clip from words alone, `sound: false` on a card.
 **The hosted OpenAI account has credit again** (owner, 2026-12-22).
 **GitHub Actions jobs are not starting** (2026-12-22: "recent account payments have failed or your spending limit needs to be increased"): PRs #290–#296 were merged on a green local suite; the owner to look at Billing & plans.
