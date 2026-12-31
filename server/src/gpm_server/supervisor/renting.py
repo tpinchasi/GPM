@@ -1297,7 +1297,7 @@ class Fleet:
         self._unended: dict[str, set[str]] = {}
         #: The connections nothing is rented on for them, said; and parked hosts whose provider could
         #: not be asked where they are, said.
-        self._said_unended: set[str] = set()
+        self._said_unended: set[tuple[str, str]] = set()  # each connection, to each lease it holds back
         self._said_unplaced: set[str] = set()
         #: The models of the shared lease's rented set that no machine of the operator's in service
         #: holds (D315), and what asks for each now — requests refused `machine_starting` in the
@@ -8852,16 +8852,16 @@ class Fleet:
                 if h.must_end is None and h.state != "draining" and self.resolve(h.connection_name) == connection}
         left = sorted(self._unended.get(connection, set()) - kept)
         if not left:
-            self._said_unended.discard(connection)
+            self._said_unended = {said for said in self._said_unended if said[0] != connection}
             return None
         named = ", ".join(left[:3]) + (f" and {len(left) - 3} more" if len(left) > 3 else "")
         return (f"{connection} has not ended {len(left)} machine(s) the pool has given up ({named}): nothing new is "
                 "rented there until they are gone")
 
     def _say_unended(self, connection: str, refusal: str, lease: Lease) -> None:
-        """Said once, until it lifts."""
-        if connection not in self._said_unended:
-            self._said_unended.add(connection)
+        """Said once to each lease it holds back, until it lifts."""
+        if (connection, lease.lease_id) not in self._said_unended:
+            self._said_unended.add((connection, lease.lease_id))
             self.events.record("rent_refused", refusal, lease_id=lease.lease_id,
                                numbers={"connection": connection, "unended": len(self._unended.get(connection, ()))})
 

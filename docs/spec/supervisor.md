@@ -685,7 +685,8 @@ changes, its figures aside — not for a machine already on its way, nor with no
    it cost is charged to its lease (D323). A change of the policy ends no running machine; a parked or outbid
    one it no longer allows is released, not restarted or bid for. **While a machine the pool has given
    up could not be ended**, for whatever reason it was given up, nothing new is rented on its
-   connection: it is no host any cap counts. Said once (`rent_refused`) and in the plan, it lifts when
+   connection: it is no host any cap counts. Said once to each lease it holds back (`rent_refused`)
+   and in the shared lease's plan, it lifts when
    the provider no longer lists the machine. Other connections rent as before, and a parked machine
    there may still be restarted, one whose country is not known only once its provider has answered.
    This is where a provider says a machine is: the pool cannot verify it, and it settles nothing

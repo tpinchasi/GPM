@@ -330,6 +330,17 @@ async def test_nothing_more_is_rented_where_a_given_up_machine_could_not_be_ende
     assert [h.offer.country for h in fleet.hosts.values()] == ["DE"], "lifted by itself"
 
 
+async def test_each_lease_a_stray_holds_back_is_told_once(make_fleet):
+    fleet = make_fleet(pool(allowed_countries=["DE"]), [offer("de", "DE"), offer("de2", "DE", 0.3)])
+    fleet.provider.lands_in, fleet.provider.destroy_failures = "US", 1000
+    first, second = lease_on(fleet), lease_on(fleet)
+    for _ in range(3):
+        await fleet.rent_one(first, [])
+        await fleet.rent_one(second, [])
+    said = [e["lease_id"] for e in said_of(fleet, "rent_refused") if "has not ended" in e["summary"]]
+    assert sorted(said) == sorted([first.lease_id, second.lease_id]) and first.lease_id != second.lease_id
+
+
 async def test_a_stray_its_provider_no_longer_lists_holds_nothing_back(make_fleet):
     fleet = make_fleet(pool(allowed_countries=["DE"]), [offer("de", "DE"), offer("de2", "DE", 0.3)])
     fleet.provider.lands_in, fleet.provider.destroy_failures = "US", 1
