@@ -100,7 +100,10 @@ rented:
 
 Raising one is confirmed as raising the shared one is, and `limits` still bound every machine. It
 holds for machines bought as that profile alone: a workload for the same model naming another
-profile, or none, is held to `offer_policy`, so a limit that must always hold belongs there.
+profile, or none, is held to `offer_policy`, so a limit that must always hold belongs there. The
+countries machines may be in are the one field a profile cannot replace, only narrow: those in
+`offer_policy` hold for every machine, its other limits for every machine but those of a profile given
+its own.
 
 **Check it before it takes effect.** This spends nothing:
 

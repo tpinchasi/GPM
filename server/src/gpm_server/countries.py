@@ -7,7 +7,7 @@ says is read strictly: what is not a code in the expected place is no country at
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 #: ISO 3166-1's officially assigned alpha-2 codes.
 CODES = frozenset(
@@ -72,3 +72,18 @@ def expanded(codes: Iterable[str]) -> tuple[str, ...]:
     for code in codes:
         found |= EU_MEMBERS if code == EU else {code}
     return tuple(sorted(found))
+
+
+def both_limits(allowed: Optional[Sequence[str]], excluded: Optional[Sequence[str]],
+                own_allowed: Optional[Sequence[str]], own_excluded: Optional[Sequence[str]],
+                ) -> tuple[Optional[list[str]], Optional[list[str]]]:
+    """Two limits as the one a machine must be within to be within both (D393): the countries allowed,
+    or those excluded, never both lists. An allowed list may come out empty: no country is within
+    both. A list that already says it is kept as it was written, `EU` included."""
+    lists = [said for said in (allowed, own_allowed) if said is not None]
+    out = [code for said in (excluded, own_excluded) for code in said or ()]
+    if not lists:
+        return None, list(dict.fromkeys(out)) or None
+    within = set.intersection(*(set(expanded(said)) for said in lists)) - set(expanded(out))
+    as_written = next((said for said in lists if set(expanded(said)) == within), None)
+    return list(as_written) if as_written is not None else sorted(within), None

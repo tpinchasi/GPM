@@ -2837,13 +2837,27 @@ class OfferPolicy(BaseModel):
 
     def with_own(self, own: Mapping[str, Any]) -> "OfferPolicy":
         """This policy with the fields a model profile states for itself (D393) in place of its
-        own. The two country lists are one limit: naming either replaces both."""
+        own — but for the countries, where both limits hold: a profile narrows where a machine may
+        be, and can never widen it. Raises ValueError where the two leave no country."""
         if not own:
             return self
-        values = self.model_dump()
-        if any(field in own for field in COUNTRY_LIMITS):
-            values.update({field: None for field in COUNTRY_LIMITS})
-        return OfferPolicy(**{**values, **own}).placed_at_cuda(self._placement_cuda)
+        allowed, excluded = countries.both_limits(self.allowed_countries, self.excluded_countries,
+                                                  own.get("allowed_countries"), own.get("excluded_countries"))
+        if allowed == [] or len(countries.expanded(excluded or ())) == len(countries.CODES):
+            raise ValueError(f"no country is left: machines may be {self.countries_said}, and this profile's "
+                             f"{OfferPolicy(**{field: own.get(field) for field in COUNTRY_LIMITS}).countries_said}; "
+                             "a machine must be within both")
+        return OfferPolicy(**{**self.model_dump(), **own, "allowed_countries": allowed,
+                              "excluded_countries": excluded}).placed_at_cuda(self._placement_cuda)
+
+    @property
+    def countries_said(self) -> str:
+        """Where this policy lets a machine be, in words (D392)."""
+        if self.allowed_countries is not None:
+            return f"in {', '.join(self.allowed_countries)} only"
+        if self.excluded_countries is not None:
+            return f"anywhere but {', '.join(self.excluded_countries)}"
+        return "in any country"
 
     @model_validator(mode="after")
     def _a_machine_can_pass(self) -> "OfferPolicy":
@@ -3298,8 +3312,9 @@ class RentedConfig(BaseModel):
     #: The offer-policy fields a profile states for itself, by profile (D393): `{chat:
     #: {max_all_in_hourly: 3.0, min_gpu_memory_gb: 80}}`. Those it names replace the search in
     #: force's for a machine bought as the profile — on the shared lease or for a workload that
-    #: names the profile; the rest are the search's. Only the fields stated are kept, so a value left
-    #: out is never mistaken for one stated. The pool's caps bound every machine as before.
+    #: names the profile; the rest are the search's. The countries alone are never replaced: a machine
+    #: must be within the search's limit and the profile's both. Only the fields stated are kept, so a
+    #: value left out is never mistaken for one stated. The pool's caps bound every machine as before.
     profile_offer_policy: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -3473,7 +3488,7 @@ class RentedConfig(BaseModel):
         rules, alone and over every search that may be in force."""
         searches = {"offer_policy": self.offer_policy,
                     **{f"search_profiles.{name}": policy for name, policy in self.search_profiles.items()}}
-        for name, own in self.profile_offer_policy.items():
+        for name, own in list(self.profile_offer_policy.items()):
             where = f"rented.profile_offer_policy.{name}"
             if not own:
                 raise ValueError(f"{where} states nothing: name at least one field of the offer policy, or remove it")
@@ -3490,13 +3505,20 @@ class RentedConfig(BaseModel):
             if "min_disk_gb" in own and alone.min_disk_gb <= 0:
                 raise ValueError(f"{where}.min_disk_gb must be above zero: it is the disk a machine is rented with "
                                  "(D108); leave it out for the search's own")
-            # Kept as read: a country's one spelling, a number written as text.
-            self.profile_offer_policy[name] = {field: getattr(alone, field) for field in own}
+            # Kept as read: a country's one spelling, a number written as text. No list of countries is
+            # nothing of its own, never no limit: the search's holds whatever a profile says.
+            self.profile_offer_policy[name] = {field: getattr(alone, field) for field in own
+                                               if field not in COUNTRY_LIMITS or getattr(alone, field) is not None}
+            if not self.profile_offer_policy[name]:
+                del self.profile_offer_policy[name]
+                continue
             for search, policy in searches.items():
                 try:
                     policy.with_own(self.profile_offer_policy[name])
                 except ValidationError as exc:
                     raise ValueError(f"{where} over rented.{search}: {_said_by(exc)}") from None
+                except ValueError as exc:
+                    raise ValueError(f"{where} over rented.{search}: {exc}") from None
         return self
 
     @model_validator(mode="after")
@@ -3519,7 +3541,8 @@ class RentedConfig(BaseModel):
 
     def policy_of(self, profile: Optional[str], search: Optional[OfferPolicy] = None) -> OfferPolicy:
         """The offer policy a machine bought as this profile is searched for and held to (D393):
-        the search in force's (or the one given), with the fields the profile states for itself. No
+        the search in force's (or the one given), with the fields the profile states for itself — its
+        countries within the search's, never in place of them. No
         profile, or one the file no longer names: the search's alone."""
         return (search or self.policy_in_force).with_own(self.profile_offer_policy.get(profile or "") or {})
 

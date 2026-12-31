@@ -28,6 +28,7 @@ from .. import agentpkg, download_speed, history
 from .. import workloads as workload_math
 from ..architectures import refusal_words
 from ..config import (
+    COUNTRY_LIMITS,
     CUDA_DRIVER_FLOORS,
     PLATFORM_CAPABILITIES,
     TEXT_TO_VIDEO,
@@ -319,6 +320,9 @@ class RentedHost:
     drain_until: Optional[float] = None
     drain_then: str = "destroy"
     drain_reason: str = ""
+    #: Why it must go, whatever else changes (D392): never put back in service, and destroyed again
+    #: every pass until its provider no longer lists it, through a restart too.
+    must_end: Optional[str] = None
     #: Whether this host was bid for. A non-interruptible one cannot be outbid, so a stop is
     #: a fault to recover from, never an eviction to re-bid on (D52).
     interruptible: bool = True
@@ -1228,6 +1232,12 @@ class Fleet:
         self.balances: dict[str, float] = {}
         #: When a refusal for an account's balance was last recorded, by connection: said, not repeated.
         self._balance_said: dict[str, float] = {}
+        #: By connection, the instances under the pool's label it could not be made to end (D392).
+        self._unended: dict[str, set[str]] = {}
+        #: The connections nothing is rented on for them, said; and parked hosts whose provider could
+        #: not be asked where they are, said.
+        self._said_unended: set[str] = set()
+        self._said_unplaced: set[str] = set()
         #: The models of the shared lease's rented set that no machine of the operator's in service
         #: holds (D315), and what asks for each now — requests refused `machine_starting` in the
         #: last minute, clip jobs queued — as the supervisor read them this pass. Measurements, not
@@ -2097,6 +2107,9 @@ class Fleet:
     async def finish_draining(self, busy: Mapping[str, int]) -> None:
         """End each draining host once its last request has answered, or time is up."""
         for host in list(self.hosts.values()):
+            if host.must_end is not None and not host.released:
+                await self.destroy(host, host.must_end)  # nothing it is doing is waited for
+                continue
             if host.state != "draining" or host.released:
                 continue
             still = busy.get(host.host_id, 0)
@@ -2108,6 +2121,15 @@ class Fleet:
                     f"{host.drain_reason}; {still} request(s) had still not finished after "
                     f"{self.rented.teardown.drain_timeout_s:g}s, and it was still billing",
                 )
+
+    async def end_now(self, host: RentedHost, reason: str) -> None:
+        """Out of service and destroyed, waiting for no request (D392). A destroy that fails is tried
+        again by every pass (`finish_draining`), as a drained host's is, and a restart keeps it so."""
+        host.must_end = reason
+        if host.state != "parked":  # a parked one serves nothing, and bills as parked until it is gone
+            host.state, host.drain_until = "draining", time.time()
+            host.drain_then, host.drain_reason = "destroy", reason
+        await self.destroy(host, reason)
 
     async def _end_drain(self, host: RentedHost, reason: str) -> None:
         if host.drain_then == "park":
@@ -4105,6 +4127,9 @@ class Fleet:
             demand, self._lease_view(lease) if lease else None, self.rented.scale, self.rented.workers
         )
         refusal = self._refuse_for_caps(demand, lease) if decision.rent else None
+        if decision.rent and refusal is None:
+            unended = [self.unended_refusal(name) for name in self.searchable()]
+            refusal = unended[0] if unended and None not in unended else None
         # The platforms the next machine is searched for on, in turn (D303, D328).
         next_models, next_builds, next_profile = (self.models_for_new_host(), self.builds_for_new_host(),
                                                   self.profile_for_new_host())
@@ -4500,6 +4525,9 @@ class Fleet:
                           "gpus_multiple_of": typed.gpus_multiple_of, "accelerators": typed.accelerators},
                 # The offer-policy values its profile states for itself, in place of the form's (D393).
                 "own_policy": dict(self.rented.profile_offer_policy.get(next_profile or "") or {}),
+                # Where both limits let it be, where the profile states one of its own (D393).
+                "countries": (held_to.countries_said if set(COUNTRY_LIMITS)
+                              & set(self.rented.profile_offer_policy.get(next_profile or "") or {}) else None),
             },
             "policy": {
                 "max_all_in_hourly": policy.max_all_in_hourly,
@@ -5510,7 +5538,7 @@ class Fleet:
         demand's own: another workload's host holds another model (D115), and another group's
         other models (D118). `holding`: only one that holds this model — the one asked for (D315)."""
         for host in self.hosts_of(workload, group):
-            if host.state != "parked":
+            if host.state != "parked" or host.must_end is not None:
                 continue
             if holding is not None and holding not in self.models_of(host):
                 continue
@@ -5536,10 +5564,13 @@ class Fleet:
                 try:
                     now_said = await self.provider_for(host).status(host.instance)
                 except ProviderError as exc:
-                    self.events.record("park_restart_refused", f"{host.host_id} stays parked: its search limits "
-                                       f"countries, and its provider could not be asked where it is: {exc}",
-                                       host_id=host.host_id, lease_id=lease.lease_id)
+                    if host.host_id not in self._said_unplaced:  # once, until it answers
+                        self._said_unplaced.add(host.host_id)
+                        self.events.record("park_restart_refused", f"{host.host_id} stays parked: its search limits "
+                                           f"countries, and its provider could not be asked where it is: {exc}",
+                                           host_id=host.host_id, lease_id=lease.lease_id)
                     continue
+                self._said_unplaced.discard(host.host_id)
                 if now_said.state == InstanceState.GONE:
                     continue  # the next pass finds it gone
                 host.offer = dataclasses.replace(host.offer, country=now_said.country)
@@ -5550,7 +5581,7 @@ class Fleet:
                 self.events.record("country_refused", f"{host.host_id} is not restarted from its park: {elsewhere}; "
                                    "releasing it", numbers={"country": host.offer.country},
                                    host_id=host.host_id, lease_id=lease.lease_id)
-                await self.destroy(host, elsewhere)
+                await self.end_now(host, elsewhere)
                 continue
             own = "interruptible" if host.offer.interruptible else "on_demand"
             if not SEARCH_KINDS[self.kinds_rented_for(host.workload, host.burst) or self.rented.mode][
@@ -5687,6 +5718,9 @@ class Fleet:
             "accrued_at": host.accrued_at,
             "reported_spend_total": host.reported_spend_total,
             "charges_read_estimate": host.charges_read_estimate,
+            # That it must go, and why (D392): its country is already the one it was found in, so
+            # nothing else would tell a restarted supervisor.
+            "must_end": host.must_end,
             "label": host.instance.label,
         }
 
@@ -5816,6 +5850,7 @@ class Fleet:
                 accrued_at=_amount(ref.get("accrued_at")),
                 reported_spend_total=_count(ref.get("reported_spend_total"), whole=False),
                 charges_read_estimate=_amount(ref.get("charges_read_estimate")),
+                must_end=ref.get("must_end") if isinstance(ref.get("must_end"), str) else None,
             )
             if host.idle_since is not None:
                 # Paused for idleness: load, not the lease, brings it back.
@@ -5826,7 +5861,11 @@ class Fleet:
                 # Readiness is re-verified, never assumed — and the clock on "not ready in
                 # time" starts now, not when the host was created (D50).
                 host.state = "adopting"
-            host.mark_preparing()
+            if host.must_end is None:
+                host.mark_preparing()
+            elif host.state != "parked":
+                host.state, host.drain_reason = "draining", host.must_end  # never back in service (D392)
+            was_ready = was_ready and host.must_end is None
             try:
                 host.connection = await self.provider_for(row_connection).connection(instance)
             except ProviderError as exc:
@@ -5913,6 +5952,7 @@ class Fleet:
             except ProviderError as exc:
                 log.warning("could not list %s's instances: %s", name, exc)
                 continue
+            self._unended.get(name, set()).intersection_update(i.instance_id for i in instances)
             for instance in instances:
                 if (name, instance.instance_id) in known:
                     continue
@@ -6052,6 +6092,8 @@ class Fleet:
                 self._after_release(host, estimated, gone_at)
                 continue
 
+            if host.must_end is not None:
+                continue  # on its way out: neither bid for nor looked at again (D392)
             if await self._found_elsewhere(host, status):
                 continue
 
@@ -6143,7 +6185,7 @@ class Fleet:
                                    f"{elsewhere}; releasing it", numbers={"country": host.offer.country, **said},
                                    host_id=host.host_id, lease_id=lease.lease_id)
                 self.replace_later(host)
-                await self.destroy(host, elsewhere)
+                await self.end_now(host, elsewhere)
                 continue
 
             offers = await self._offers(fresh=True, held_to=held_to)
@@ -6273,7 +6315,7 @@ class Fleet:
             host_id=host.host_id, lease_id=host.lease_id,
         )
         self.replace_later(host)
-        await self.destroy(host, elsewhere)
+        await self.end_now(host, elsewhere)
         return True
 
     # --- acquire what is missing ---
@@ -7325,13 +7367,21 @@ class Fleet:
             reasons.append(stopped)
             return None
         searchable = self.searchable()
-        affordable = [n for n in searchable if self.balance_refusal(n, 0.0) is None]
-        if searchable and not affordable:
+        unended = {n: refusal for n in searchable if (refusal := self.unended_refusal(n)) is not None}
+        for name, refusal in unended.items():
+            self._say_unended(name, refusal, lease)
+        clear = [n for n in searchable if n not in unended]
+        if unended and not clear:
+            self.last_refusal = next(iter(unended.values()))
+            reasons.append(self.last_refusal)
+            return None
+        affordable = [n for n in clear if self.balance_refusal(n, 0.0) is None]
+        if clear and not affordable:
             # No account the pool may rent on would cover anything more (D188): its market is not
             # asked — a search spends the provider's daily quota for offers that could not be rented.
-            for name in searchable:
+            for name in clear:
                 self._say_balance_refusal(name, self.balance_refusal(name, 0.0) or "", lease)
-            self.last_refusal = self.balance_refusal(searchable[0], 0.0)
+            self.last_refusal = self.balance_refusal(clear[0], 0.0)
             reasons.append(self.last_refusal)
             return None
 
@@ -7668,6 +7718,8 @@ class Fleet:
                     # first, whatever becomes of the machine — and what this one cost is its lease's.
                     self._avoid_misplaced(offer.machine_id)
                     if exc.instance is not None:
+                        if exc.still_there:
+                            self._ended(offer.connection, exc.instance, False)
                         self.await_charges(offer.connection, exc.instance, host_id, lease.lease_id)
                 # A bid is not failed until nothing is running under its label. Bidding on the
                 # next offer while a machine from this one bills is how one lease ends up
@@ -8594,7 +8646,41 @@ class Fleet:
             lease_id=host.lease_id,
         )
 
+    def _ended(self, connection: Optional[str], instance: Instance, ended: bool) -> None:
+        """Keep, by connection, what could not be ended yet: `unended_refusal` rents nothing beside it."""
+        named = connection or self.legacy_connection
+        held = self._unended.setdefault(self.resolve(named) or named, set())
+        (held.discard if ended else held.add)(instance.instance_id)
+
+    def unended_refusal(self, connection: str) -> Optional[str]:
+        """Why nothing new is rented on this connection while a machine the pool has given up there
+        still bills, or None (D392): a stray is no host of the pool's, so no cap counts it, and a
+        provider that ends nothing would be handed one more every pass. A host the pool still means
+        to keep is not one: its own caps count it. Lifts once the provider no longer lists it."""
+        kept = {h.instance.instance_id for h in self.hosts.values()
+                if h.must_end is None and h.state != "draining" and self.resolve(h.connection_name) == connection}
+        left = sorted(self._unended.get(connection, set()) - kept)
+        if not left:
+            self._said_unended.discard(connection)
+            return None
+        named = ", ".join(left[:3]) + (f" and {len(left) - 3} more" if len(left) > 3 else "")
+        return (f"{connection} has not ended {len(left)} machine(s) the pool has given up ({named}): nothing new is "
+                "rented there until they are gone")
+
+    def _say_unended(self, connection: str, refusal: str, lease: Lease) -> None:
+        """Said once, until it lifts."""
+        if connection not in self._said_unended:
+            self._said_unended.add(connection)
+            self.events.record("rent_refused", refusal, lease_id=lease.lease_id,
+                               numbers={"connection": connection, "unended": len(self._unended.get(connection, ()))})
+
     async def _destroy_instance(self, instance: Instance, reason: str, connection: Optional[str] = None) -> bool:
+        """End it, and keep whether that is proved (`unended_refusal`)."""
+        ended = await self._destroy_and_verify(instance, connection)
+        self._ended(connection, instance, ended)
+        return ended
+
+    async def _destroy_and_verify(self, instance: Instance, connection: Optional[str] = None) -> bool:
         """A release counts only once the provider's listing no longer shows it."""
         try:
             provider = self.provider_for(connection or self.legacy_connection)

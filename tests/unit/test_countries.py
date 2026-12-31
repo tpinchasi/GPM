@@ -128,13 +128,50 @@ def test_a_profiles_value_may_be_lower_and_may_take_an_optional_limit_away():
     assert rented.highest_all_in_hourly == 1.0
 
 
-def test_naming_either_country_list_replaces_the_whole_limit():
-    rented = pool({"profile_offer_policy": {"large": {"excluded_countries": ["us"]},
-                                            "small": {"allowed_countries": None}}}, allowed_countries=["EU"]).rented
-    large = rented.policy_of("large")
-    assert large.allowed_countries is None and large.excluded_countries == ["US"]
-    assert not rented.policy_of("small").limits_countries
-    assert rented.policy_of(None).allowed_countries == ["EU"]
+@pytest.mark.parametrize("search, own, allowed, excluded", [
+    ({}, {"allowed_countries": ["DE"]}, ["DE"], None),
+    ({}, {"excluded_countries": ["DE"]}, None, ["DE"]),
+    # Both allow: what both allow, in the words of the one that already says it.
+    ({"allowed_countries": ["EU"]}, {"allowed_countries": ["DE", "FR"]}, ["DE", "FR"], None),
+    ({"allowed_countries": ["DE", "FR"]}, {"allowed_countries": ["EU"]}, ["DE", "FR"], None),
+    ({"allowed_countries": ["DE", "FR"]}, {"allowed_countries": ["US", "FR"]}, ["FR"], None),
+    # Both exclude: whatever either does.
+    ({"excluded_countries": ["CN"]}, {"excluded_countries": ["RU", "CN"]}, None, ["CN", "RU"]),
+    # One of each: the allowed less the excluded.
+    ({"allowed_countries": ["DE", "FR"]}, {"excluded_countries": ["FR"]}, ["DE"], None),
+    ({"allowed_countries": ["DE"]}, {"excluded_countries": ["FR"]}, ["DE"], None),
+    ({"excluded_countries": ["FR"]}, {"allowed_countries": ["DE", "FR"]}, ["DE"], None),
+    # None is nothing of its own, never no limit.
+    ({"allowed_countries": ["DE"]}, {"allowed_countries": None}, ["DE"], None),
+    ({"allowed_countries": ["DE"]}, {"excluded_countries": None}, ["DE"], None),
+    ({"excluded_countries": ["CN"]}, {"allowed_countries": None, "excluded_countries": None}, None, ["CN"]),
+])
+def test_a_profile_only_narrows_where_a_machine_may_be(search, own, allowed, excluded):
+    rented = pool({"profile_offer_policy": {"large": own}}, **search).rented
+    held = rented.policy_of("large")
+    assert (held.allowed_countries, held.excluded_countries) == (allowed, excluded)
+    for country in (None, *CODES):
+        assert not held.allows_country(country) or rented.offer_policy.allows_country(country), country
+    assert held.limits_countries and not held.allows_country(None)
+
+
+def test_no_list_of_countries_is_nothing_stated_and_the_rest_still_replaces():
+    rented = pool({"profile_offer_policy": {"large": {"allowed_countries": None, "max_all_in_hourly": 4.0},
+                                            "small": {"allowed_countries": None}}}, allowed_countries=["DE"]).rented
+    assert rented.profile_offer_policy == {"large": {"max_all_in_hourly": 4.0}}
+    assert rented.policy_of("large").max_all_in_hourly == 4.0
+
+
+@pytest.mark.parametrize("search, own, words", [
+    ({"allowed_countries": ["DE"]}, {"allowed_countries": ["CN"]}, "in DE only, and this profile's in CN only"),
+    ({"allowed_countries": ["DE"]}, {"excluded_countries": ["EU"]}, "in DE only, and this profile's anywhere but EU"),
+    ({"excluded_countries": ["EU"]}, {"allowed_countries": ["DE"]}, "anywhere but EU, and this profile's in DE only"),
+    ({"excluded_countries": sorted(CODES)[:100]}, {"excluded_countries": sorted(CODES)[100:]}, "no country is left"),
+])
+def test_two_limits_that_leave_no_country_are_refused_naming_both(search, own, words):
+    with pytest.raises(ValueError, match=f"large over rented.offer_policy: no country is left.*{words}"
+                       if "no country" not in words else words):
+        pool({"profile_offer_policy": {"large": own}}, **search)
 
 
 def test_it_applies_over_whichever_search_is_in_force_and_survives_a_round_trip():

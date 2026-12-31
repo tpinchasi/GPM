@@ -3316,7 +3316,8 @@ function profileOwnLine(profile) {
         ? el("span", { class: "muted" }, ` (carries ${own.image.capabilities.join(", ")})`) : null) : null,
     own.options.length ? el("span", { class: "muted" }, `${own.image ? " · " : ""}engine options: ${own.options.join(", ")}`) : null,
     own.unneeded ? el("span", { class: "muted" }, ` · ${own.unneeded}`) : null,
-    policy ? el("span", { class: "muted" }, `${own.image || own.options.length ? " · " : ""}its own offer policy: ${policy}`) : null);
+    policy ? el("span", { class: "muted" }, `${own.image || own.options.length ? " · " : ""}its own offer policy: ${policy}`
+      + (own.countries ? ` — with the search's own limit, rented ${own.countries}` : "")) : null);
 }
 // The profiles in the file, or — before a pool has any — the placement in force written as
 // profiles, so that saving without touching them changes only the words, not what is rented.
@@ -3332,7 +3333,7 @@ function profilesFromStatus(status, rented) {
         name: p.name, rented: p.rented, several: p.models.length > 1, cards: p.cards_per_copy || 1,
         // Its own image, engine options and offer policy, kept by the save as they are in the file.
         own: { image: p.image || null, options: p.engine_options || [], unneeded: p.image_unneeded || null,
-          policy: p.offer_policy || {} },
+          policy: p.offer_policy || {}, countries: p.countries || null },
         models: p.models.map((m) => ({ ...row(m.model, m.build), size_gb: m.size_gb ?? about(m.model, m.build).size_gb ?? null })),
       })),
     };
@@ -4339,7 +4340,9 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
       : " — within the minimums set here.",
     // The cards' platform its engine's image runs on (D303): asked for whatever is set here.
     (searched.accelerators || []).length ? ` Only ${searched.accelerators.join(", ")} cards are searched for: the platform its engine's image runs on.` : "",
-    own ? ` Profile ${next.profile} states its own values, used in place of those here: ${own}.` : "");
+    own ? ` Profile ${next.profile} states its own values, used in place of those here: ${own}.` : "",
+    // But a country limit here holds as well as the profile's: what the two leave (D393).
+    next.countries ? ` With the country limit here, its machines are rented ${next.countries}.` : "");
 }
 
 function searchSection(market) {

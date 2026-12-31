@@ -750,6 +750,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "image_unneeded": unneeded.get(name),
                 # The offer-policy values it states for itself, in place of the search's (D393).
                 "offer_policy": dict(rented.profile_offer_policy.get(name) or {}),
+                # Where its machines may be, by its own limit and the search's together, where it states one.
+                "countries": (rented.policy_of(name).countries_said
+                              if set(COUNTRY_LIMITS) & set(rented.profile_offer_policy.get(name) or {}) else None),
             })
         return view
 

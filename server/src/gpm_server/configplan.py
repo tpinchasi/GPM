@@ -770,14 +770,6 @@ _CEILINGS = (
 )
 
 
-def _countries_said(policy: OfferPolicy) -> str:
-    if policy.allowed_countries is not None:
-        return f"in {', '.join(policy.allowed_countries)} only"
-    if policy.excluded_countries is not None:
-        return f"anywhere but {', '.join(policy.excluded_countries)}"
-    return "in any country"
-
-
 def _policy_changes(old: OfferPolicy, new: OfferPolicy, held: Sequence[RentedNow], both_set_up: bool,
                     profile: Optional[str] = None, fields: Optional[set[str]] = None) -> list[Change]:
     """What changes of the prices, the disk and the countries one kind of machine is searched for by
@@ -819,8 +811,8 @@ def _policy_changes(old: OfferPolicy, new: OfferPolicy, held: Sequence[RentedNow
         loosened = any(new.allows_country(c) and not old.allows_country(c) for c in (None, *countries.CODES))
         changes.append(Change(
             f"countries_{'widened' if loosened else 'narrowed'}",
-            f"machines{f' of profile {profile}' if profile is not None else ''} are rented {_countries_said(new)}, where "
-            f"they were rented {_countries_said(old)}; it applies to hosts rented from now on{also}",
+            f"machines{f' of profile {profile}' if profile is not None else ''} are rented {new.countries_said}, where "
+            f"they were rented {old.countries_said}; it applies to hosts rented from now on{also}",
             requires_retype="countries" if loosened else None,
         ))
     return changes
@@ -942,7 +934,7 @@ def _limit_changes(current: PoolConfig, candidate: PoolConfig, rented: Sequence[
         if new_rented.search_profile and any(getattr(old_rented.offer_policy, f) != getattr(new_rented.offer_policy, f)
                                              for f in COUNTRY_LIMITS):
             changes.append(Change("setting", "rented.offer_policy, not the search in force, would rent machines "
-                                  f"{_countries_said(new_rented.offer_policy)}"))
+                                  f"{new_rented.offer_policy.countries_said}"))
 
         if candidate.rented_image() != current.rented_image():
             changes.append(Change("image", f"the engine image changes to {candidate.rented_image()}; it applies to hosts rented from now on"))

@@ -13,6 +13,7 @@ import dataclasses
 import json
 import textwrap
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -45,7 +46,7 @@ def pool(limits=None, rent=("large",), rented=None, **offer_policy):
                    "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}],
         "limits": limits or {"max_rented_hosts": 3},
         "workloads": {"min_reliability": 0.0},
-        "rented": {"provider": "fake", "engine": "ollama", "workers": 2, "bidding": {"premium": 0.02},
+        "rented": {**({} if "providers" in (rented or {}) else {"provider": "fake"}), "engine": "ollama", "workers": 2, "bidding": {"premium": 0.02},
                    "scale": {"scale_up_after_s": 0},
                    "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.60, **offer_policy},
                    "model_profiles": {"small": {SMALL: SMALL}, "large": {LARGE: LARGE}},
@@ -233,6 +234,8 @@ async def test_a_plug_ins_misplaced_machine_is_made_once_whatever_becomes_of_it_
     for _ in range(4):
         assert await fleet.rent_one(lease, []) is None
     assert len(made) == 1 and fleet.hosts == {}
+    held_back = fleet.unended_refusal(fleet.connection) is not None
+    assert held_back == (unanswered is not None), "nothing is rented beside one that may still bill"
     assert [(row["instance_id"], row["lease_id"]) for row in fleet.spend.awaited()] == [
         (made[0].instance_id, lease.lease_id)], "asked for until its provider says what it cost"
     monkeypatch.setattr(provider, "list_instances", listing)
@@ -263,6 +266,101 @@ async def test_a_machine_later_said_to_be_elsewhere_is_destroyed(make_fleet):
     assert host.released and fleet.provider.instances == {}
     refused, = said_of(fleet, "country_refused")
     assert "was rented in DE" in refused["summary"] and refused["numbers"]["country"] == "US"
+
+
+def restarted(fleet):
+    """The next supervisor's fleet, over the same provider and the hosts this one published."""
+    rows = [SimpleNamespace(host_id=h.host_id, lease_id=h.lease_id, hourly_rate=h.bid_hourly,
+                            provider_ref=json.loads(json.dumps(fleet.published_ref(h)))) for h in fleet.hosts.values()]
+    return Fleet(fleet.config, fleet.rented, fleet.provider, fleet.leases, fleet.events, fleet.spend), rows
+
+
+@pytest.mark.parametrize("after_a_restart", [False, True])
+async def test_a_machine_found_elsewhere_is_out_of_service_and_destroyed_until_it_is_gone(make_fleet, after_a_restart):
+    fleet = make_fleet(pool(allowed_countries=["DE"]), [offer("de", "DE")])
+    host = await fleet.rent_one(lease_on(fleet), [])
+    host.state, provider = "ready", fleet.provider
+    provider.instances[host.instance.instance_id].country = "US"
+    provider.offers, provider.destroy_failures = [], 4
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={})
+    assert host.state == "draining" and not host.released, "the router sends it nothing more"
+    if after_a_restart:
+        fleet, rows = restarted(fleet)
+        assert await fleet.adopt(rows) == [host.host_id]
+        host = fleet.hosts[host.host_id]
+        assert host.state == "draining", "never taken back into service"
+    for _ in range(3):
+        # A request still on it is not waited for.
+        await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={}, busy={host.host_id: 1})
+        assert host.state == "draining" and len(provider.instances) == 1
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={}, busy={host.host_id: 1})
+    assert host.released and provider.instances == {} and provider.calls.count("destroy") == 5
+    assert len(said_of(fleet, "country_refused")) == 1
+
+
+async def test_a_parked_machine_that_must_go_is_never_restarted_and_bills_as_parked(make_fleet):
+    fleet = make_fleet(pool(), [offer("us", "US")])
+    lease = lease_on(fleet)
+    host = await fleet.rent_one(lease, [])
+    await fleet.provider.stop(host.instance)
+    host.state, host.parked_at = "parked", time.time()
+    fleet.rented.offer_policy.excluded_countries = ["US"]
+    fleet.provider.destroy_failures = 1
+    assert await fleet.restart_parked(lease) is None and host.state == "parked" and not host.released
+    fleet.rented.offer_policy.excluded_countries = None
+    assert await fleet.restart_parked(lease) is None and "start" not in fleet.provider.calls
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={})
+    assert host.released and len(said_of(fleet, "country_refused")) == 1
+
+
+async def test_nothing_more_is_rented_where_a_given_up_machine_could_not_be_ended(make_fleet):
+    offers = [offer(f"n{i}", "DE", 0.20 + i / 100) for i in range(5)]
+    fleet = make_fleet(pool(limits={"max_rented_hosts": 1}, allowed_countries=["DE"]), offers)
+    fleet.provider.lands_in, fleet.provider.destroy_failures = "US", 1000
+    lease_on(fleet)
+    for _ in range(7):
+        await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={})
+    assert fleet.provider.calls.count("create") == 1 and len(fleet.provider.instances) == 1
+    said = [e for e in said_of(fleet, "rent_refused") if "has not ended 1 machine(s)" in e["summary"]]
+    assert len(said) == 1, "once, in words"
+    assert "has not ended 1 machine(s)" in fleet.last_refusal
+    assert "has not ended" in (await acquire_step(fleet))["refused_by_caps"]
+    fleet.provider.destroy_failures, fleet.provider.lands_in = 0, "DE"
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={})
+    assert [h.offer.country for h in fleet.hosts.values()] == ["DE"], "lifted by itself"
+
+
+async def test_a_stray_its_provider_no_longer_lists_holds_nothing_back(make_fleet):
+    fleet = make_fleet(pool(allowed_countries=["DE"]), [offer("de", "DE"), offer("de2", "DE", 0.3)])
+    fleet.provider.lands_in, fleet.provider.destroy_failures = "US", 1
+    await fleet.rent_one(lease_on(fleet), [])
+    assert fleet.unended_refusal(fleet.connection) is not None
+    fleet.provider.instances.clear()  # gone by another hand
+    await fleet.sweep_orphans()
+    assert fleet.unended_refusal(fleet.connection) is None
+
+
+async def test_a_stray_at_one_provider_does_not_stop_renting_at_another(make_fleet):
+    cfg = pool(rented={"providers": {"one": {"type": "fake"}, "two": {"type": "fake-two"}}},
+               allowed_countries=["DE"])
+    fleet = make_fleet(cfg, [])
+    first, second = (FakeProvider(offers=[offer(name, "DE", price)]) for name, price in (("a", 0.10), ("b", 0.30)))
+    fleet.providers.clear()
+    fleet.providers.update(one=first, two=second)
+    first.lands_in, first.destroy_failures = "US", 1000
+    lease = lease_on(fleet)
+    assert await fleet.rent_one(lease, []) is None and len(first.instances) == 1
+    first.offers = [offer("c", "DE", 0.11)]
+    host = await fleet.rent_one(lease, [])
+    assert host is not None and host.offer.connection == "two" and first.calls.count("create") == 1
+
+
+async def test_a_host_the_pool_keeps_is_no_stray_though_a_destroy_of_it_once_failed(make_fleet):
+    fleet = make_fleet(pool(), [offer("n")])
+    host = await fleet.rent_one(lease_on(fleet), [])
+    fleet.provider.destroy_failures = 1
+    await fleet.destroy(host, "idle")
+    assert not host.released and fleet.unended_refusal(fleet.connection) is None
 
 
 async def test_a_change_of_the_policy_alone_ends_no_machine_the_pool_holds(make_fleet):
@@ -306,6 +404,9 @@ async def a_parked_machine_of_no_country(make_fleet, monkeypatch, status):
 async def test_a_parked_machine_of_no_known_country_waits_for_its_providers_answer(make_fleet, monkeypatch):
     fleet, host, restarted = await a_parked_machine_of_no_country(make_fleet, monkeypatch, None)
     assert restarted is None and host.state == "parked" and not host.released
+    for _ in range(3):
+        await fleet.restart_parked(fleet.leases.get(host.lease_id))
+    assert len(said_of(fleet, "park_restart_refused")) == 1, "said once, not at every attempt"
     assert "could not be asked where it is" in said_of(fleet, "park_restart_refused")[0]["summary"]
 
 
@@ -394,6 +495,32 @@ async def test_the_search_the_disk_and_every_filter_are_the_profiles(make_fleet)
     assert (asked.min_disk_gb, asked.min_ram_gb, asked.min_download_mbps, asked.min_reliability, asked.verified_only,
             asked.excluded_countries) == (200, 64, 400, 0.5, False, ("CN",))
     assert host.disk_gb == 200 and fleet.provider.instances[host.instance.instance_id].spec.disk_gb == 200
+
+
+@pytest.mark.parametrize("stated", [
+    {"allowed_countries": None}, {"excluded_countries": ["FR"]}, {"allowed_countries": ["DE", "CN"]},
+    {"allowed_countries": ["EU", "CN"], "max_all_in_hourly": 5.0}])
+async def test_no_profile_widens_the_pools_countries(make_fleet, make_supervisor, stated):
+    """For the shared lease, and for a workload naming the profile."""
+    offers = [offer("cn", "CN", 0.10), offer("unsaid", None, 0.11), offer("de", "DE", 0.30)]
+    cfg = pool(rented=own(large=stated), allowed_countries=["DE"])
+    fleet = make_fleet(cfg, offers)
+    host = await fleet.rent_one(lease_on(fleet), [])
+    assert host.offer.country == "DE" and fleet.provider.queries[-1].allowed_countries == ("DE",)
+    assert (await fleet.market_preview())["offer_policy"]["allowed_countries"] == ["DE"]
+    sup = make_supervisor(cfg, offers)
+    workload, plan = await create(sup, "large")
+    assert plan["first_host"]["country"] == "DE"
+    rented = await sup.fleet.rent_one(sup.leases.get(workload.lease_id), [], workload=workload.name,
+                                      group=workload.groups[0].key)
+    assert rented.offer.country == "DE" and sup.fleet.policy_of_host(rented).allowed_countries == ["DE"]
+
+
+async def test_the_preview_refuses_typed_countries_the_next_profile_leaves_none_of(make_fleet):
+    fleet = make_fleet(pool(rented=own(large={"allowed_countries": ["DE"]})), [offer("de", "DE")])
+    assert (await fleet.market_preview())["next_host"]["countries"] == "in DE only"
+    with pytest.raises(ValueError, match="no country is left"):
+        await fleet.market_preview(offer_policy={"allowed_countries": ["US"]})
 
 
 async def test_what_the_models_need_still_raises_a_profiles_own_minimum(make_fleet):
@@ -536,6 +663,26 @@ def test_widening_where_machines_may_be_is_a_loosening(before, after, loosened):
                            pool(rented=own(large={"min_ram_gb": 1, **after})))[kind]):
         assert change.requires_retype == ("countries" if loosened else None)
         assert ("by a provisioning key too" in change.detail) == ("profile large" in change.detail)
+
+
+@pytest.mark.parametrize("before, after, stated, said", [
+    # The search's list changes; the profile's own holds its machines where they were, or does not.
+    (["DE"], ["DE", "FR"], {"allowed_countries": ["EU"]}, "widened"),
+    (["DE", "FR"], ["DE"], {"allowed_countries": ["EU"]}, "narrowed"),
+    (["DE"], None, {"excluded_countries": ["FR"]}, "widened"),
+    (["DE"], ["DE", "FR"], {"allowed_countries": ["DE"]}, None),
+])
+def test_a_profiles_countries_are_planned_by_what_both_limits_leave(before, after, stated, said):
+    old, new = (pool(rented=own(large=stated), **({"allowed_countries": c} if c else {})) for c in (before, after))
+    found = [c for c in plan_changes(old, new, []) if c.kind.startswith("countries") and "profile large" in c.detail]
+    assert [c.kind for c in found] == ([f"countries_{said}"] if said else [])
+    assert all(c.requires_retype == ("countries" if said == "widened" else None) for c in found)
+
+
+def test_a_profiles_own_wider_list_within_the_pools_is_no_loosening():
+    found = plan_changes(pool(allowed_countries=["DE"]),
+                         pool(rented=own(large={"allowed_countries": ["DE", "CN"]}), allowed_countries=["DE"]), [])
+    assert [(c.kind, c.requires_retype) for c in found] == [("profile_setup", None)], "said, and nothing to confirm"
 
 
 def test_every_other_value_a_profile_states_is_said():
