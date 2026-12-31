@@ -9,8 +9,9 @@
 
 ## Current state — 2026-12-31
 
-**Released: v0.166.0** (2026-12-31, marked Latest): gpm-server 0.166.0, gpm-client 0.35.0,
-gpm-agent 0.88.0, gpm-mcp 0.3.1, wheels and `SHA256SUMS` attached: v0.165.0 plus D390 (a clip and
+**Released: v0.167.0** (2026-12-31, marked Latest): gpm-server 0.167.0, gpm-client 0.35.0,
+gpm-agent 0.89.0, gpm-mcp 0.3.1, wheels and `SHA256SUMS` attached: v0.166.0 plus D396 (a card that slows
+itself down); v0.168.0 (D391) follows. Before it: **v0.166.0** (2026-12-31): v0.165.0 plus D390 (a clip and
 its sound from a modular pipeline; MiniMax H3). Install commands in the README, the client's README
 and the quickstart point at it. Before it: **v0.165.0** (2026-12-22): v0.164.0 plus D389
 (`GET /pool/status` says each model's `outputs` and a complete `inputs`; a clip build may say
@@ -528,6 +529,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-31 | **D391 built, reviewed three times and merged** (gpm-server 0.168.0, gpm-agent 0.90.0): an agent takes back the server it started, a rented machine's login opens no terminal, the estimate holds the download. v0.167.0 (D396) merged as #300 and released. |
 | 2026-12-31 | **D396 built, reviewed three times and merged** (gpm-server 0.167.0, gpm-agent 0.89.0): a card that slows itself down is noticed and its rented machine put aside. The first of eight changes an app's session asked for and the owner approved ("yes, build all eight, merge and deploy when green"); D391 to D395 follow. MiniMax H3 added to the owner's catalog as `workloads_only` (the owner: "add the MiniMax H3 model to the catalog"): nothing on the Mac fetches it and no shared lease rents for it. |
 | 2026-12-31 | **D390 run live, then merged and released at the owner's word.** Five H3 clips through a temporary pool of the branch's code on a rented 96 GB card (about $1.73 as Vast charged; the pool's own estimate said $1.22: the rest is mostly the download). |
 | 2026-12-30 | **D390 built on a branch: MiniMax H3's kind of pipeline on the `pytorch` engine** (gpm-agent 0.88.0, gpm-server 0.166.0; the owner: "fix GPM, but dont deploy"). A new task list, `modular_clips`; the check fetches only the workflows' components and tolerates code in other folders; a build loaded in turns by its blocks' own steps; frames drawn at the model's count and cut; stereo sound. `tests/test_modular_clips.py` holds it, a five-second job through a pool included. No push, no release, no live run. |
