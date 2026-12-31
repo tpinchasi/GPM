@@ -1051,6 +1051,9 @@ changes, its figures aside — not for a machine already on its way, nor with no
    until it has. One that answers with none loaded and none on its disk has
    lost them, and is as one still preparing. One silent for good is given up as below.
 
+   Where another build of the same model is there, it is what the machine is to hold in place of the one
+   set aside (not on a machine bought with a profile's builds): the machine is not ready until it is loaded.
+
    A model whose build is set aside, no other build of it held, is **not served there** wherever the pool
    counts: a request for it is told that no machine serves it and asks for one (D315), and a
    workload's group is not ready by that machine. During the first tries it counts as on its way;
@@ -1063,8 +1066,8 @@ changes, its figures aside — not for a machine already on its way, nor with no
    any lease — it would be refused the file and given up. No market is asked; the refusal names the
    repository and says that no token is saved (`rent_refused`, the plan and the market preview's
    `no_hub_token`, a workload's plan `refused`). Another profile holding the model without that build is
-   bought instead where there is one. Requests for a model no machine can be rented for are answered `no_lease` with
-   the same words, not `machine_starting`: the supervisor publishes those models (`pool_meta`), and
+   bought instead where there is one. Requests for a model no machine can be rented for are answered `no_lease`,
+   saying why without the repository's name, not `machine_starting`: the supervisor publishes those models (`pool_meta`), and
    the router reads them with the leases. Saving a token ends it at the next pass; so does the hub, asked
    again every 6 hours about those repositories alone, saying that one was opened. A repository nothing
    is known of refuses nothing.

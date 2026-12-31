@@ -609,6 +609,36 @@ def test_a_server_that_is_loading_again_does_not_end_a_machine_with_a_build_set_
     assert not rented.events("prepare_failed") and not rented.events("released")
 
 
+@pytest.mark.parametrize("saved", [TOKEN, None], ids=["tries spent", "no token saved"])
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_a_machine_that_serves_a_model_by_another_build_is_ready_only_while_that_one_is_loaded(
+        onnx_pool, monkeypatch, saved, comes_back):
+    """The catalog lists a gated build first now: set aside, and the one it holds serves the model on."""
+    monkeypatch.setattr(KeepsItOnDisk, "reloading", [0])
+    rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch, KeepsItOnDisk)
+    host, fleet = rented.host, rented.fleet
+    fleet.hub_read_token = lambda: saved
+    rented.failures = [no_ssh() for _ in range(300)]
+    variants = fleet.config.catalog[CLASSIFIER].variants
+    variants.reverse()
+    assert fleet.tags_for(host) == {CLOSED} and not host.builds
+    rented.passes(8)
+    assert rented.ready() and set(fleet.set_aside(host)) == {CLOSED} and fleet.builds_wanted(host) == {ONNX_FILE}
+    assert host.resident == {ONNX_FILE} and not fleet.models_aside(host)
+
+    KeepsItOnDisk.reloading[0] = 3 if comes_back else 10**6
+    onnx_pool.reprobe()
+    assert host.state == "preparing" and not published(rented).resident
+    if comes_back:
+        rented.wait(rented.ready)
+        assert rented.host is host and host.resident == {ONNX_FILE} and not rented.events("released")
+        return
+    rented.passes(6)
+    assert host.state == "preparing" and not host.released, "waited for, and never called ready with nothing loaded"
+    fleet.rented.teardown.max_preparing_minutes = 0.001
+    rented.wait(lambda: host.released)
+
+
 def test_a_machine_with_a_build_set_aside_whose_agent_is_silent_for_good_is_given_up(onnx_pool, monkeypatch):
     rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch)
     host = rented.host
@@ -961,7 +991,7 @@ def test_with_no_token_saved_a_gated_model_is_neither_on_its_way_nor_rented_for(
     answer = two.ask(OTHER)
     assert answer.status_code == 503 and answer.json()["reason"] == "no_lease", answer.text
     for detail in (answer.json()["detail"], two.pool.state.no_lease_for(CLOSED, may_use_hosted=False)):
-        assert "gated or private repository, and the pool holds no read-only hub token" in detail and "starting" not in detail
+        assert "from a gated or private repository, and the pool holds no read-only hub token" in detail and "starting" not in detail
         assert "(gated)" not in detail and "from owner/" not in detail, "a private repository's name is the operator's"
     assert two.ask(CLASSIFIER).status_code == 200
 

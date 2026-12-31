@@ -4071,20 +4071,34 @@ class Fleet:
         return self._token_try_due(host) and (host.agent is None or self._held_hub_token() is not None)
 
     def builds_wanted(self, host: RentedHost) -> frozenset[str]:
-        """The builds this machine is to hold now: its own (`tags_for`), less those set aside."""
-        return self.tags_for(host) - frozenset(self.set_aside(host))
+        """The builds this machine is to hold now: its own (`tags_for`), less those set aside — and in
+        place of one set aside, another build of its model that is there, which it serves the model by.
+        So a machine is never called ready with nothing loaded."""
+        aside = self.set_aside(host)
+        wanted = self.tags_for(host) - frozenset(aside)
+        if not aside or host.builds:
+            return wanted
+        there = self._there(host)
+        instead = {min(others, key=lambda tag: (tag not in host.last_held, tag))
+                   for name, tag in self._build_of_each_model(host).items()
+                   if tag in aside and (others := self._listed(name) & there)}
+        return wanted | instead
+
+    def _build_of_each_model(self, host: RentedHost) -> dict[str, Optional[str]]:
+        """The build this machine is to hold of each of its models: what it was bought with, else the
+        catalog's first for it."""
+        from ..catalog import variants_for_host
+
+        names = self.models_of(host)
+        groups = variants_for_host(names, self.config.catalog, self.capabilities_of(host), self.engine_of(host).name)
+        return {name: (host.builds or {}).get(name) or (groups[name][0].tag if groups.get(name) else None) for name in names}
 
     def models_aside(self, host: RentedHost) -> frozenset[str]:
         """The models a machine that serves does not: the build set aside, and no other of them held."""
         aside = self.set_aside(host)
         if not aside:
             return frozenset()
-        from ..catalog import variants_for_host
-
-        names = self.models_of(host)
-        groups = variants_for_host(names, self.config.catalog, self.capabilities_of(host), self.engine_of(host).name)
-        build = {name: (host.builds or {}).get(name) or (groups[name][0].tag if groups.get(name) else None) for name in names}
-        return frozenset(name for name in names if build[name] in aside
+        return frozenset(name for name, tag in self._build_of_each_model(host).items() if tag in aside
                          and (host.builds or not self._listed(name) & self._there(host)))
 
     def models_served(self, host: RentedHost) -> list[str]:

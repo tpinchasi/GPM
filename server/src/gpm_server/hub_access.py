@@ -63,8 +63,8 @@ META_KEY = "hub_access"
 #: ...and the models no machine is rented for while no read token is saved, for the router.
 NOT_RENTED_KEY = "hub_access_not_rented"
 #: ...and what an application is told of why.
-NO_TOKEN_FOR_APPS = ("no machine is rented for it: its files are in a gated or private repository, and the pool holds "
-                     "no read-only hub token to fetch them with")
+NO_TOKEN_FOR_APPS = ("no machine is rented for it: one would have to fetch files from a gated or private repository, "
+                     "and the pool holds no read-only hub token for them")
 #: How the hub is reached where nothing else is said: the network. The test suite puts one
 #: here that reaches nothing.
 default_transport: Optional[httpx.AsyncBaseTransport] = None
