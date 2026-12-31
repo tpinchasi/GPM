@@ -29,7 +29,7 @@ from gpm_server.cli import listener_options
 from gpm_server.config import CatalogEntry, VideoJobsConfig
 from gpm_server.db import Database, HostRow, HostTable
 from gpm_server.providers import default_offer
-from gpm_server.providers.base import ProviderUnavailable
+from gpm_server.providers.base import InstanceState, ProviderUnavailable
 from gpm_server.router import videos
 from gpm_server.router.app import create_app
 from gpm_server.supervisor import hostagent
@@ -945,6 +945,45 @@ def test_machines_never_ready_in_time_stop_its_renting_and_the_job_says_how_many
         assert "max_preparing_minutes" in stop["words"] and "max_starting_minutes" in stop["words"]
         kinds = {e["kind"] for e in pool.supervisor.events.recent(200)}
         assert ("host_stuck_starting" in kinds) is not started
+
+
+def test_an_image_download_that_never_ends_counts_as_a_machine_not_ready_in_time(monkeypatch):
+    with clips(monkeypatch, offers=4) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        pool.agents.downloaded.clear()
+        fleet = pool.supervisor.fleet
+        fleet.rented.teardown.max_pull_retrying_minutes = 1
+        send(w)
+        for _ in range(2):
+            (host,) = passes(pool, lambda: [h for h in machines_of(pool, w.name) if h.state == "preparing"])
+            found = fleet.provider.instances[host.instance.instance_id]
+            found.state, found.reported = InstanceState.SCHEDULING, "aa: Retrying in 1 second"
+            host.agent, host.engine_seen_at, host.pull_retrying_since = None, None, time.time() - 120
+            pool.loop.run(fleet.handle_evictions())
+            assert host.released
+        (stop,) = fleet.stops_of(workload=w.name)
+        assert "max_pull_retrying_minutes" in stop["words"]
+
+
+def test_a_machine_that_serves_without_a_model_is_not_ready_for_that_models_jobs(monkeypatch):
+    """D395 beside D394: set aside there, the model is on its way while the first tries for its token go
+    on; once they are spent, no machine is there for it."""
+    with clips(monkeypatch) as pool, program(pool) as side, side.workload("clips", **SPEC) as w:
+        passes(pool, lambda: any(h.state == "ready" for h in machines_of(pool, w.name)))
+        fleet, workloads = pool.supervisor.fleet, pool.supervisor.workloads
+        (host,), (model,) = machines_of(pool, w.name), workloads.store.get(w.name).models
+        aside, short = {model}, [False]
+        monkeypatch.setattr(fleet, "models_aside", lambda _host: frozenset(aside))
+        monkeypatch.setattr(fleet, "short_of_a_model", lambda _host: short[0])
+
+        def said():
+            workloads.note_machines()
+            return workloads.store.told(w.name)[0][model]["code"]
+
+        assert host.state == "ready" and said() == "machine_starting"
+        short[0] = True
+        assert said() == "no_machine_available"
+        aside.clear()
+        assert said() == "ready"
 
 
 def test_only_a_workloads_machines_count_as_failed_for_not_being_ready_in_time(monkeypatch):

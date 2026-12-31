@@ -846,7 +846,9 @@ class PytorchFacts:
             if not path.endswith(".safetensors") or (path in known and path in layouts):
                 continue
             try:
-                header = await modelhub.safetensors_header(spec["hub"], path, client=hub, revision=spec["revision"])
+                # Not patient: a header can be done without, a rate limit's wait is for the weights (D395).
+                header = await modelhub.safetensors_header(spec["hub"], path, client=hub, revision=spec["revision"],
+                                                           patient=False)
             except (httpx.HTTPError, httpx.InvalidURL, modelhub.HubRefused):
                 header = None
             # A network's weights held to its own tensors before they move (D386): a variant of
@@ -1630,7 +1632,7 @@ class PytorchFacts:
             return None
         try:
             async with self._hub() as hub:
-                response = await modelhub._send(hub, f"{modelhub._endpoint()}/api/whoami-v2")
+                response = await modelhub._send(hub, f"{modelhub._endpoint()}/api/whoami-v2", patient=False)
                 await response.aread()
             if response.status_code != 200:
                 log.warning("the hub did not say what this machine's hub token may do (it answered %s)", response.status_code)

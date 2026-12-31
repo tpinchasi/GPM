@@ -291,7 +291,8 @@ function hostPanel(d) {
 
   // One row per model the host must hold, with its state from everything the pool knows
   // (D105): downloading with its bar, on disk, loading, loaded, failed with the reason.
-  const MODEL_PILL = { loaded: "ok", loading: "warn", "on disk": "warn", downloading: "warn", failed: "bad", "not here yet": "bad" };
+  const MODEL_PILL = { loaded: "ok", loading: "warn", "on disk": "warn", downloading: "warn", failed: "bad", "not here yet": "bad",
+    "set aside": "warn" };
   const modelRows = (d.models || []).map((m) => el("tr", {},
     el("td", { class: "mono" }, m.tag),
     el("td", {}, pill(m.state, MODEL_PILL[m.state] || "warn")),
@@ -4336,6 +4337,10 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   if (next.failed_image) {
     return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.failed_image}.`);
   }
+  // Nor for one that could not fetch a gated build, with no read-only hub token saved (D395).
+  if (next.no_hub_token) {
+    return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.no_hub_token}.`);
+  }
   // Nor for one whose every image is known not to load a build's architecture: a profile's own image
   // (rented.profile_images) or a newer release is the way out.
   if (next.architecture) {
@@ -4998,7 +5003,7 @@ screens.models = (status) => {
 // as the dialog closes: the Models screen redraws on every status, so it never holds one.
 const hubView = { saved: null, problem: null };
 const HUB_ROLES = {
-  read: { label: "Read-only token", use: "Given to rented machines that fetch a model's weights, or a gated model, from the hub. One that can write is refused." },
+  read: { label: "Read-only token", use: "Given only to rented machines that fetch from a gated or private repository of the hub, or one it could not be asked about. One that can write is refused." },
   write: { label: "Write token", use: "Stays on the pool's machine: puts files uploaded here into your own hub repository. Never given to a machine." },
 };
 
@@ -5384,7 +5389,7 @@ function trainedPanel(status) {
               placeholder: "one pattern a line, e.g.\nmodel_index.json\ntransformer/*\nvae/*",
               oninput: (e) => { trained.weightsInclude = e.target.value; weightsChanged(); } }, trained.weightsInclude)),
             el("p", { class: "muted" }, "With weights named, the pool's agent fetches these onto each machine that holds the model — ",
-              "a rented one with the hub's read-only token if one is saved, your own with its own HF_TOKEN — and the server finds them ",
+              "a rented one with the hub's read-only token if one is saved and the repository needs it, your own with its own HF_TOKEN — and the server finds them ",
               "at $GPM_WEIGHTS (read-only, offline). Test reads the hub as a rented machine would."),
             el("p", { class: "muted" }, "No files listed: the agent's usual ",
               "choice — everything but documentation, one weight format. On rented machines the pool's agent must go on them ",

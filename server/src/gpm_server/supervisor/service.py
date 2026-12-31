@@ -25,7 +25,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .. import hosted_credentials, strategies, video_jobs, voices, whole_answer
+from .. import hosted_credentials, hub_access, strategies, video_jobs, voices, whole_answer
 from ..catalog import ResolvedVariant, literal_variants_for_host, variants_for_host
 from ..config import (
     AUTO_ENGINE,
@@ -266,6 +266,8 @@ class Supervisor:
         self.store = ConfigStore(self.config_path) if self.config_path else None
         self._config_mtime = self.config_path.stat().st_mtime if self.config_path else None
         self.db = database
+        #: The models no machine is rented for, for want of a hub token, as last published (D395).
+        self._not_rented_said: Optional[dict[str, str]] = None
         # Every engine this pool runs (D93); `self.engine` stays the pool's own, for the
         # questions that are not about one host.
         self.engines: dict[str, Engine] = {
@@ -410,6 +412,8 @@ class Supervisor:
         self.fleet.make_tunnel = self.make_tunnel
         self.fleet.deliver_uploads = self.deliver_uploads_to
         self.fleet.hub_read_token = self.hub_read_token
+        self.fleet.hub_access.pace = self.directory._paced
+        self.fleet.hub_access.transport = lambda: self._hub_transport
         self.fleet.registry_login = self.registry_login_for
 
     def _start_renting(self, new: PoolConfig) -> None:
@@ -811,6 +815,8 @@ class Supervisor:
             task.cancel()
         if self._architecture_refresh is not None and not self._architecture_refresh.done():
             self._architecture_refresh.cancel()
+        if self.fleet is not None:
+            self.fleet.hub_access.cancel()
         for client in self._rented_clients.values():
             await client.aclose()
         if self.fleet is not None:
@@ -828,6 +834,7 @@ class Supervisor:
         """
         self._refresh_images()
         self._refresh_architectures()
+        self._refresh_hub_access()
         if self.fleet is not None and self.config.rented is not None:
             self.fleet.say_profile_images_unneeded()  # said once; never acted on (D366)
         async with self.pass_lock:
@@ -887,6 +894,23 @@ class Supervisor:
             fleet.architectures.refresh(releases, repos, hub=hubbuilds.hub_url(), transport=self._architecture_transport,
                                         pace=self.directory._paced),
             name="gpm:architectures")
+
+    def _refresh_hub_access(self) -> None:
+        """Ask the hub which of the rented builds' repositories anyone can read, where no recent
+        answer is kept (D395): each a task of its own, at the pool's pace, never on a pass's way."""
+        if self.fleet is None or self.config.rented is None:
+            return
+        try:
+            self.fleet.ask_hub_access()
+        except Exception:  # noqa: BLE001 - a pass must never stop over a lookup
+            log.exception("the rented builds could not be looked over for their hub repositories")
+        try:
+            not_rented = self.fleet.models_no_machine_can_fetch()
+            if not_rented != self._not_rented_said:
+                hub_access.publish_not_rented(self.db, not_rented)
+                self._not_rented_said = not_rented
+        except Exception:  # noqa: BLE001 - nor over what the router is told of them
+            log.exception("the models no machine could fetch could not be published")
 
     async def architecture_warnings(self, candidate: Any) -> list[str]:
         """What `gpm config validate`, `plan` and a model's Add say of a file's rented builds whose
@@ -2181,7 +2205,7 @@ class Supervisor:
                     self.fleet.recover_per_card(host)
                 continue
 
-            if host.agent is None:
+            if host.agent is None and not self.fleet.agent_lost(host):
                 # Only now: an engine that answers is proof the image is up and its filesystem
                 # is usable. SSH answers long before that — seen live, a host rented at 12:01:13
                 # had spent all three of its attempts by 12:01:47, concluding "no python3" from
@@ -2197,15 +2221,21 @@ class Supervisor:
             except httpx.HTTPError:
                 host.mark_preparing()
                 continue
+            heard = True
             if getattr(self.engine_for(host), "residency_from_agent", False):
                 if self.engine_for(host).name == "container" and host.agent is None:
                     # A rented container host is its one image (D183): its server answering is
                     # that build up — there is no agent there to say so, and nothing else it holds.
                     resident = frozenset(self.fleet.tags_for(host))
+                elif host.agent is None:
+                    # Its agent stopped as it was put on again (D395): its server runs on by itself, and
+                    # answers, so it holds what it was last said to — nothing, where none ever said.
+                    resident = host.last_held
                 else:
                     # Its server cannot be trusted to say what it holds; its agent, which started it, says.
                     said = ((host.agent_facts or {}).get("engine") or {}).get("models_loaded")
                     resident = frozenset(t for t in said if isinstance(t, str)) if isinstance(said, list) else frozenset()
+                    heard = isinstance(said, list)
 
             # A rented host whose engine is serving from the processor is worthless at an
             # accelerator's price, and looks healthy by every other measure (D81). The driver
@@ -2227,7 +2257,9 @@ class Supervisor:
             # What *this* host was bought for — not everything the pool rents for. With a model
             # to a host (D94), no single host holds the whole rented set, and judging each by it
             # would leave every one of them preparing for ever.
-            required = self.fleet.tags_for(host)
+            if heard:
+                host.last_held = resident  # not where its agent did not answer: that says nothing of it (D395)
+            required = self.fleet.builds_wanted(host)
             if host.state == "ready" and (required & host.resident) - resident:
                 # It held the set and no longer does: the engine ran out of memory for what it
                 # was asked to keep, which is the clearest evidence a host has too many
@@ -2261,6 +2293,11 @@ class Supervisor:
                             host_id=host.host_id, lease_id=host.lease_id,
                         )
                 host.state = "ready"
+                host.agent_silent = 0
+                if self.fleet.token_try_wanted(host) and host_id not in self._preparing:
+                    # It serves on without a build that needs the hub's token (D395); off the pass.
+                    self._preparing[host_id] = asyncio.create_task(self._give_hub_token(host_id, host),
+                                                                   name=f"hub-token:{host_id}")
                 continue
             host.mark_preparing()
             # A host the pool created is the pool's to configure (spec §1.2): pull the set
@@ -2370,6 +2407,18 @@ class Supervisor:
                 self._prepare_rented(host_id, client), name=f"prepare:{host_id}"
             )
 
+    async def _give_hub_token(self, host_id: str, host: Any) -> None:
+        try:
+            await self.fleet.give_hub_token_late(host)
+        except Exception:  # noqa: BLE001 - recorded; tried again in its turn
+            log.exception("giving %s's agent the hub's token failed", host_id)
+        finally:
+            self._preparing.pop(host_id, None)
+
+    #: How many preparations in a row an agent may leave unanswered, each asking several times,
+    #: before the machine is prepared, and judged, as one without an agent.
+    AGENT_SILENCES = 3
+
     async def _prepare_rented(self, host_id: str, client: httpx.AsyncClient) -> None:
         assert self.fleet is not None
         host = self.fleet.hosts.get(host_id)
@@ -2381,17 +2430,31 @@ class Supervisor:
             # An Ollama host with several cards runs a server on each once its agent's launcher
             # is there (D190): started again so, before anything is pulled — once.
             await self.fleet.start_per_card(host)
+            if await self.fleet.give_hub_token_late(host):
+                return  # its agent was put on again with the hub's token, or the hub is being asked (D395)
             # A host with an agent is fetched by its agent: one pull at a time, each model
             # loaded as its own download finishes (D57). Without one, the pool does it the way
             # it always has, over the engine's own API.
             through_agent = await self.fleet.load_model_set_through_agent(host)
+            host.agent_silent = host.agent_silent + 1 if through_agent is None and host.agent is not None else 0
             if through_agent is False:
                 errors = [
                     f"{model.get('tag')}: {model.get('error')}"
                     for model in (host.agent_models or {}).get("models", [])
                     if (model or {}).get("error")
                 ]
+                if errors and await self.fleet.give_hub_token_late(host, refused=True):
+                    return  # a repository gated since it was asked about: fetched with the token now (D395)
                 if errors:
+                    if host.token_tries >= self.config.rented.agent_attempts and not self.fleet.serving(host):
+                        errors.append(str((host.hub_token or {}).get("why")))  # why it has no token (D395)
+                    # Only now: a machine recovered above did nothing wrong, and its history says so.
+                    if not host.released:
+                        self.fleet.events.record(
+                            "prepare_failed",
+                            f"{host.host_id}: its agent could not hold the model set — {'; '.join(errors)}",
+                            host_id=host.host_id, lease_id=host.lease_id,
+                        )
                     # The reason the machine gave, not a summary of it: "could not hold the
                     # model set" told the operator nothing about a process that had died.
                     said = f"could not serve the model set — {'; '.join(errors)}"
@@ -2401,11 +2464,14 @@ class Supervisor:
             if through_agent:
                 return
             engine = self.engine_for(host)
-            if engine.loads_by_restart or self.fleet.weights_through_agent(host):
+            needs_agent = engine.loads_by_restart or self.fleet.weights_through_agent(host)
+            if needs_agent or (self.fleet.prepared_by_agent(host)
+                               and (host.agent is None or host.agent_silent < self.AGENT_SILENCES)):
                 # Nothing but the agent can fetch for this engine (D90): its own API has no pull.
                 # An agent not answering yet is waited for; one the pool has stopped trying to
-                # install means this host can never serve, and is given up saying why.
-                if host.agent is None and host.agent_attempts >= self.config.rented.agent_attempts:
+                # install means this host can never serve, and is given up saying why. One that
+                # stays silent where the engine answers for itself is not waited for past a few tries.
+                if self.fleet.agent_never_coming(host):
                     said = (f"no agent could be installed ({host.agent_detail or 'it was not said why'}), and "
                             "nothing else can fetch this engine's models")
                     await self.fleet.destroy(host, said, failed_preparing=said)
@@ -2539,6 +2605,9 @@ class Supervisor:
         bought_for = (set(getattr(host, "models", None) or ()) if not builds and self.fleet is not None
                       and self.fleet.one_model_per_host else set())
         published = {}
+        # What it does without (D395): never offered there, nor a model it holds no build of.
+        set_aside = self.fleet.set_aside(host) if self.fleet is not None else {}
+        models_aside = self.fleet.models_aside(host) if set_aside else frozenset()
         for name, group in variants.items():
             if builds:
                 if name not in builds:
@@ -2550,6 +2619,9 @@ class Supervisor:
                 )
             elif bought_for and name not in bought_for:
                 continue
+            if name in models_aside:
+                continue
+            group = tuple(v for v in group if v.tag not in set_aside)
             published[name] = tuple((v.tag, v.runtime_class, v.enforces_schema) for v in group)
         return published
 

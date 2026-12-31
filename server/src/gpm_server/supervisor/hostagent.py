@@ -82,7 +82,12 @@ class RentedAgent:
 
 
 class AgentInstallFailed(Exception):
-    """The host gets no agent. It still joins the pool."""
+    """The host gets no agent. It still joins the pool. `agent_stopped`: an agent that was running
+    there may be gone — the install got as far as stopping it; before that it runs on, its key good."""
+
+    def __init__(self, message: str, *, agent_stopped: bool = False):
+        super().__init__(message)
+        self.agent_stopped = agent_stopped
 
 
 class HostNotReachable(AgentInstallFailed):
@@ -110,7 +115,8 @@ async def install(
     over the same connection and read into the agent's environment as `HF_TOKEN` when it starts,
     so it never appears in a command line, the agent's settings or the provider's instance spec.
     `hub_endpoint` goes with it as `HF_ENDPOINT`: the token is sent only to the hub it was checked
-    against.
+    against — or alone, a hub that needs no token. Where neither is given, the file an earlier agent
+    here was given is removed (D395).
 
     `in_place`: the machine is a container build's image (D208) — the agent fetches the build's
     weights beside its server and runs nothing; the pool's start-up script starts the server.
@@ -147,8 +153,13 @@ async def install(
     # an engine that fetches for itself keeps its models where it always has, and the agent
     # measures free disk there.
     models_flag = f"--models-path {shlex.quote(models_path)} " if models_path else ""
+    # The hub's token and address, for the agent's environment alone (D184).
+    hub_lines = f"HF_TOKEN={shlex.quote(hub_token)}\nexport HF_TOKEN\n" if hub_token else ""
+    if hub_endpoint:
+        hub_lines += f"HF_ENDPOINT={shlex.quote(hub_endpoint)}\nexport HF_ENDPOINT\n"
+    # An earlier agent's token goes first, and what a copy of it cut short left beside it (D395).
     code, output = await reached(run(
-        f"mkdir -p {REMOTE_DIR} && chmod 700 {REMOTE_DIR} && rm -f {SETTINGS} && "
+        f"mkdir -p {REMOTE_DIR} && chmod 700 {REMOTE_DIR} && rm -f {SETTINGS} {HUB_ENV} {HUB_ENV}.new && "
         f"python3 {ARCHIVE} -c {SETTINGS} init "
         f"--host 127.0.0.1 --port {agent_port} "
         # Which engine this machine runs (D93): the agent holds models and reads settings in
@@ -178,14 +189,11 @@ async def install(
         raise AgentInstallFailed("the agent did not mint a key this pool could read")
 
     environment = ""
-    if hub_token:
-        lines = f"HF_TOKEN={shlex.quote(hub_token)}\nexport HF_TOKEN\n"
-        if hub_endpoint:
-            lines += f"HF_ENDPOINT={shlex.quote(hub_endpoint)}\nexport HF_ENDPOINT\n"
-        code, output = await reached(push(lines.encode(), HUB_ENV))
+    if hub_lines:
+        code, output = await reached(push(hub_lines.encode(), HUB_ENV))
         if code != 0:
             # Its output is the machine's shell's, never the token: the token went on its input.
-            raise AgentInstallFailed(f"the hub's read token could not be copied: {output.strip()[:200]}")
+            raise AgentInstallFailed(f"the hub's read token or address could not be copied: {output.strip()[:200]}")
         environment = f". {HUB_ENV}; "
 
     # Started detached, so it outlives this SSH session; its log stays on the host for an
@@ -197,17 +205,26 @@ async def install(
     # pool spent the host's whole life being refused by an agent holding the previous key.
     # The pattern names the agent's process and cannot match the shell that runs it
     # (`AGENT_PROCESS`); a BSD `pkill` spares its ancestors, a Linux one does not.
-    code, output = await reached(run(
-        f"pkill -f '{AGENT_PROCESS}' 2>/dev/null; sleep 0.5; "
-        f"({environment}setsid nohup python3 {ARCHIVE} -c {SETTINGS} serve "
-        f">{REMOTE_DIR}/agent.log 2>&1 &) ; sleep 1; "
-        f"kill -0 $(pgrep -f '{AGENT_PROCESS}' | head -1) 2>/dev/null && echo started"
-    ))
+    try:
+        code, output = await reached(run(
+            f"pkill -f '{AGENT_PROCESS}' 2>/dev/null; sleep 0.5; "
+            f"({environment}setsid nohup python3 {ARCHIVE} -c {SETTINGS} serve "
+            f">{REMOTE_DIR}/agent.log 2>&1 &) ; sleep 1; "
+            f"kill -0 $(pgrep -f '{AGENT_PROCESS}' | head -1) 2>/dev/null && echo started"
+        ))
+    except HostNotReachable:
+        raise  # the login took the command, so nothing was stopped
+    except Exception as exc:  # noqa: BLE001 - said like any other failure, and what it may have stopped
+        raise AgentInstallFailed(f"the agent could not be started: {exc or type(exc).__name__}", agent_stopped=True) from exc
     if code != 0 or "started" not in output:
-        raise AgentInstallFailed(f"the agent did not start: {output.strip()[:200]}")
+        raise AgentInstallFailed(f"the agent did not start: {output.strip()[:200]}", agent_stopped=True)
     return minted.group(1)
 
 
 def push_command(path: str) -> str:
-    """The far side of a file copy: one shell command reading the file from its input."""
-    return f"mkdir -p {shlex.quote(REMOTE_DIR)} && cat > {shlex.quote(path)} && chmod 600 {shlex.quote(path)}"
+    """The far side of a file copy: one shell command reading the file from its input. Written beside
+    it, readable by its owner alone, and moved into place whole: an agent running there reads its own
+    archive as it goes, and a copy cut short would leave it none."""
+    into, coming = shlex.quote(path), shlex.quote(f"{path}.new")
+    return (f"mkdir -p {shlex.quote(REMOTE_DIR)} && (umask 077; cat > {coming}) && chmod 600 {coming} "
+            f"&& mv -f {coming} {into}")

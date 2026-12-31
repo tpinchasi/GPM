@@ -598,11 +598,12 @@ hosted` host and catalog builds.
   rented the same way, its image without them: the agent is installed first (`--in-place`) and
   fetches them, and the start-up script starts the server once they are complete, with
   `GPM_WEIGHTS` naming them.
-- **A hub file's read-only token** (D184): on a machine one of whose builds is a hub file its agent
-  fetches, the supervisor's read-only token (never the write token) is copied over the SSH session
+- **A hub file's read-only token** (D184): on a machine one of whose builds its agent fetches from a
+  gated or private repository, or one the hub never said of (D395, supervisor §6), the supervisor's read-only token (never the write token) is copied over the SSH session
   that installs the agent, as an owner-only file read into the agent's environment as `HF_TOKEN`
   (and the hub it was checked against as `HF_ENDPOINT`).
-  It is never in the instance spec, which carries nothing secret; where it went is an event.
+  It is never in the instance spec, which carries nothing secret; where it went, and for which
+  repository, is an event — and so is that a machine was given none.
 - Leases, caps and the dead-man timer are unchanged.
 
 ## 12. What is left in each account (D188)

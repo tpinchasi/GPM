@@ -1516,7 +1516,9 @@ reach does — that every machine the lease could rent for it would serve (its p
 kind, what it carries, a schema or runtime class asked for: `rented_machines_for`), and that no
 ready machine serves is answered `503 machine_starting` (`Retry-After` 30 s),
 the detail saying a machine is being rented for it or naming the rented machine on its way (D315).
-Never to a workload's key, nor to a request kept off rented machines. The request's log row carries
+Never to a workload's key, nor to a request kept off rented machines; nor for a model no machine is
+rented for because its build's repository is gated or private and the pool holds no read token (D395):
+that is `no_lease`, saying so without the repository's name, from what the supervisor published. The request's log row carries
 that reason, and the supervisor counts those rows — the last minute's — as asking for a machine for
 the model ([supervisor.md](supervisor.md) §5.2): read from the router's own snapshot, nothing added
 to the request's path but that.

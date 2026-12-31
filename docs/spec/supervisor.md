@@ -135,7 +135,7 @@ the pool's configured limits, never loosen them. An abandoned lease expires by i
 engine has never answered — stuck scheduling or starting — so it is ended early rather than
 billed for the whole preparing window. `teardown.min_pull_mbps` over `slow_pull_grace_s`: its
 download is far below what the offer advertised — over the engine's API or through the host's agent
-alike (D208). `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
+alike (D208), a wait the hub's rate limit asked for (`hub_busy`, D395) not counted (`max_preparing_minutes` still counts it, §8). `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
 retrying with no layer finishing (Docker's `Retrying in N seconds`, as Vast relays it), so it is
 given up with the provider's words (`image_pull_stuck`) rather than left to the start limit. A container build's image its provider could not pull for a reason that is the image's — Docker's `manifest unknown`, `manifest for … not found`, `pull access denied`, `repository does not exist`, `requested access to the resource is denied`, `unauthorized: authentication required` or `no matching manifest for linux/amd64`, in the words the provider relays while the host starts — gives the host up at once, its machine not avoided, and the image is remembered (§8, *An image that failed*; D331). Only the provider's status is read so: a machine's own boot output is never acted on (D78). Each rental's download speed is measured and recorded once (`download_measured`), and
 read back as the machine's history. Either way, and on a download that fails for
@@ -1012,8 +1012,86 @@ changes, its figures aside — not for a machine already on its way, nor with no
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
    `InstanceSpec.min_ram_gb`, providers §11). The agent is installed
    with `--install-engines` and `--models-path /opt/gpm/models`, is told each build's memory as an
-   owned machine's agent is, for the platform its facts name, and is given the hub's read token as
-   any machine whose agent fetches a hub build is (D184).
+   owned machine's agent is, for the platform its facts name, and is given the hub's read token where
+   any machine whose agent fetches a hub build is (D184, D395: below).
+
+   **The hub's read-only token goes only to a machine that needs it (D395)**: one that fetches at
+   least one repository that is not open to anyone. Every repository its builds name counts, at the revision
+   it is fetched at: an ONNX build's, a container build's `weights`, each of a `pytorch` build's. The pool asks the hub,
+   **without the token**, for the repository's `gated` and `private` fields (`GET
+   /api/models/<repo>/revision/<revision>`; redirects only on the hub's own host): its file listing
+   says nothing, since the hub answers a gated repository's to anyone and refuses the files. A `401`
+   or `403` is a repository that needs it. Asked in the background for every build rented machines
+   may fetch, at the pool's pace for the hub, only while a read token is saved (without one, only of those last said
+   to be closed); kept in the database;
+   asked again after 6 hours, a question that failed after 15 minutes. The last answer stands while the hub cannot be
+   asked; where it never answered, the token **is** placed and the event says why, since a private
+   file refused would waste a machine already paid for. An agent whose machine waits for a first
+   answer goes on at the pass after it, 2 minutes at most: its repositories are asked before the others
+   waiting for a turn, and each question has a minute from when it is sent. No pass waits. Recorded as
+   `hub_token_placed`, naming the repository, or `hub_token_not_placed`, and in the machine's detail
+   (`agent.hub_token`). A machine given none that later needs it — its builds changed, or its agent
+   could not fetch one and the hub, asked again then, says it is gated now — has its agent put on
+   again with the token; where the hub still says anyone can read it, the machine is given up with
+   the agent's words. Where the
+   hub does not answer that question and the machine was refused a file (`401`, `403`), the earlier
+   answer is dropped and the token placed, as where the hub never said. A try that did not stop
+   the agent there (no SSH, a copy that failed) leaves it working. A machine still preparing has
+   `rented.agent_attempts` tries, 30 s apart, and is then given up in words. `prepare_failed`, which
+   counts against the machine in its history, is recorded only where it was not recovered so.
+
+   **A machine that serves is not given up for want of the token.** The builds it does not hold and
+   cannot fetch without it — and, while a try has left it without an agent, any it does not hold —
+   are *set aside* there: not held against its readiness, not offered on it, shown with the reason in
+   its detail (`set_aside`) and said once each as `build_unavailable`. What is set aside is worked out
+   at each look from what the machine holds and what the hub last said, so a build that arrived, whose
+   repository was opened to anyone, or that is no longer the machine's leaves it by itself. Tries to
+   put the agent on again go on for as long as it serves: `rented.agent_attempts` of them 30 s apart,
+   then one every 10 minutes. *Serves* means that it holds a build the catalog still lists for one of its
+   models; with none, it is as one still preparing. A token given and refused still ends it, as before
+   D395: a machine whose agent has the token, and is refused a file all the same, is given up with the
+   agent's words, whatever it serves.
+
+   What it holds is what its engine, or its agent for it, **last said**. An agent that does not answer has
+   not said that it holds nothing: the machine is out of routing meanwhile, but what is set aside
+   there stays so, and it is not asked for those builds. A build on its disk and not loaded is still
+   there: a server started again answers before it has loaded any, and the machine is out of routing
+   until it has. One that answers with none loaded and none on its disk has
+   lost them, and is as one still preparing. One silent for good is given up as below.
+
+   Where another build of the same model is there, it is what the machine is to hold in place of the one
+   set aside (not on a machine bought with a profile's builds): the machine is not ready until it is loaded.
+
+   A model whose build is set aside, no other build of it held, is **not served there** wherever the pool
+   counts: a request for it is told that no machine serves it and asks for one (D315), and a
+   workload's group is not ready by that machine. During the first tries it counts as on its way;
+   once they are spent the machine counts for none of its lease's workers, so another may be
+   rented under the lease's own caps, and it is the first to go once it is surplus. The new
+   machine is given the token as its agent goes on, so it serves the model.
+
+   **With no read token saved, and a repository known to be gated or private**, there is no try to wait
+   for: a machine short of such a build counts so at once, and **no machine is rented to hold it**, under
+   any lease — it would be refused the file and given up. No market is asked; the refusal names the
+   repository and says that no token is saved (`rent_refused`, the plan and the market preview's
+   `no_hub_token`, a workload's plan `refused`). Another profile holding the model without that build is
+   bought instead where there is one. Requests for a model no machine can be rented for are answered `no_lease`,
+   saying why without the repository's name, not `machine_starting`: the supervisor publishes those models (`pool_meta`), and
+   the router reads them with the leases. Saving a token ends it at the next pass; so does the hub, asked
+   again every 6 hours about those repositories alone, saying that one was opened. A repository nothing
+   is known of refuses nothing.
+
+   **A supervisor that restarts loses** what the machine was last seen to hold, its agent's key and
+   the count of tries. Its agent is put on afresh, without the token where the machine served before: its
+   agent says first what is left to fetch, and only then is the token given, if one of those needs it.
+   Until that agent answers, a machine only its agent can speak for (ONNX, `pytorch`) is out of
+   routing; if none can be put on, it is given up, whatever it serves.
+
+   An engine whose builds only an agent can prepare (vLLM, ONNX, `pytorch`, a container's weights) is
+   not prepared over its own API while an agent may still come. The wait ends with the machine given
+   up: once `rented.agent_attempts` installs failed, or — SSH not getting through is not an attempt —
+   at `max_preparing_minutes`. An ONNX or `pytorch` machine whose installed agent stops answering is
+   given up after three preparations in a row it left unanswered, about a minute.
+   vLLM's builds are fetched without a token on a rented machine, as before.
 
    **A profile split across cards searches for whole groups of them (D114).** With
    `rented.split_across_cards` giving the next host's profile N cards per copy, each card holds a
@@ -1143,7 +1221,7 @@ ready from its download speed as measured (D208), or as advertised where nothing
 | An image that failed | A container build's image a rented machine could not pull (§2) or that did not serve (above) is remembered **by its digest** — and, where it failed on the build's example input, by that example's hash (`example`) — in `failed_images`, kept across a restart: the same bytes fail the same way on every machine, so no machine is rented for it — under any lease, as any profile, for any workload or model asked for (D315) — until the build names another digest (or, for a failure on its example, another example or none), a machine serves it (above), or the operator clears it, whatever example it failed on (`DELETE /pool/containers/failed-images?image=…`; Models → *Images not rented for*). Said once as it is remembered (`image_failed`, with the machine's or the provider's words) and once for each demand whose rental it refuses (`rent_refused`, `numbers.failed_image`: *no machine is rented for m: its image … failed on a rented machine (…) — nothing is rented for it until the build names another digest or the image is cleared …*); in the plan's acquire steps (`failed_image`), the market view's next host (`next_host.failed_image`), a workload's plan (refused, the market not asked) and `/pool/status` (`failed_images`). A profile whose image failed is passed over for the next machine while another can be rented. No machine is avoided for it, but for a server error's first (above). A clear is said once (`image_cleared`, `numbers.by`: `operator` or `served`). The provider's words are kept with the registry login's password taken out (D183): a provider may echo the `docker login` it ran |
 | An image that cannot load a build | A vLLM machine is never started from an image whose release's model registry is known to list none of the architectures one of its builds' configurations names, each a generative class (`…ForCausalLM`, `…ForConditionalGeneration`; any other class unlisted is unknown) (D366; plugin-interfaces.md §"Choosing the build per machine"): the chooser passes such an image over, refusing the offer before its bid where none is left (`offer_refused`, *architecture: …*), and where every image the machine could start from is such a one — the tracked lines, `image:`, `images:`, or a platform's own — no machine is rented and no market asked: said once for each demand until it changes (`rent_refused`, `numbers.architecture`: *no machine is rented for m: the vllm image this machine would start from (vllm/vllm-openai:v0.35.0) does not list ExampleMoeForCausalLM, which example/big-moe needs; name an image for its profile (rented.profile_images.p) or wait for a vllm release that lists it*), in the plan's acquire steps (`architecture`), the market view's next host (`next_host.architecture`) and a workload's plan (refused, the market not asked). A profile with no such image is chosen for the next machine while another cannot be rented. A profile's own image (`rented.profile_images`) is never checked, and **unknown never refuses** — a build whose configuration or a release whose registry was not read, or a tag naming no release. The supervisor reads what is missing — for the shared lease's builds and every workload's — in the background, at most once a minute, the hub at the directory's pace, a build's configuration again after a week; and says once (`profile_image_unneeded`) where a profile's own image may go, the engine's first image now listing every architecture of its builds. An owned vLLM host is not checked |
 | Size | Worker count for this hardware and model set; engine parallelism set to match |
-| Failing alike | A machine released never having served, for a failure its agent or engine said — an install that failed or may not be made (D304), no agent where only one can prepare it, an image that does not carry what its builds need (D146), models that could not be served, a build its engine will not pull (not a link cut or found too slow), a set that would not stay resident — is counted for what it was rented for: its lease and its workload's group (D118), or on the shared lease the model profile it was bought as (D111), else the models it was bought for (D94). **The second in a row to fail the same way stops renting for it** (`SAME_FAILURE_STOPS_AFTER`, D313): the same way is the same words once each machine's own names (its host, instance, machine and offer ids) and every word holding a digit, with its unit, are taken out — *21.4 GB free*, *21.3 GB free* and *980 MB free* read alike — and, where an agent's long words were cut to their end (`…`), the same before the cut and in the six or more words after it both hold. In a row means one after another: a machine rented before the last one counted had failed is not counted again, so two rented together that meet one passing fault count once; nor is a machine that served, nor one twice. Said once — an event `renting_stopped` with the last machine's words — and while it holds, as the refusal of every rental for it (*renting stopped for workload w (m): 2 machines in a row failed their preparation the same way, the last saying: … — another would fail so too, and nothing is rented for it until …*), in the plan's acquire step (`renting_stopped`), in `/pool/status` under each open lease (`renting_stopped`) and in the workload's view and its Now line. A profile stopped — or, on the shared lease's machine per model, a model — is passed over for the next machine while another can be rented. No machine is avoided for it (D304): it stops across machines. A release not in the machine's words — idle, evicted — neither counts nor clears the count; nor does the shared lease's for an engine that never started, a download too slow or not being ready in time, while **a workload's for any of these counts, as one failure alike (D394)**: a program sees one unbroken wait while machine after machine is paid for; a machine of the same demand that becomes ready clears it. **It resumes on the operator's act**, said once (`renting_resumed`): the lease's dollars or hours raised (`gpm workload extend`, a lease extended), the pool's configuration applied, or another lease or the workload made again — another demand. There is no cool-down. The count and the stop are the supervisor's memory: a supervisor restarted rents again |
+| Failing alike | A machine released never having served, for a failure its agent or engine said — an install that failed or may not be made (D304), no agent where only one can prepare it, an image that does not carry what its builds need (D146), models that could not be served, a build its engine will not pull (not a link cut or found too slow), a set that would not stay resident — is counted for what it was rented for: its lease and its workload's group (D118), or on the shared lease the model profile it was bought as (D111), else the models it was bought for (D94). **The second in a row to fail the same way stops renting for it** (`SAME_FAILURE_STOPS_AFTER`, D313): the same way is the same words once each machine's own names (its host, instance, machine and offer ids) and every word holding a digit, with its unit, are taken out — *21.4 GB free*, *21.3 GB free* and *980 MB free* read alike — and, where an agent's long words were cut to their end (`…`), the same before the cut and in the six or more words after it both hold. In a row means one after another: a machine rented before the last one counted had failed is not counted again, so two rented together that meet one passing fault count once; nor is a machine that served, nor one twice. Said once — an event `renting_stopped` with the last machine's words — and while it holds, as the refusal of every rental for it (*renting stopped for workload w (m): 2 machines in a row failed their preparation the same way, the last saying: … — another would fail so too, and nothing is rented for it until …*), in the plan's acquire step (`renting_stopped`), in `/pool/status` under each open lease (`renting_stopped`) and in the workload's view and its Now line. A profile stopped — or, on the shared lease's machine per model, a model — is passed over for the next machine while another can be rented. No machine is avoided for it (D304): it stops across machines. A release not in the machine's words — idle, evicted — neither counts nor clears the count; nor does the shared lease's for an engine that never started, a download too slow, an image download that kept retrying or not being ready in time, while **a workload's for any of these counts, as one failure alike (D394)**: a program sees one unbroken wait while machine after machine is paid for; a machine of the same demand that becomes ready clears it. **It resumes on the operator's act**, said once (`renting_resumed`): the lease's dollars or hours raised (`gpm workload extend`, a lease extended), the pool's configuration applied, or another lease or the workload made again — another demand. There is no cool-down. The count and the stop are the supervisor's memory: a supervisor restarted rents again |
 | Given up | A host whose engine never answers within `max_starting_minutes` is destroyed and its machine avoided; where the provider offers it, the event quotes what the machine's own boot output said (D78) — data, shown to the operator, never acted on. A workload's counts as *failing alike* above (D394) |
 | Not ready in time | A host still `scheduling` or `preparing` after `max_preparing_minutes` is destroyed and its machine avoided. The clock starts each time the host enters those states — at rental, adoption (D50), a restart from parked, a resize that relaunches its engine (answering yet or not, hosts-routing-capacity §2.3), or a re-bid — never at creation, and a `draining` host is finishing its work and is never judged by it |
 | Listen | The engine binds **loopback only** (D77). The pool dials it through a forward into the machine, never across the network, so it has no reason to accept a connection from anywhere else — and a provider image that publishes the engine's port would otherwise leave an unauthenticated engine on the open internet |

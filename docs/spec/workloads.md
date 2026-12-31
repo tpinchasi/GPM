@@ -1067,7 +1067,7 @@ in `machines`: `[{model, code, since, message}]`:
 
 | `code` | |
 |---|---|
-| `machine_starting` | A machine is found and coming up: starting, or fetching the model. `since` is this machine's; where others were given up before it, never having served, `message` says how many |
+| `machine_starting` | A machine is found and coming up: starting, or fetching the model — one that serves another model of the workload already, and is being given the token this one needs (D395), too. `since` is this machine's; where others were given up before it, never having served, `message` says how many |
 | `no_machine_available` | None that suits the workload, within its budget and the pool's limits, can be rented at present — `since` when. The pool keeps looking. `message` says so where the reason is the workload's own: no machine could be ready within its hours left, every one on offer would take longer to fetch the model than the pool gives a machine, or its dollars left do not pay for one (the pool looks again every 10 minutes) — or the pool's own: it is at a limit of its own, which this workload cannot change |
 | `renting_stopped` | Its machines failed one after another the same way — never starting and not being ready in time among them — and the pool rents no more for it until it is extended or made again (§7, D313). It can lift with no act of the program's: the operator applies a configuration, or the pool's supervisor restarts. A program need not wait for that, and may end the workload on it |
 | `waiting_turn` | On a job alone: its machines serve, and are making other clips |

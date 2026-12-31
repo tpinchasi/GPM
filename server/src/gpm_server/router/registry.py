@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .. import hosted_credentials, whole_answer
+from .. import hosted_credentials, hub_access, whole_answer
 from ..app_keys import AppKeyStore
 from ..catalog import ResolvedVariant
 from ..config import PoolConfig
@@ -103,6 +103,9 @@ class HostRegistry:
         #: machine can help a request no host holds (app contract `no_lease`). Read on every look.
         self.lease_store = LeaseStore(table.db)
         self.open_leases: tuple[Lease, ...] = ()
+        #: The models no machine is rented for while the pool holds no token for their gated
+        #: repository, each with why (D395), as the supervisor last published them.
+        self.not_rented: dict[str, str] = {}
         #: When the read behind `open_leases` began: a slower read begun earlier — the poll's, while
         #: a request looks again — never overwrites a newer one.
         self._leases_read_at = float("-inf")
@@ -170,12 +173,12 @@ class HostRegistry:
         # Every look, not only on a change: a gap opens and a heartbeat moves with nothing else new
         # — nor has the lease table a revision to follow.
         read_at = time.monotonic()
-        gaps, self.supervisor_beat, armed, switches, leases = await asyncio.to_thread(
+        gaps, self.supervisor_beat, armed, switches, leases, not_rented = await asyncio.to_thread(
             lambda: (self.workload_store.gaps(), self.workload_store.supervisor_heartbeat(self.config.pool.name),
                      self.workload_store.armed_rules(), self.workload_store.steady_switches(),
-                     self.lease_store.open_leases()))
+                     self.lease_store.open_leases(), hub_access.read_not_rented(self.table.db)))
         if read_at >= self._leases_read_at:
-            self.open_leases, self._leases_read_at = tuple(leases), read_at
+            self.open_leases, self.not_rented, self._leases_read_at = tuple(leases), not_rented, read_at
         serving = {name: s["serving"] for name, s in switches.items() if (s or {}).get("serving")}
         if gaps != self.gaps or armed != self.armed or serving != self.steady_serving:
             self.steady_serving = serving

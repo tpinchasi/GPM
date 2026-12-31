@@ -8,6 +8,7 @@ The rule that shapes every test here: **no agent is never fatal.** A host that c
 is prepared the way it always was and joins the pool.
 """
 
+import subprocess
 import zipfile
 
 import pytest
@@ -123,6 +124,23 @@ def test_the_agent_is_copied_started_and_mints_its_own_key(archive):
     assert ordered.index("command -v python3") < ordered.index(" init ")
     assert ordered.index(" init ") < ordered.index("serve")
     assert "--host 127.0.0.1" in ordered, "the agent listens on loopback only"
+
+
+@pytest.mark.parametrize("step, stopped", [("command -v", False), (" init ", False), ("pkill", True)])
+@pytest.mark.parametrize("how", ["refused", "raised"])
+def test_a_failed_install_says_whether_an_agent_running_there_may_be_gone(archive, step, stopped, how):
+    """Only its last step stops the one that runs: before it, that one works on, its key good (D395)."""
+    class Failing(FakeHost):
+        async def run(self, command):
+            if step in command:
+                if how == "raised":
+                    raise OSError("ssh could not be run")
+                return 255, "connection closed"
+            return await super().run(command)
+
+    with pytest.raises((hostagent.AgentInstallFailed, OSError)) as failed:
+        install(Failing(), archive)
+    assert getattr(failed.value, "agent_stopped", False) is stopped
 
 
 def test_a_host_without_an_interpreter_gets_no_agent(archive):
@@ -249,6 +267,19 @@ def test_the_installed_agent_is_not_configuration(archive):
 def test_the_file_copy_carries_no_shell(archive):
     command = hostagent.push_command("/var/run/gpm/x; rm -rf /")
     assert "'/var/run/gpm/x; rm -rf /'" in command  # quoted whole, never split into shell
+
+
+def test_a_file_copy_never_empties_the_file_a_running_agent_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr(hostagent, "REMOTE_DIR", str(tmp_path))
+    archive = tmp_path / "gpm-agent.pyz"
+    archive.write_bytes(b"old")
+    with archive.open("rb") as running:
+        subprocess.run(["sh", "-c", hostagent.push_command(str(archive))], input=b"new one", check=True)
+        assert running.read() == b"old"
+    assert archive.read_bytes() == b"new one" and archive.stat().st_mode & 0o777 == 0o600
+    # A copy cut short leaves what was there.
+    cut = hostagent.push_command(str(archive)).replace("cat >", "false >")
+    assert subprocess.run(["sh", "-c", cut]).returncode != 0 and archive.read_bytes() == b"new one"
 
 
 # --- changing the worker count while the host runs (D56, stage 5) ---
