@@ -75,9 +75,11 @@ def test_the_servers_speech_driven_pipelines_are_the_tasks_own_and_none_is_marke
     assert SPEECH_DRIVEN == spec["pipelines"]
     assert "watermark" not in spec and TASK["roles"] == ["main"], "no generator beside the build (Q6: no)"
     assert not hasattr(pytorch_server, "SPEECH_WATERMARK")
-    assert set(TASK["modular"]) == set(spec["pipelines"]), "the task's only modular pipelines"
+    assert set(TASK["modular"]) == set(spec["pipelines"]) | set(TASK["modular_clips"]["pipelines"]), \
+        "the task's only modular pipelines but those that make a clip with its sound (D390)"
     assert set(spec["pipelines"]) <= set(TASK["start_picture"]["pipelines"]), "a picture is required"
-    for name, modular in TASK["modular"].items():
+    for name in spec["pipelines"]:
+        modular = TASK["modular"][name]
         assert set(modular["required"]) == {"audio", "image"} and "prompt" in modular["inputs"], name
 
 

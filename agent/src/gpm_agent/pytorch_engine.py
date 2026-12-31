@@ -1104,9 +1104,10 @@ class PytorchFacts:
         listed = await modelhub.listing(spec["hub"], client=hub, revision=spec["revision"])
         sizes = {f.path: f.size for f in listed}
         if any(path.lower().endswith(pytorch_builds.CODE_SUFFIXES) for path in sizes) \
-                and not pytorch_builds.tolerates_code(spec["task"]):
+                and not pytorch_builds.may_hold_code(spec["task"], sizes):
             # A network's repository (D360) may hold its makers' scripts beside the files it
-            # fetches; its check reads its config.json and says, and no `.py` is ever fetched.
+            # fetches, and a modular clip's (D390) in folders of no component; its check reads its
+            # config.json or index and says, and no `.py` is ever fetched.
             raise pytorch_builds.Refused("the repository holds Python code (a .py file); a pytorch build runs none")
         # model_index.json, and the JSON files of the folders it may name: what the check reads.
         texts_wanted = sorted(p for p in sizes if p.endswith(".json") and p.count("/") <= 1
@@ -1374,10 +1375,18 @@ class PytorchFacts:
                 builds[tag]["start_picture"] = _takes_a_picture(task, checked)
                 if checked.picture_pipeline is not None and not _requires_a_picture(task, checked):
                     builds[tag]["picture_pipeline"] = checked.picture_pipeline
-            if _draws_unguided(task, checked) or pytorch_builds.speech_driven(spec["task"], checked.class_name):
+            clip = pytorch_builds.modular_clip(spec["task"], checked.class_name)
+            if clip is not None:
+                # A modular clip's (D390): bounded by the frames its own pipeline draws, not by the
+                # task's; its server holds a request to the rest of what it can draw.
+                shape = builds[tag]["inputs"]
+                builds[tag]["inputs"] = {**shape, "frames": {**shape["frames"], "max": clip["frames"]["max"]}}
+            if (_draws_unguided(task, checked) or clip is not None
+                    or pytorch_builds.speech_driven(spec["task"], checked.class_name)):
                 # Distilled to draw without guidance (D297): its scheduler on the task's list. A
                 # speech-driven build too (D338): its blocks take no guidance — a guided one
-                # draws at its guider's own — so the pool is told, and sends it none (D326).
+                # draws at its guider's own — so the pool is told, and sends it none (D326); and so
+                # do a modular clip's (D390).
                 builds[tag]["unguided"] = True
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)

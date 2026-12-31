@@ -1248,6 +1248,9 @@ def test_the_tool_reads_each_class_by_what_it_is():
                                  "required": ["audio", "image"], "made": ["video_processor"], "steps": [step]},
         "DubModularPipeline": {"blocks": "DubBlocks", "outputs": ["videos"], "inputs": ["video", "audio"],
                                "required": ["audio", "video"], "steps": [step]},
+        "SoundFilmModularPipeline": {"blocks": "SoundFilmBlocks", "outputs": ["videos", "audio"], "inputs": ["prompt", "image"],
+                                     "required": ["prompt"], "steps": [step], "workflows": {
+                                         "words": {"required": ["prompt"], "steps": [step]}}},
     }
     class SoundPipeline: ...
     class SpeakingPipeline: ...
@@ -1266,9 +1269,14 @@ def test_the_tool_reads_each_class_by_what_it_is():
                                 "steps": [step]}}},
         "text-to-video": {"modular": {
             "SpeakModularPipeline": {"blocks": "SpeakBlocks", "inputs": ["audio", "image", "prompt"],
-                                     "required": ["audio", "image"], "made": ["video_processor"], "steps": [step]}}}}, \
+                                     "required": ["audio", "image"], "made": ["video_processor"], "steps": [step]},
+            "SoundFilmModularPipeline": {
+                "blocks": "SoundFilmBlocks", "inputs": ["image", "prompt"], "required": ["prompt"], "made": [],
+                "steps": [step], "workflows": {"words": {"required": ["prompt"], "steps": [
+                    {"name": "encode", "components": ["text_encoder"]}]}}}}}}, \
         "D239: a modular pipeline that gives pictures from a prompt alone; not one of film, nor one that needs a " \
-        "picture — and D338: one that gives a clip from a picture and a speech track, not from a clip"
+        "picture — and D338: one that gives a clip from a picture and a speech track, not from a clip " \
+        "— and D390: one that gives a clip and its sound from a prompt, with its workflows"
     assert found["classes"]["diffusers"] == {"StepScheduler": "scheduler", "UNetThing": "model"}, \
         "models and schedulers by what they are"
     assert found["classes"]["transformers"] == {"OldPictureExtractor": "image", "PictureProcessor": "image",

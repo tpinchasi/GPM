@@ -2477,7 +2477,12 @@ def decode_in_tiles(entry: dict[str, Any], vae: Any) -> bool:
     build's fault, never decoded whole instead; one that says `false` decodes whole. Whether it
     decodes in tiles."""
     said = entry.get("decode_in_tiles")
-    if said is False or (said is None and entry.get("task") != TEXT_TO_VIDEO):
+    if said is False:
+        whole = getattr(vae, "disable_tiling", None)
+        if callable(whole):
+            whole()  # a decoder may tile unless told not to (D390)
+        return False
+    if said is None and entry.get("task") != TEXT_TO_VIDEO:
         return False
     tile = getattr(vae, "enable_tiling", None)
     if not callable(tile):
@@ -2624,6 +2629,20 @@ PICTURE_OR_NONE: dict[str, int] = {"Kandinsky6TI2VAPipeline": 4}
 #: makes. (LTX-2's pipelines say another rate than their vocoder makes — `audio_sampling_rate` is its
 #: audio VAE's — which is why the attribute is each pipeline's own decision.)
 CLIP_SOUND: dict[str, str] = {"Kandinsky6TI2VAPipeline": "audio_sample_rate"}
+#: Modular pipelines that make a clip and its sound together (D390), as the text-to-video task's
+#: `modular_clips` list names them (held equal by a test): the library's workflow for a clip from
+#: words and for one from a picture; the steps of its blocks that encode the prompt, whose components
+#: are the half loaded for it and freed; the steps that make the sound; the rate, frame counts, sides
+#: and steps it draws at; and the frames a picture is drawn as. Read in diffusers 0.43.0's
+#: `modular_pipelines/minimax_h3`: a count is rounded up to 17n + 5 — what its VAE decodes whole — and
+#: held to 5 to 15 seconds at 24 a second; the steps are its schedule's points, the last with no pass;
+#: a picture is one latent frame, encoded and drawn beside the clip's, of which 17 frames make five.
+MODULAR_CLIPS: dict[str, dict[str, Any]] = {
+    "MiniMaxH3ModularPipeline": {
+        "workflows": {"text": "t2va", "picture": "fl2va"}, "text_steps": ["before_encode", "text_encoder"],
+        "sound_steps": ["decode.audio"], "fps": 24, "frames": {"multiple_of": 17, "plus": 5, "min": 124, "max": 345},
+        "side_multiple_of": 32, "least_steps": 2, "evaluations_less": 1, "picture_frames": 4},
+}
 #: Modular pipelines whose clip follows a speech track (D338), as the text-to-video task's
 #: `speech_driven` list names them (held equal by a test): the rate a track is handed to the
 #: pipeline at, one channel of floats from -1 to 1, and the frames it draws at a time — each chunk
@@ -3014,8 +3033,18 @@ def load_modular(entry: dict[str, Any], runtime: Any) -> ModularDrawing:
 def _modular_loaded(entry: dict[str, Any], runtime: Any) -> tuple[Any, Any, dict[str, Any]]:
     """A modular pipeline's blocks, the pipeline built from them on the device, and its components
     by name (D239) — `load_modular`'s work, shared with a speech-driven clip's (D338)."""
+    blocks = _modular_blocks(entry)
+    pipeline = blocks.init_pipeline()
+    components = _modular_parts(entry, runtime)
+    pipeline.update_components(**components)
+    pipeline.to(runtime.device)
+    return blocks, pipeline, components
+
+
+def _modular_blocks(entry: dict[str, Any]) -> Any:
+    """The blocks a modular build's plan names — the library's own for its pipeline class — without
+    the steps the plan leaves out (D239)."""
     import diffusers
-    import transformers
     from diffusers.modular_pipelines import ModularPipelineBlocks
 
     plan, name, allowed = entry["modular"], entry["pipeline"], entry["classes"]
@@ -3035,11 +3064,22 @@ def _modular_loaded(entry: dict[str, Any], runtime: Any) -> tuple[Any, Any, dict
         if step not in blocks.sub_blocks:
             raise ModelFault(f"the plan leaves out a step the blocks do not have: {step}")
         blocks.sub_blocks.pop(step)
-    pipeline = blocks.init_pipeline()
+    return blocks
+
+
+def _modular_parts(entry: dict[str, Any], runtime: Any, leave_out: Collection[str] = ()) -> dict[str, Any]:
+    """A modular build's own components by name (D239), but those left out: each loaded from its
+    folder by its own class, from the local directory, safetensors only, no code."""
+    import diffusers
+    import transformers
+
+    allowed = entry["classes"]
     dtype = runtime.dtype(entry["dtype"])
     variant = entry.get("variant")
     components: dict[str, Any] = {}
-    for key, (library, class_name, folder) in plan["components"].items():
+    for key, (library, class_name, folder) in entry["modular"]["components"].items():
+        if key in leave_out:
+            continue
         if library not in ("diffusers", "transformers") or class_name not in allowed.get(library, ()) \
                 or _NEVER.match(class_name) or not _IDENTIFIER.match(folder):
             raise ModelFault(f"the component class {class_name} is not one this task loads")
@@ -3057,9 +3097,7 @@ def _modular_loaded(entry: dict[str, Any], runtime: Any) -> tuple[Any, Any, dict
                 **({"variant": variant} if variant else {}))
         else:  # a tokenizer, processor or scheduler: read from its files, no weights
             components[key] = model_class.from_pretrained(where, local_files_only=True, trust_remote_code=False)
-    pipeline.update_components(**components)
-    pipeline.to(runtime.device)
-    return blocks, pipeline, components
+    return components
 
 
 class SpeechClip:
@@ -3124,6 +3162,147 @@ def load_speech_clip(entry: dict[str, Any], runtime: Any) -> SpeechClip:
     return clip
 
 
+def drawn_frames(rule: dict[str, Any], frames: int) -> int:
+    """The frames a modular clip's pipeline draws for a count asked (D390): the next count of its own
+    — a multiple and a rest — and never fewer than its least."""
+    counts = rule["frames"]
+    return max(counts["min"], frames + (counts["plus"] - frames) % counts["multiple_of"])
+
+
+def _not_drawn(rule: dict[str, Any], inputs: dict[str, Any]) -> Optional[str]:
+    """Why a modular clip's pipeline cannot draw what is asked (D390), in words, or None. Asked before
+    the build is loaded: its own refusal would come after its prompt was encoded."""
+    counts, fps, sides = rule["frames"], rule["fps"], rule["side_multiple_of"]
+    asked = int(inputs.get("fps") or CLIP_FPS)
+    if asked != fps:
+        return f"this build makes clips at {fps} frames a second only, not {asked}"
+    least = counts["min"] - counts["multiple_of"] + 1
+    if not least <= inputs["frames"] <= counts["max"]:
+        return (f"this build makes clips of {least} to {counts['max']} frames ({least / fps:.1f} to "
+                f"{counts['max'] / fps:.1f} s at {fps} a second), not {inputs['frames']}")
+    if inputs["width"] % sides or inputs["height"] % sides:
+        return f"this build's clips have sides a multiple of {sides}, not {inputs['width']}x{inputs['height']}"
+    if inputs.get("steps") is not None and inputs["steps"] < rule["least_steps"]:
+        return f"this build draws in no fewer than {rule['least_steps']} steps"
+    return None
+
+
+class ModularClipHalf:
+    """One half of a modular clip's build, loaded (D390): the components of its text steps, or of the
+    rest. Each request's pipeline is made of the library's own blocks for its workflow, the steps of
+    this half alone, and these components: nothing is loaded for it."""
+
+    def __init__(self, blocks: Any, components: dict[str, Any]) -> None:
+        self.blocks, self.components = blocks, components
+        #: Whether its decoder decodes in tiles, as its load found (D377).
+        self.decodes_in_tiles = False
+        #: The rate of the last clip's sound, as its pipeline handed it back.
+        self.sampling_rate: Optional[int] = None
+
+    def run(self, workflow: str, steps: Callable[[str], bool], output: Any = None, state: Any = None,
+            check: Optional[Callable[[int, Any], None]] = None, **given: Any) -> Any:
+        """The steps of a workflow that `steps` names, run from the state an earlier half left:
+        what is given goes to the blocks that take it; one no block takes is refused, never dropped."""
+        blocks = self.blocks.get_workflow(workflow)
+        for name in list(blocks.sub_blocks):
+            if not steps(name):
+                blocks.sub_blocks.pop(name)
+        if not blocks.sub_blocks:
+            raise ModelFault(f"the library's workflow {workflow} has no step of this half")
+        takes = {i.name for i in blocks.inputs if i.name}
+        for name in given:
+            if name not in takes:
+                raise BadInput(f"this build takes no {name}")
+        pipeline = blocks.init_pipeline()
+        needs = {c.name for c in blocks.expected_components}
+        pipeline.update_components(**{name: part for name, part in self.components.items() if name in needs})
+        if hasattr(pipeline, "set_progress_bar_config"):
+            pipeline.set_progress_bar_config(disable=True)
+        with _checked_steps(pipeline, check):
+            return pipeline(state=state, output=output, **given)
+
+
+def load_modular_half(entry: dict[str, Any], runtime: Any, leave_out: Collection[str] = ()) -> ModularClipHalf:
+    """A modular clip's components but those left out (D390), each put on the device as it is loaded,
+    so the machine's own memory never holds the half whole."""
+    half = ModularClipHalf(_modular_blocks(entry), {})
+    kept = entry["modular"]["components"]
+    for name in kept:
+        if name in leave_out:
+            continue
+        part = _modular_parts(entry, runtime, leave_out=set(kept) - {name})[name]
+        half.components[name] = part.to(runtime.device) if hasattr(part, "to") else part
+    if "vae" in half.components:
+        half.decodes_in_tiles = decode_in_tiles(entry, half.components["vae"])
+    return half
+
+
+class ModularClipInTurns(InTurns):
+    """A modular pipeline that makes a clip and its sound together (D390), always in turns: its text
+    steps' components are loaded for the prompt and freed, and the rest loaded again to draw — its
+    highest point the larger half. What the text steps leave (the prompt encoded, the picture put on
+    the clip's canvas) is the blocks' own state, handed to the steps after them. A count of frames
+    its pipeline does not draw is drawn at the next it does, and cut to the frames asked."""
+
+    def __init__(self, entry: dict[str, Any], runtime: Any, load: Callable[..., Any] = load_modular_half) -> None:
+        self.entry, self.runtime, self.load = entry, runtime, load
+        self.rule = MODULAR_CLIPS[entry["pipeline"]]
+        parts = entry["modular"]["components"]
+        self.encoders = frozenset(entry["turns"])
+        self.text = frozenset(name for name, part in parts.items() if part[2] in self.encoders)
+        self.drawing = frozenset(parts) - self.text
+        if {parts[name][2] for name in self.text} != self.encoders or not self.drawing:
+            raise ModelFault("the plan names text encoders the build does not have")
+        self.reached = 0
+        self.whole_turn = False
+        self.image: Any = self.load(entry, runtime, leave_out=self.text)
+        self.decodes_in_tiles = getattr(self.image, "decodes_in_tiles", None) is True
+        steps = next((getattr(i, "default", None) for i in self.image.blocks.inputs
+                      if i.name == "num_inference_steps"), None)
+        self.default_steps: Optional[int] = steps if isinstance(steps, int) else None
+
+    def evaluations(self, steps: int) -> int:
+        """The passes of its model that `steps` are, which its progress counts."""
+        return max(1, steps - self.rule["evaluations_less"])
+
+    def __call__(self, prompt: str, num_inference_steps: Optional[int] = None, width: Optional[int] = None,
+                 height: Optional[int] = None, num_frames: Optional[int] = None,
+                 guidance_scale: Optional[float] = None, generator: Any = None, image: Any = None,
+                 callback_on_step_end: Any = None, output_type: Optional[str] = None,
+                 frame_rate: Optional[float] = None, sample_audio: Optional[bool] = None) -> Any:
+        """A clip drawn from words, or from words and a picture. Its rate is its pipeline's own, held
+        with the rest of what it can draw before it is loaded (`_not_drawn`), and it has no
+        guidance to be given."""
+        rule = self.rule
+        workflow = rule["workflows"]["picture" if image is not None else "text"]
+        silent = sample_audio is False
+        canvas = {"image": image, "width": width, "height": height} if image is not None else {}
+        check = None if callback_on_step_end is None else (
+            lambda index, timestep: callback_on_step_end(self, index, timestep, {}))
+
+        def text(step: str) -> bool:
+            return step.split(".", 1)[0] in rule["text_steps"]
+
+        def draws(step: str) -> bool:
+            return not text(step) and not (silent and step in rule["sound_steps"])
+
+        def drawer(half: Any) -> Callable[..., Any]:
+            def draw(**given: Any) -> Any:
+                output = ["videos"] if silent else ["videos", "audio", "sampling_rate"]
+                made = half.run(workflow, draws, output=output, check=check, **given)
+                half.sampling_rate = made.get("sampling_rate")
+                frames = made["videos"][0]
+                return types.SimpleNamespace(frames=[frames if num_frames is None else frames[:num_frames]],
+                                             audio=made.get("audio"))
+            return draw
+
+        return self._turn(
+            lambda half: {"state": half.run(workflow, text, prompt=prompt, **canvas)},
+            {"num_inference_steps": num_inference_steps, "width": width, "height": height,
+             "num_frames": None if num_frames is None else drawn_frames(rule, num_frames),
+             "generator": generator, "output_type": output_type}, drawer)
+
+
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
     """A build as its plan says: a modular pipeline (D239) — a speech-driven clip's among them
     (D338) — in turns where the agent planned it so (D235), else whole. torchsde's empty increments are
@@ -3137,6 +3316,8 @@ def load_build(entry: dict[str, Any], runtime: Any) -> Any:
         return load_cutter(entry, runtime)
     if entry.get("speech_driven"):
         return load_speech_clip(entry, runtime)
+    if entry.get("modular") and entry.get("turns"):
+        return ModularClipInTurns(entry, runtime)
     if entry.get("modular"):
         return load_modular(entry, runtime)
     if entry.get("turns"):
@@ -3549,6 +3730,8 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
         default = accepts["num_inference_steps"].default
         steps = default if isinstance(default, int) else getattr(pipeline, "default_steps", None)
     total = steps if isinstance(steps, int) and not isinstance(steps, bool) and steps > 0 else None
+    if total is not None and hasattr(pipeline, "evaluations"):
+        total = pipeline.evaluations(total)  # a schedule whose last point is no pass of the model (D390)
     step(0, total)
     started = time.monotonic()
     with step_checked(pipeline, accepts, kwargs, lambda index: step() if index is None else step(index + 1, total),
@@ -3574,12 +3757,14 @@ def _requires_picture(entry: dict[str, Any]) -> bool:
     starts from a picture only by a pipeline built from it (D282), or whose own pipeline starts from
     a picture or none (D297), takes one or none."""
     return (bool(entry.get("start_picture")) and not entry.get("picture_pipeline")
-            and entry.get("pipeline") not in PICTURE_OR_NONE)
+            and entry.get("pipeline") not in PICTURE_OR_NONE and entry.get("pipeline") not in MODULAR_CLIPS)
 
 
 def clip_options(entry: dict[str, Any]) -> dict[str, Any]:
     """What `text_to_video` is told of a build beside a clip's inputs: the attribute that says the
-    rate of its sound, where its pipeline makes one (D297)."""
+    rate of its sound, where its pipeline makes one (D297) — for a modular clip's, its half's (D390)."""
+    if entry.get("modular") and entry.get("pipeline") in MODULAR_CLIPS:
+        return {"sound": "sampling_rate"}
     sound = CLIP_SOUND.get(entry.get("pipeline")) if entry.get("task") == TEXT_TO_VIDEO else None
     return {"sound": sound} if sound is not None else {}
 
@@ -3595,6 +3780,10 @@ def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
     inputs = WARM_UPS[entry["task"]]
     if _unguided(entry):
         inputs = {**inputs, "guidance": 1.0}
+    clip = MODULAR_CLIPS.get(entry.get("pipeline")) if entry.get("modular") else None
+    if clip is not None:
+        # The least clip such a pipeline draws (D390).
+        inputs = {**inputs, "frames": clip["frames"]["min"], "fps": clip["fps"], "steps": clip["least_steps"]}
     if _requires_picture(entry):
         from PIL import Image
 
@@ -5166,8 +5355,15 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         # Said only of a clip's build of a speech-driven modular pipeline this server knows, loaded
         # whole, and only as true (D338).
         raise ModelFault(f"{tag}: not a speech-driven pipeline this server makes a picture speak with")
-    if entry["task"] == TEXT_TO_VIDEO and entry.get("modular") and not driven:
-        raise ModelFault(f"{tag}: the only modular pipelines this server makes clips with are speech-driven")
+    if entry["task"] == TEXT_TO_VIDEO and not driven and (entry.get("modular") or name in MODULAR_CLIPS):
+        if name not in MODULAR_CLIPS or not entry.get("modular"):
+            raise ModelFault(f"{tag}: the only modular pipelines this server makes clips with are speech-driven, "
+                             "or make a clip with its sound")
+        if not turns or entry.get("unguided") is not True:
+            # Its halves are too large to be held together for nothing, and its blocks take no guidance.
+            raise ModelFault(f"{tag}: a build of {name} is served in turns, and without guidance, only")
+    elif turns and entry.get("modular"):
+        raise ModelFault(f"{tag}: only a modular clip's build is loaded in turns by its blocks")
     if "decode_in_tiles" in entry and (not isinstance(entry["decode_in_tiles"], bool) or entry["task"] != TEXT_TO_VIDEO):
         raise ModelFault(f"{tag}: only a clip's build says how its decoder decodes, as true or false")
     if entry["task"] == TEXT_TO_VIDEO:
@@ -6304,13 +6500,19 @@ class Server:
             if checked.get("negative_prompt") is not None:
                 raise BadInput("this build is distilled to draw without guidance, so it takes no negative prompt")
             checked = {**checked, "guidance": 1.0}
+        clip = MODULAR_CLIPS.get(build.entry["pipeline"]) if build.entry.get("modular") else None
+        refused = _not_drawn(clip, checked) if clip is not None else None
+        if refused is not None:
+            raise BadInput(refused)
         pixels, frames = int(checked["width"]) * int(checked["height"]), int(checked["frames"])
+        if clip is not None:
+            frames = drawn_frames(clip, frames)  # all of them drawn and handed back, before the cut (D390)
         # What the GPU draws: the clip's frames and, ahead of them, each reference picture's (D284) —
         # or after them, a picture its own pipeline starts from (D297). The frames handed back, which
         # the server's own memory holds, are the clip's alone.
         drawn = frames + references * CLIP_REFERENCES.get(build.entry["pipeline"], 0)
         if checked.get("image") is not None:
-            drawn += PICTURE_OR_NONE.get(build.entry["pipeline"], 0)
+            drawn += clip["picture_frames"] if clip is not None else PICTURE_OR_NONE.get(build.entry["pipeline"], 0)
         beside = 0
         if speech is not None:
             # The frames handed back and the track decoded are the server's own memory beside
