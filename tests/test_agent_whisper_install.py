@@ -411,6 +411,8 @@ class Rig:
                     pass
         for engine in self.engine_facts:
             if engine._process is not None:
+                if engine._process.poll() is None:  # started, and not yet in the fake's list of starts
+                    host_platform.end_now(engine._process)
                 engine._process.wait(timeout=10)
         for client in self.clients:
             await client.aclose()

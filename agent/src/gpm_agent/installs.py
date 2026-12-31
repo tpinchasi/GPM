@@ -128,6 +128,9 @@ API_ENV = "GPM_GITHUB_API"
 TOKEN_ENV = "GITHUB_TOKEN"
 
 STATE_FILE = "state.json"
+#: How the error ends that says a server is not started because it could not be looked at (D391): known
+#: again by it once the agent has restarted, so the next look that can be made takes it out.
+UNREAD_SERVER = "whether the process recorded as it still runs could not be read now"
 #: Where downloads wait, by their digest, so a cut transfer resumes on the next attempt.
 DOWNLOADS = "downloads"
 PARTIAL = ".partial"
@@ -1129,8 +1132,10 @@ class Installer:
         #: What the installer last said in the record's error about what it was asked — a version
         #: it will not go back to, a latest older than what runs — removed once that no longer holds.
         self._told: Optional[str] = None
-        #: That its server could not be looked at, while that is what the error says.
-        self._unread_told: Optional[str] = None
+        #: That its server could not be looked at, while that is what the error says — as one saved
+        #: before the agent restarted may.
+        self._unread_told: Optional[str] = (
+            self.record.error if (self.record.error or "").endswith(UNREAD_SERVER) else None)
         #: The version a build the engine holds needs, where the version running cannot serve it
         #: and the version the pool asks for can — `{version, builds}`, as the engine last said it
         #: (D367) — or None. Said in `engine.install`, for the pool to switch to that
@@ -1466,8 +1471,7 @@ class Installer:
     def _tell_unread(self, unread: bool) -> None:
         """Say that nothing is started because the process recorded as this agent's server cannot be
         looked at, and take that out once it can (D391) — never an error the work itself recorded."""
-        said = (f"{self.source.engine} {self.record.running} is not started: whether the process recorded as it still "
-                "runs could not be read now") if unread else None
+        said = f"{self.source.engine} {self.record.running} is not started: {UNREAD_SERVER}" if unread else None
         if said != self._unread_told and self.record.error in (None, self._unread_told, said):
             self.record.error, self._unread_told = said, said
             self._save()

@@ -1663,10 +1663,9 @@ it keeps are cut off. Changing an agent's `engine` from `vllm` to another named 
 vLLM it started running — only an agent of `auto` hands over the engine it ran before; its owner
 stops it with `gpm-agent vllm-stop --models-dir <models>`. A start cancelled while the launcher
 runs (the agent stopped mid-start) can leave engines it had started but not yet recorded; nothing
-stops them until the machine restarts or its owner does. Where `/proc` is mounted with `hidepid`, a
-number from the launcher's record that has gone to another user's process within the same boot
-cannot be looked at: the stop is refused, saying so, a switch is reported as not stopped, and an
-`auto` agent's hand-over waits on it until that process ends or the machine restarts. Every NVIDIA
+stops them until the machine restarts or its owner does. A number from the launcher's record that has
+gone to another user's process, which this agent's user may not signal, counts as gone, also where
+`/proc` is mounted with `hidepid` and that process cannot be looked at (D391). Every NVIDIA
 card the machine has must be one vLLM runs on: a card below compute capability 7.5 (8.0 under
 `auto`) refuses the machine — under `auto`, chooses Ollama — even where its owner keeps that card
 from vLLM with `CUDA_VISIBLE_DEVICES`.

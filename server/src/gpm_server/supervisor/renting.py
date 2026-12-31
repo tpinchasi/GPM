@@ -314,9 +314,6 @@ class RentedHost:
     fetched: dict[str, int] = dataclasses.field(default_factory=dict)
     fetched_whole: set[str] = dataclasses.field(default_factory=set)
     fetched_again: int = 0
-    #: What its models are expected to weigh together, where every one's size is known: what its
-    #: downloads are bounded by (`_price_downloads`).
-    set_gb: Optional[float] = None
     last_request_at: Optional[float] = None
     idle_since: Optional[float] = None
     released: bool = False
@@ -419,13 +416,13 @@ class RentedHost:
         return max(0.0, self.download_cost - self._download_price(self.fetched_again))
 
     def _download_price(self, fetched: int) -> float:
-        """What `fetched` bytes cost at its offer's price — never more than its whole set weighs, with
-        room for a size that is a little out, or, where that is not known, than its disk holds."""
-        most_gb = self.set_gb * DOWNLOAD_SIZE_SLACK if self.set_gb else self.disk_gb or self.offer.disk_gb
-        return self.offer.download_per_gb * min(fetched / 1e9, most_gb)
+        """What `fetched` bytes cost at its offer's price — never more than the disk it was rented
+        with holds: not its offer's, which may be all the machine has free, and not what its models are
+        said to weigh, which may be the machine's own word."""
+        return self.offer.download_per_gb * min(fetched / 1e9, self.disk_gb or 0.0)
 
     def _price_downloads(self) -> None:
-        """What it fetched, priced: its set once, and at most once more for all it ever fetched again,
+        """What it fetched, priced: its disk once, and at most once more for all it ever fetched again,
         whatever it reports. A rented machine is not trusted, and what it says must not spend a
         lease's cap, or a month's budget, on downloads that never were."""
         # Never less than it was: a machine taken back from a record that says its cost and not its
@@ -962,11 +959,6 @@ def _offer_beside(saved: Any) -> dict:
         if isinstance(saved.get(key), (int, float)) and not isinstance(saved.get(key), bool):
             out[key] = float(saved[key])
     return out
-
-
-#: How far past the size its models are expected to have a machine's downloads are counted (D391): a
-#: stated size is rounded, and a repository holds small files beside its weights.
-DOWNLOAD_SIZE_SLACK = 1.25
 
 
 #: How long a host filling a model volume has, once it is ready, to say it has filled it (D139).
@@ -4960,7 +4952,6 @@ class Fleet:
         for attempt in range(1, attempts + 1):
             if host.released:
                 return None
-            host.set_gb = self._set_gb(host)
             host.stage = f"downloading {tag}" + (f" (attempt {attempt} of {attempts})" if attempt > 1 else "")
 
             samples: list[tuple[float, int]] = []
@@ -5079,18 +5070,10 @@ class Fleet:
             progress[tag] = entry
         return progress
 
-    def _set_gb(self, host: RentedHost) -> Optional[float]:
-        """What this machine's models are expected to weigh together; None where one's size is unknown."""
-        models = self.models_of(host)
-        sizes = self.download_sizes(models, host.builds or None, host.platform or None)
-        known = [sizes.get(model) for model in models]
-        return sum(known) if known and all(known) else None
-
     def _note_fetched_by_agent(self, host: RentedHost, tags: list[str], report: Mapping[str, Any]) -> None:
         """What the agent says of each model on this machine, counted into what its downloads cost
         (`RentedHost.note_fetched`, D391) on every report, so a lease's cap sees a large download while
         it runs. A model on disk that was never seen arriving came between two reports."""
-        host.set_gb = self._set_gb(host)
         models = report.get("models")
         for model in models if isinstance(models, list) else ():
             if not isinstance(model, dict) or model.get("tag") not in tags:
@@ -5838,7 +5821,8 @@ class Fleet:
                 cards_per_copy=int(ref.get("cards_per_copy") or 1),
                 workload=ref.get("workload"),
                 burst=bool(ref.get("burst")),
-                disk_gb=ref.get("disk_gb"),
+                # A row from before it was written: the least the pool rents, never its offer's.
+                disk_gb=_amount(ref.get("disk_gb")) or self.rented.disk_gb,
                 when_ready=ref.get("when_ready") or "join",
                 download_cost=_count(ref.get("download_cost"), whole=False),
                 download_base=_count(ref.get("download_base"), whole=False),

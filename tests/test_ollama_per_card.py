@@ -627,11 +627,11 @@ async def test_a_machine_that_came_back_with_fewer_cards_runs_what_it_has_and_is
         assert restarted.ours(fresh=True) and not restarted.unread() and stranger.poll() is None
         assert (absent / "server.json").exists() is (left != "gone"), "gone: forgotten; another's: kept, and not counted"
     finally:
+        stranger.kill()
+        stranger.wait()
         await runner.stop()
         for made in machine.made:
             await made.stop()
-        stranger.kill()
-        stranger.wait()
 
 
 async def test_models_too_large_for_one_card_run_on_one_server_and_say_why(machine):

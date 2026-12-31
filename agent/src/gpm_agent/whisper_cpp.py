@@ -956,6 +956,7 @@ class InstalledServer:
 
         engine = self.engine
         async with engine._lock:
+            engine._regained()  # one it lost hold of is replaced, not started beside (D391)
             held = engine._held()
             if held is None:
                 return await self._check(program)

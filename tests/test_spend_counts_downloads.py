@@ -11,6 +11,7 @@ import time
 import pytest
 from fakes.fake_ollama import FakeOllama
 from fakes.harness import BackgroundLoop, ServerHandle
+from gpm_server import image_check
 from gpm_server.config import PoolConfig
 from gpm_server.db import Database, HostRow
 from gpm_server.engines.base import PullResult
@@ -18,11 +19,14 @@ from gpm_server.engines.ollama import OllamaEngine
 from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider
 from gpm_server.providers.fake import default_offer
+from gpm_server.supervisor import renting
+from gpm_server.supervisor.agents import AgentView
 from gpm_server.supervisor.renting import Fleet
 from gpm_server.transports import build_client
 
 A, B = "a-model:1", "b-model:1"
 PER_GB = 0.02
+DISK_GB = 60
 GB = 10**9
 
 
@@ -42,7 +46,7 @@ def make_fleet(db, provider=None, sizes=None):
         "auth": {"app_keys": ["k"]},
         "hosts": [{"id": "local-1", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}],
         "rented": {"provider": "fake", "engine": "ollama", "workers": 2,
-                   "offer_policy": {"min_disk_gb": 60, "max_all_in_hourly": 0.60},
+                   "offer_policy": {"min_disk_gb": DISK_GB, "max_all_in_hourly": 0.60},
                    "bidding": {"premium": 0.02}, "scale": {"scale_up_after_s": 0},
                    "teardown": {"pull_retry_after_s": 0, "min_pull_mbps": 0}},
     })
@@ -174,7 +178,7 @@ async def test_a_figure_that_is_none_counts_nothing_and_one_too_large_no_more_th
     _, host = await rented(fleet)
     fleet._note_fetched_by_agent(host, [A], report(pulling(A, said)))
     fleet._note_fetched_by_agent(host, [A], {"models": "none"})
-    assert 0 <= host.estimate() <= host.disk_gb * PER_GB + 0.0005
+    assert 0 <= host.estimate() <= DISK_GB * PER_GB + 0.0005
 
 
 def flapping(times=400):
@@ -185,22 +189,80 @@ def flapping(times=400):
 
 
 @pytest.mark.parametrize("volume", [None, "vol-1"])
-@pytest.mark.parametrize("sizes, most_gb", [
-    ({A: 20, B: 8}, 28 * 1.25),  # what its models weigh together, and some room
-    ({A: 20, B: None}, 60),      # one not known: its disk
-])
-async def test_whatever_a_machine_reports_its_downloads_are_bounded_by_its_set_twice(db, volume, sizes, most_gb):
+@pytest.mark.parametrize("sizes", [{A: 20, B: 8}, {A: 20, B: None}])
+async def test_whatever_a_machine_reports_its_downloads_are_bounded_by_its_disk_twice(db, volume, sizes):
     """Found in review: bounded per model and per report, a machine that said its models came and went
     was charged another disk each time — $240 in 400 reports — and one pull over the engine's API any sum."""
     fleet = make_fleet(db, sizes=sizes)
     _, host = await rented(fleet)
     host.volume_id = volume
+    assert host.offer.disk_gb > DISK_GB, "what the machine has free is not what was rented of it"
     fleet._note_fetched_by_agent(host, [A, B], report(on_disk(A, 10**15), on_disk(B, 10**15)))
-    assert host.estimate() == cents(most_gb * PER_GB), "all its models at once, not each"
+    assert host.estimate() == cents(DISK_GB * PER_GB), "all its models at once, not each"
     for said in flapping():
         fleet._note_fetched_by_agent(host, [A, B], said)
-    assert host.estimate() == cents(2 * most_gb * PER_GB), "and once more for all it ever fetched again"
-    assert host.refetch_cost() == pytest.approx(most_gb * PER_GB)
+    assert host.estimate() == cents(2 * DISK_GB * PER_GB), "and once more for all it ever fetched again"
+    assert host.refetch_cost() == pytest.approx(DISK_GB * PER_GB)
+
+
+async def test_a_machine_cannot_raise_its_own_bound_by_what_it_says_a_build_measures(db, monkeypatch):
+    """Found in review: a build neither the catalog nor the hub sizes has the size its hosts measured,
+    and this machine's own facts are such a measurement — $20,000 for one report of 10^15 bytes."""
+    fleet = make_fleet(db, sizes={A: None})
+    _, host = await rented(fleet)
+    facts = {"engine": {"name": "ollama", "answers": True, "models_on_disk": [
+        {"tag": A, "digest": "sha256:" + "a" * 64, "size_bytes": 10**15}]}}
+
+    async def says(agent, transport=None):
+        return AgentView(reachable=True, facts=facts)
+
+    monkeypatch.setattr(renting.agents, "ask", says)
+    host.agent = object()
+    await fleet.ask_agent(host)
+    assert fleet.download_sizes([A])[A] == pytest.approx(10**6), "the pool did keep what it said"
+    fleet._note_fetched_by_agent(host, [A], report(on_disk(A, 10**15)))
+    assert host.estimate() == cents(DISK_GB * PER_GB)
+    for said in flapping():
+        fleet._note_fetched_by_agent(host, [A], said)
+    assert host.estimate() == cents(2 * DISK_GB * PER_GB)
+
+
+async def test_a_container_builds_weights_are_counted_whole_though_only_its_image_has_a_size(db):
+    """Found in review: with no `size_gb` its size is its image's, which left out the weights its agent
+    fetches (D208) — $0.125 counted of $1.20."""
+    from test_container_weights import config as with_weights
+    from test_trained_models import DETECTOR, IMAGE
+
+    fleet = make_fleet(db)
+    _, host = await rented(fleet)
+    fleet.config = with_weights()
+    host.models, host.builds, host.engine = (DETECTOR,), {DETECTOR: IMAGE}, "container"
+    image_check.remember(db, image_check.ImageCheck(image=IMAGE, checked=True, platforms=["linux/amd64"],
+                                                    size_bytes=5 * GB, rented=True))
+    assert fleet.download_sizes([DETECTOR], host.builds) == {DETECTOR: 5.0}
+    fleet._note_fetched_by_agent(host, [IMAGE], report(pulling(IMAGE, 30 * GB, 60 * GB)))
+    assert host.estimate() == cents(30 * PER_GB)
+    fleet._note_fetched_by_agent(host, [IMAGE], report(on_disk(IMAGE, 60 * GB)))
+    assert host.estimate() == cents(60 * PER_GB)
+
+
+@pytest.mark.parametrize("disk", ["absent", None, "x", -1, 0])
+async def test_a_record_without_the_disk_it_was_rented_with_takes_the_pools_own(db, disk):
+    """A row from before it was written: never the offer's, which may be all the machine has free."""
+    fleet = make_fleet(db)
+    _, host = await rented(fleet)
+    row = row_of(fleet, host)
+    if disk == "absent":
+        del row.provider_ref["disk_gb"]
+    else:
+        row.provider_ref["disk_gb"] = disk
+    after = make_fleet(db, fleet.provider)
+    await after.adopt([row])
+    adopted = after.hosts[host.host_id]
+    assert adopted.offer.disk_gb > DISK_GB
+    for said in (report(on_disk(A, 40 * GB)), *flapping()):
+        after._note_fetched_by_agent(adopted, [A], said)
+    assert adopted.estimate() == cents(2 * DISK_GB * PER_GB)
 
 
 async def test_a_pull_over_the_engines_own_api_is_bounded_the_same_way(db):
@@ -215,7 +277,7 @@ async def test_a_pull_over_the_engines_own_api_is_bounded_the_same_way(db):
 
     for _ in range(3):
         assert (await fleet._pull_with_retries(host, Lies(), None, A)).ok
-    assert host.estimate() == cents(2 * 20 * 1.25 * PER_GB)
+    assert host.estimate() == cents(2 * DISK_GB * PER_GB)
 
 
 # --- once, and to the lease that was open ---

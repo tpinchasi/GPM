@@ -317,6 +317,8 @@ class Rig:
                     pass
         for server in self.servers:
             if server._process is not None:
+                if server._process.poll() is None:  # started, and not yet in the fake's list of starts
+                    host_platform.end_now(server._process)
                 server._process.wait(timeout=10)
         for client in self.clients:
             await client.aclose()

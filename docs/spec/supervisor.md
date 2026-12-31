@@ -373,13 +373,16 @@ again is paid for again. It belongs to the lease open when it arrived; what is a
 counts nothing twice. A machine whose record is from before this is charged once for the download it
 names — or, where it had moved from another lease, not at all.
 
-A rented machine is not trusted, so all its downloads together are bounded, whatever it reports: what
-its models are expected to weigh, and a quarter more (`DOWNLOAD_SIZE_SLACK`) — or, where one's size is
-not known, the disk it was rented with — once, and at most once more for everything it ever fetched
-again. Three things are not counted: the engine's image, which the provider's own machine fetches; the
+A rented machine is not trusted, so all its downloads together are bounded, whatever it reports, by the
+disk it was rented with: once, and at most once more for everything it ever fetched again. That is the
+disk the pool asked for, not its offer's, which may be all the machine has free; a record that does not
+say it takes the search's `min_disk_gb`. A machine that lies can so add up to two rented disks' worth
+of download to its lease's estimate, and no more.
+
+Three things are not counted: the engine's image, which the provider's own machine fetches; the
 libraries an agent installs an engine from on a rented machine (ONNX Runtime, PyTorch); and a partial
-download that was lost and began again from nothing, which looks like one resumed. What parking or a replacement is weighed against is what fetching its
-models once more would cost.
+download that was lost and began again from nothing, which looks like one resumed. What parking or a
+replacement is weighed against is what fetching its models once more would cost.
 
 ### 4.1 Stats kept, and what is pruned (D194, D195)
 

@@ -208,6 +208,8 @@ class Machine:
                 pass
         for engine in self.engines:
             if engine._process is not None:
+                if engine._process.poll() is None:  # started, and not yet in the fake's list of starts
+                    host_platform.end_now(engine._process)
                 engine._process.wait(timeout=10)
 
 

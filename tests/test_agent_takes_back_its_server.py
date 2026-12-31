@@ -8,10 +8,12 @@ server lost hold of is taken back by its whole command line, never by a likeness
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 from gpm_agent import installs, modelhub, vllm_launch, whisper_cpp
@@ -61,28 +63,28 @@ def test_a_command_line_that_could_not_be_read_says_nothing(said, answer):
 
 def test_only_a_process_started_as_the_agent_starts_its_servers_is_found():
     argv = [sys.executable, "-c", "import time; time.sleep(60)", "--port", "18179"]
-    typed = subprocess.Popen(argv)  # as from a terminal: in the session of what started it
-    longer = subprocess.Popen([*argv, "--more"], start_new_session=True)
+    started = []
+
+    def start(command, **how):
+        started.append(subprocess.Popen(command, **how))
+        return started[-1]
+
     try:
+        start(argv)  # as from a terminal: in the session of what started it
+        start([*argv, "--more"], start_new_session=True)
         assert host_platform.find_started(argv) is None
-        ours = subprocess.Popen(argv, start_new_session=True)
-        try:
-            deadline = 50
-            while host_platform.find_started(argv) != ours.pid and deadline:
-                deadline -= 1
-                threading.Event().wait(0.1)
-            assert host_platform.find_started(argv) == ours.pid
-            assert host_platform.find_started(argv, os_name="windows") is None
-            second = subprocess.Popen(argv, start_new_session=True)
-            threading.Event().wait(0.5)
-            assert host_platform.find_started(argv) is None, "of two, neither is known to be the one"
-            second.kill()
-            second.wait()
-        finally:
-            ours.kill()
-            ours.wait()
+        ours = start(argv, start_new_session=True)
+        deadline = 50
+        while host_platform.find_started(argv) != ours.pid and deadline:
+            deadline -= 1
+            threading.Event().wait(0.1)
+        assert host_platform.find_started(argv) == ours.pid
+        assert host_platform.find_started(argv, os_name="windows") is None
+        start(argv, start_new_session=True)
+        threading.Event().wait(0.5)
+        assert host_platform.find_started(argv) is None, "of two, neither is known to be the one"
     finally:
-        for process in (typed, longer):
+        for process in started:
             process.kill()
             process.wait()
 
@@ -172,8 +174,10 @@ async def test_a_server_the_operator_runs_is_left_alone(machine):  # noqa: F811
         theirs = subprocess.Popen([*record["argv"], "--print-progress"], start_new_session=True,
                                   stdout=subprocess.DEVNULL)
         try:
+            deadline = time.monotonic() + 10
             while not await machine.engine._listening(client):
-                pass
+                assert time.monotonic() < deadline, "it never answered"
+                await asyncio.sleep(0.05)
             restarted = machine.new_engine()
             with pytest.raises(EngineRefused, match="something else already answers"):
                 await restarted.hold(client, TAG, pinned=True)
@@ -205,7 +209,8 @@ async def test_the_operators_restart_works_on_a_server_that_was_disowned(rig, mo
     assert process.poll() is not None and len(rig.starts()) == 2, "stopped, and started afresh"
 
 
-async def test_its_keeper_starts_nothing_while_its_server_cannot_be_looked_at(rig, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("agent_restarted", [False, True])
+async def test_its_keeper_starts_nothing_while_its_server_cannot_be_looked_at(rig, monkeypatch, agent_restarted):  # noqa: F811
     rig.publish(V1, C1)
     await rig.want("latest")
     await rig.hold()
@@ -215,9 +220,36 @@ async def test_its_keeper_starts_nothing_while_its_server_cannot_be_looked_at(ri
     monkeypatch.setattr(host_platform, "started_with", lambda pid, argv, **more: None)
     await rig.installer.ensure_running()
     assert "could not be read now" in rig.installer.record.error and len(rig.starts()) == 1
+    if agent_restarted:  # while the error was saved: it is this one's to take out all the same
+        rig.engine, rig.installer = rig.new_agent()
+        assert "could not be read now" in rig.installer.record.error
     monkeypatch.setattr(host_platform, "started_with", look)
     await rig.installer.ensure_running()
     assert rig.installer.record.error is None and len(rig.starts()) == 1, "read again: no longer said"
+
+
+async def test_the_installers_start_replaces_a_server_disowned_and_silent_and_puts_none_beside_it(rig, monkeypatch):  # noqa: F811
+    rig.publish(V1, C1)
+    await rig.want("latest")
+    await rig.hold()
+    process = rig.engine._process
+    reaped(process)
+    look = host_platform.started_with
+    rig.engine, rig.installer = rig.new_agent()
+    monkeypatch.setattr(host_platform, "started_with", lambda pid, argv, **more: False)
+    await rig.engine._stop()
+    assert process.poll() is None and rig.engine._current() is None
+    monkeypatch.setattr(host_platform, "started_with", look)
+    listening = rig.engine._listening
+
+    async def silent(client):
+        return process.poll() is not None and await listening(client)
+
+    monkeypatch.setattr(rig.engine, "_listening", silent)
+    server = rig.installer.server
+    assert await server.start(rig.program(V1), V1, 20.0) is None
+    assert process.poll() is not None and len(rig.starts()) == 2, "stopped, and started in its place"
+    assert server.ours(fresh=True) and (await rig.describe())["models_loaded"] == [TAG_OF_RIG]
 
 
 @pytest.mark.parametrize("target", ["ollama", "whisper"])
