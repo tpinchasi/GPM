@@ -780,7 +780,7 @@ server's `/v1/models` says `inputs` `["image", "speech_track"]` on such a build'
 puts that on its models report — the only word the pool reads that a build follows a speech track
 (hosts-routing-capacity §4.4).
 
-**A clip and its sound from a modular pipeline** (D390; built against fakes, not yet run on a card).
+**A clip and its sound from a modular pipeline** (D390; run live on a 96 GB card, 2026-12-30).
 The task's `modular_clips` list names modular pipelines that make a clip's frames and sound together —
 `MiniMaxH3ModularPipeline` — each with what was read of it in the library's source: the library's
 workflow for a clip from words and for one from a picture, the steps that encode the prompt

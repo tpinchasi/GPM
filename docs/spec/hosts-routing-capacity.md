@@ -1330,7 +1330,7 @@ catalog:
         max_audio_mb: 12              # with a 4 MiB picture, as base64, within pool.max_request_mb
         max_per_day: 100              # per app and UTC day: past it, 429 video_limit
   ```
-  A clip with its sound from a modular pipeline (D390; not yet run on a card): MiniMax H3, whose
+  A clip with its sound from a modular pipeline (D390): MiniMax H3, whose
   repository holds more than this build fetches, so its size is stated. It makes 5 to 14 whole seconds;
   a job past `videos.max_seconds` or `videos.max_frames` (10 s, 241 frames by default) needs those raised.
   Its sides are multiples of 32.

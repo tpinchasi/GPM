@@ -19,7 +19,13 @@ import test_video_jobs as stage_one
 from fakes.serving import serve_in_thread
 from gpm_agent import pytorch_builds, pytorch_server
 from gpm_agent.pytorch_builds import Refused, check_repository
-from gpm_agent.pytorch_server import BadInput, Cancelled, ModelFault, ModularClipHalf, ModularClipInTurns
+from gpm_agent.pytorch_server import (
+    BadInput,
+    Cancelled,
+    ModelFault,
+    ModularClipHalf,
+    ModularClipInTurns,
+)
 from gpm_server.router import videos
 
 numpy = pytest.importorskip("numpy")
@@ -59,7 +65,7 @@ def repository(**changed) -> dict[str, bytes]:
              "README.md": b"words", "Whole/vae/attention.py": b"import os", "Whole/transformer/model.safetensors": b"o" * 900,
              "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "Qwen2Tokenizer"}).encode(),
              "processor/preprocessor_config.json": b"{}"}
-    for key, (library, name, folder) in parts.items():
+    for _key, (library, name, folder) in parts.items():
         if folder in ("tokenizer", "processor"):
             continue
         if name.endswith("Scheduler"):
@@ -346,8 +352,9 @@ def test_a_clip_asked_for_without_sound_runs_no_sound_decoder(film):
     answer = predict(film, ask(sound=False))
     assert "decode.audio" not in Blocks.runs[-1][1] and Blocks.runs[-1][1][-1] == "decode.video"
     assert "audio_rate" not in answer
-    import av
     import io
+
+    import av
 
     with av.open(io.BytesIO(base64.b64decode(answer["video"]))) as container:
         assert not container.streams.audio
