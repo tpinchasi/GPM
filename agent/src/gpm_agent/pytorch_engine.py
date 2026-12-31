@@ -435,6 +435,8 @@ class PytorchFacts:
         self._process: Optional[host_platform.Process] = None
         self._record: Optional[dict[str, Any]] = None
         self._record_read = False
+        #: The last record of a server that stopped reading as this agent's while it may still run (`_disown`).
+        self._disowned: Optional[dict[str, Any]] = None
         #: The server file this agent would start differs from the running server's, and a request
         #: was in the server when that was seen: it is started again once no request is (D281).
         self._new_server_waits = False
@@ -872,7 +874,10 @@ class PytorchFacts:
                 return None
             self._record_read = True
             if isinstance(record, dict) and isinstance(record.get("pid"), int):
-                self._record = record
+                if record.get("disowned"):
+                    self._disowned = record
+                else:
+                    self._record = record
         return self._record
 
     def _remember(self, record: dict[str, Any]) -> None:
@@ -880,19 +885,51 @@ class PytorchFacts:
         draft = target.with_name(target.name + ".new")
         draft.write_text(json.dumps(record, indent=2))
         draft.replace(target)
-        self._record, self._record_read = record, True
+        self._record, self._record_read, self._disowned = record, True, None
 
     def _forget(self) -> None:
         self._record, self._record_read, self._process, self._confirmed = None, True, None, None
+        self._disowned = None
         with _refusing(f"could not remove {PROGRAM}'s record from {self._state_dir}"):
             (self._state_dir / RECORD_FILE).unlink(missing_ok=True)
+
+    def _disown(self, record: dict[str, Any]) -> None:
+        """Hold a server no longer, and keep its record: its process runs and reads as another's,
+        which may be wrong, and it is then taken back (`_take_back`, D391)."""
+        with _refusing(f"could not record in {self._state_dir} that {PROGRAM} is not held"):
+            self._remember({**record, "disowned": True})
+        self._record, self._process, self._confirmed, self._disowned = None, None, None, self._record
+
+    def _take_back(self) -> bool:
+        """Where this agent holds no live server and its port is answered: hold again the server it
+        last started, if a process of this user runs exactly what was recorded for it
+        (`platform.taken_back`, D391). True once it is held; anything else on the port is left alone."""
+        record = self._current() or self._disowned
+        back = host_platform.taken_back(record)
+        if back is None:
+            return False
+        try:
+            self._remember(back)
+        except OSError:
+            self._record, self._disowned = back, None  # held all the same; written at its next change
+        self._process, self._confirmed = None, (back["pid"], time.monotonic())
+        log.info("took back the %s this agent started before: process %s", PROGRAM, back["pid"])
+        return True
+
+    def _regained(self) -> Optional[dict[str, Any]]:
+        """The record of the server this agent holds — taken back first, where it holds none that
+        runs (`_take_back`), so that one it lost hold of is kept or stopped as its own."""
+        record = self._current()
+        if (record is None or self._alive(record) is False) and self._take_back():
+            return self._current()
+        return record
 
     def _own_process(self, record: dict[str, Any]) -> Optional[host_platform.Process]:
         if self._process is not None and self._process.pid == record.get("pid"):
             return self._process
         return None
 
-    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> bool:
+    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> Optional[bool]:
         if record.get("stopped"):
             return False
         own = self._own_process(record)
@@ -907,7 +944,7 @@ class PytorchFacts:
             return True
         said = _is_our_server(pid, record)
         if said is None:
-            return confirmed is not None
+            return True if confirmed is not None else None
         self._confirmed = (pid, time.monotonic()) if said else None
         return said
 
@@ -922,7 +959,8 @@ class PytorchFacts:
     async def describe(self, client: httpx.AsyncClient) -> dict[str, Any]:
         python, _, version = self._program()
         record = self._current()
-        alive = record is not None and self._alive(record)
+        # None: its process is there and could not be looked at now — neither loaded nor failed.
+        alive = self._alive(record) if record is not None else False
         said = await self._served(client) if alive else None
         loaded, failed, sizes = [], {}, []
         if said is not None:
@@ -952,7 +990,7 @@ class PytorchFacts:
                 self._metal_budget = budget
             elif memory.get("budget_from") == "card" and type(budget) is int and 0 < budget <= MOST_MEMORY:
                 self._card_budget = budget  # the card's memory, as the server reads it (D295)
-        elif record is not None and not alive and not record.get("stopped"):
+        elif record is not None and alive is False and not record.get("stopped"):
             failed = {tag: self._why_stopped(record) for tag in record.get("tags", [])}
         on_disk = self._on_disk()  # the machine's check of each build first: its refusals are said below
         takes, unguided, tiles = _inputs_served(said), _unguided_served(said), _tiles_served(said)
@@ -984,7 +1022,7 @@ class PytorchFacts:
             self.installer.needed = ({"version": max(targets, key=version_key), "builds": sorted(waiting)}
                                      if targets else None)
         described: dict[str, Any] = {
-            "name": self.name, "answers": alive and await self._answers(client), "version": version,
+            "name": self.name, "answers": alive is True and await self._answers(client), "version": version,
             "binary": python, "models_on_disk": on_disk, "models_loaded": sorted(loaded),
             "models_failed": failed,
             # By tag, why a build on disk is held back while the engine moves to a set that pins its
@@ -1428,7 +1466,7 @@ class PytorchFacts:
         """The server running with the plan of what is wanted and here — started where it is not,
         stopped where nothing is planned. The plan's digest, or None where nothing is planned."""
         plan = await asyncio.to_thread(self._plan)
-        record = self._current()
+        record = self._regained()
         if not plan["builds"]:
             if self.installer is None or not self.installer.starting:
                 await self._stop()
@@ -1529,22 +1567,17 @@ class PytorchFacts:
         return record
 
     async def _stop(self, *, forget: bool = True) -> None:
-        record = self._current()
+        record = self._regained()
         if record is None:
             return
-        pid = record["pid"]
-        own = self._own_process(record)
-        with _refusing(f"could not stop {PROGRAM} (process {pid})"):
-            if own is not None:
-                await host_platform.stop(pid, process=own, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
-            elif not record.get("stopped") and host_platform.alive(pid):
-                said = _is_our_server(pid, record)
-                if said is None:
-                    raise _refused(f"whether process {pid} is the {PROGRAM} it started could not be read now; it is not stopped")
-                if said:
-                    await host_platform.stop(pid, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
+        with _refusing(f"could not stop {PROGRAM} (process {record['pid']})"):
+            ended = await host_platform.end_recorded(record, _is_our_server, PROGRAM, process=self._own_process(record),
+                                                     grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
         if forget:
-            self._forget()
+            if ended:
+                self._forget()
+            else:
+                self._disown(record)
         else:
             self._process, self._confirmed = None, None
             with _refusing(f"could not record in {self._state_dir} that {PROGRAM} was stopped"):
@@ -1660,14 +1693,22 @@ class InstalledServer:
 
     def ours(self, *, fresh: bool = False) -> bool:
         record = self.engine._current()
-        return record is not None and self.engine._alive(record, fresh=fresh)
+        return record is not None and self.engine._alive(record, fresh=fresh) is True
+
+    def unread(self) -> bool:
+        record = self.engine._current()
+        return record is not None and self.engine._alive(record) is None
 
     def running_version(self) -> Optional[str]:
         record = self.engine._current()
         return record.get("version") if record is not None and self.engine._alive(record) else None
 
     async def foreign(self) -> bool:
-        return not self.ours() and await self.engine._answers(self.client)
+        """Something this agent did not start answers on the port — never its own server whose
+        process could not be looked at now, nor one it lost hold of, which is taken back (D391)."""
+        if self.ours() or self.unread() or not await self.engine._answers(self.client):
+            return False
+        return not self.ours() and not self.engine._take_back()
 
     def pool_environment(self) -> Optional[dict[str, str]]:
         return None

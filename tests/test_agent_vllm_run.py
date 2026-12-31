@@ -1414,3 +1414,44 @@ async def test_the_audio_check_asks_the_installed_versions_own_program(machine):
     await installer.want("latest", False)
     await installer.finished()
     assert engine._command() == str(installer.program(V1))
+
+
+async def test_a_vllm_misread_as_it_was_stopped_never_costs_the_new_version_its_try(machine, monkeypatch):
+    """D391: the stop read its processes as another's and left them running; the look after knew them, and
+    the new version was recorded as failed for the old one still running."""
+    machine.held = [CHAT]
+    machine.downloaded(CHAT)
+    installer = machine.installer()
+    await installer.want(V1, False)
+    await installer.finished()
+    await installer.want(V2, False)
+    await installer.finished()
+    server = installer.server
+    assert installer.record.running == V1 and server.ours(fresh=True) and installer.record.staged == V2
+    stop, misread = server.stop, [1, 1]
+
+    async def misreading():
+        with monkeypatch.context() as wrong:
+            if misread:
+                misread.pop()
+                wrong.setattr(server, "_is_ours", lambda pid, kind, record: False)
+            await stop()
+
+    monkeypatch.setattr(server, "stop", misreading)
+    await installer.want(V2, True)
+    await installer.finished()
+    record = installer.record
+    assert record.failed == {} and V2 in record.not_switched and record.running == V1 and server.ours(fresh=True)
+
+    misread.append(1)
+    await installer.want(V2, True)
+    await installer.finished()
+    assert record.failed == {} and record.running == V2 and server.running_version() == V2
+
+    # Marked stopped by a wrong look, and taken out of service: stopped for good.
+    with monkeypatch.context() as wrong:
+        wrong.setattr(server, "_is_ours", lambda pid, kind, record: False)
+        await stop()
+    assert any(host_platform.alive(pid) for pid, _ in server._launched())
+    await stop()
+    assert not any(host_platform.alive(pid) for pid, _ in server._launched())

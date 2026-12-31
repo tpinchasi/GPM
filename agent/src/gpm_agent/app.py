@@ -702,7 +702,7 @@ class EngineUnit:
         if installer is not None:
             # Something answering on the engine's port that this agent did not start: reported,
             # and left alone (D150).
-            described["foreign"] = bool(described.get("answers")) and not installer.server.ours()
+            described["foreign"] = bool(described.get("answers")) and await installer.server.foreign()
         if self.choice is not None:
             # Which engine an agent of `auto` chose, and every reason against vLLM (D161): the
             # pool publishes the host's engine from this, and holds nothing there until it is said.

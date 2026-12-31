@@ -202,12 +202,18 @@ class Machine:
 
     def stop_everything(self) -> None:
         for record in self.started():
+            # Only while the number is still this test's own fake: it may be another program's by now.
+            said = host_platform.command_line(record["pid"]) or b""
+            if str(self.root / "fake_whisper_server.py").encode() not in said:
+                continue
             try:
                 os.kill(record["pid"], signal.SIGKILL)
             except OSError:
                 pass
         for engine in self.engines:
             if engine._process is not None:
+                if engine._process.poll() is None:  # started, and not yet in the fake's list of starts
+                    host_platform.end_now(engine._process)
                 engine._process.wait(timeout=10)
 
 

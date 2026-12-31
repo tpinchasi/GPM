@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -58,6 +59,8 @@ from . import modelhub
 from . import platform as host_platform
 from .settings import loopback_engine_url_problem
 from .vllm_state import state_dir_for
+
+log = logging.getLogger("gpm_agent")
 
 #: The program whisper.cpp installs for serving, looked for on this agent's PATH when the owner
 #: has not named one.
@@ -401,6 +404,8 @@ class WhisperCppFacts:
         self._process: Optional[host_platform.Process] = None
         self._record: Optional[dict[str, Any]] = None
         self._record_read = False
+        #: The last record of a server that stopped reading as this agent's while it may still run (`_disown`).
+        self._disowned: Optional[dict[str, Any]] = None
         #: A process recorded before this agent started, found to be the server, and when —
         #: looked at again once that is more than `IDENTITY_TRUSTED_S` ago.
         self._confirmed: Optional[tuple[int, float]] = None
@@ -528,7 +533,10 @@ class WhisperCppFacts:
                 return None
             self._record_read = True
             if isinstance(record, dict) and isinstance(record.get("pid"), int):
-                self._record = record
+                if record.get("disowned"):
+                    self._disowned = record
+                else:
+                    self._record = record
         return self._record
 
     def _remember(self, record: dict[str, Any]) -> None:
@@ -536,24 +544,57 @@ class WhisperCppFacts:
         draft = target.with_name(target.name + ".new")
         draft.write_text(json.dumps(record, indent=2))
         draft.replace(target)
-        self._record, self._record_read = record, True
+        self._record, self._record_read, self._disowned = record, True, None
 
     def _forget(self) -> None:
         self._record, self._record_read, self._process, self._confirmed = None, True, None, None
+        self._disowned = None
         with _refusing(f"could not remove {PROGRAM}'s record from {self._state_dir}"):
             (self._state_dir / RECORD_FILE).unlink(missing_ok=True)
+
+    def _disown(self, record: dict[str, Any]) -> None:
+        """Hold a server no longer, and keep its record: its process runs and reads as another's,
+        which may be wrong, and it is then taken back (`_take_back`, D391)."""
+        with _refusing(f"could not record in {self._state_dir} that {PROGRAM} is not held"):
+            self._remember({**record, "disowned": True})
+        self._record, self._process, self._confirmed, self._disowned = None, None, None, self._record
+
+    def _take_back(self) -> bool:
+        """Where this agent holds no live server and its port is answered: hold again the server it
+        last started, if a process of this user runs exactly what was recorded for it
+        (`platform.taken_back`, D391). True once it is held; anything else on the port is left alone."""
+        record = self._current() or self._disowned
+        back = host_platform.taken_back(record)
+        if back is None:
+            return False
+        try:
+            self._remember(back)
+        except OSError:
+            self._record, self._disowned = back, None  # held all the same; written at its next change
+        self._process, self._confirmed = None, (back["pid"], time.monotonic())
+        log.info("took back the %s this agent started before: process %s", PROGRAM, back["pid"])
+        return True
+
+    def _regained(self) -> Optional[dict[str, Any]]:
+        """The record of the server this agent holds — taken back first, where it holds none that
+        runs (`_take_back`), so that one it lost hold of is kept or stopped as its own."""
+        record = self._current()
+        if (record is None or self._alive(record) is False) and self._take_back():
+            return self._current()
+        return record
 
     def _own_process(self, record: dict[str, Any]) -> Optional[host_platform.Process]:
         if self._process is not None and self._process.pid == record.get("pid"):
             return self._process
         return None
 
-    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> bool:
+    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> Optional[bool]:
         """Is the recorded server still running? Asked of the process itself when this agent
         started it; otherwise of the system, with its identity looked at again whenever the last
         look is more than a moment old, or `fresh` asks for a look now. A look that could not be
-        made is no answer: the last one stands, and is not kept any longer for it. A server the
-        installer stopped to start another version is not, whatever has its number since."""
+        made is no answer: the last one stands, and is not kept any longer for it — and where there is no last
+        one, as just after the agent restarts, the answer is None: not known, which is never taken
+        for stopped. A server the installer stopped to start another version is not, whatever has its number since."""
         if record.get("stopped"):
             return False
         own = self._own_process(record)
@@ -568,7 +609,7 @@ class WhisperCppFacts:
             return True
         said = _is_our_server(pid, record)
         if said is None:
-            return confirmed is not None
+            return True if confirmed is not None else None
         self._confirmed = (pid, time.monotonic()) if said else None
         return said
 
@@ -596,7 +637,8 @@ class WhisperCppFacts:
         """
         binary, version = self._program()
         record = self._current()
-        alive = record is not None and self._alive(record)
+        # None: its process is there and could not be looked at now — neither loaded nor failed.
+        alive = self._alive(record) if record is not None else False
         answers = await self._answers(client)
         return {
             "name": self.name,
@@ -608,7 +650,7 @@ class WhisperCppFacts:
             "models_loaded": [record["tag"]] if record is not None and alive and answers else [],
             "models_failed": (
                 {record["tag"]: self._why_stopped(record)}
-                if record is not None and not alive and not record.get("stopped") else {}
+                if record is not None and alive is False and not record.get("stopped") else {}
             ),
             # Whether it runs on a card, as the server said when it started: None until it has.
             "compute": (
@@ -674,7 +716,7 @@ class WhisperCppFacts:
                 if pinned:
                     await self._serve(client, build)
                     return
-                record = self._current()
+                record = self._regained()
                 if record is not None and record.get("tag") == build.tag:
                     await self._stop()
 
@@ -686,7 +728,7 @@ class WhisperCppFacts:
         installer stopped the server of, to start another version with it, is forgotten too once
         it leaves the set: the new version then has no file to start with, and is checked alone."""
         async with self._lock:
-            record = self._current()
+            record = self._regained()
             if record is not None and record.get("tag") not in tags:
                 with _refusing(f"{PROGRAM} could not be stopped"):
                     await self._stop()
@@ -696,7 +738,7 @@ class WhisperCppFacts:
         model_file = directory / build.file
         if not modelhub.is_complete(directory) or not model_file.is_file():
             raise _refused(f"{build.tag} is not on disk yet; it is fetched before it is served")
-        record = self._current()
+        record = self._regained()
         if record is not None and record.get("file") == str(model_file) and self._alive(record):
             # Already running this build: given the rest of its start window to answer, or, once
             # that has passed, a short grace — and started afresh only if it stays silent.
@@ -782,23 +824,17 @@ class WhisperCppFacts:
         next version is started with the same file; then empty its uploads. A process found only
         in the record is signalled only once its own command line, read now, says it is that
         server."""
-        record = self._current()
+        record = self._regained()
         if record is None:
             return
-        pid = record["pid"]
-        own = self._own_process(record)
-        with _refusing(f"could not stop {PROGRAM} (process {pid})"):
-            if own is not None:
-                await host_platform.stop(pid, process=own, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
-            elif not record.get("stopped") and host_platform.alive(pid):
-                said = _is_our_server(pid, record)
-                if said is None:
-                    # Neither signalled nor forgotten: asked again on the next attempt.
-                    raise _refused(f"whether process {pid} is the {PROGRAM} it started could not be read now; it is not stopped")
-                if said:
-                    await host_platform.stop(pid, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
+        with _refusing(f"could not stop {PROGRAM} (process {record['pid']})"):
+            ended = await host_platform.end_recorded(record, _is_our_server, PROGRAM, process=self._own_process(record),
+                                                     grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
         if forget:
-            self._forget()
+            if ended:
+                self._forget()
+            else:
+                self._disown(record)
         else:
             self._process, self._confirmed = None, None
             with _refusing(f"could not record in {self._state_dir} that {PROGRAM} was stopped"):
@@ -888,14 +924,22 @@ class InstalledServer:
 
     def ours(self, *, fresh: bool = False) -> bool:
         record = self.engine._current()
-        return record is not None and self.engine._alive(record, fresh=fresh)
+        return record is not None and self.engine._alive(record, fresh=fresh) is True
+
+    def unread(self) -> bool:
+        record = self.engine._current()
+        return record is not None and self.engine._alive(record) is None
 
     def running_version(self) -> Optional[str]:
         record = self.engine._current()
         return record.get("version") if record is not None and self.engine._alive(record) else None
 
     async def foreign(self) -> bool:
-        return not self.ours() and await self.engine._listening(self.client)
+        """Something this agent did not start answers on the port — never its own server whose
+        process could not be looked at now, nor one it lost hold of, which is taken back (D391)."""
+        if self.ours() or self.unread() or not await self.engine._listening(self.client):
+            return False
+        return not self.ours() and not self.engine._take_back()
 
     def pool_environment(self) -> Optional[dict[str, str]]:
         """None: none of the pool's numbers has a name for this server (`launch_environment`)."""
@@ -912,15 +956,17 @@ class InstalledServer:
 
         engine = self.engine
         async with engine._lock:
+            engine._regained()  # one it lost hold of is replaced, not started beside (D391)
             held = engine._held()
             if held is None:
                 return await self._check(program)
             build, model_file = held
             record = engine._current()
             try:
-                if record is not None and engine._alive(record):
+                if record is not None and engine._alive(record) is not False:
                     # Started meanwhile, from the version before, by a pass holding this build:
-                    # this start is the installer's, and replaces it.
+                    # this start is the installer's, and replaces it. One that cannot be looked at
+                    # now refuses the stop, saying so.
                     await engine._stop(forget=False)
                 if await engine._listening(self.client):
                     return self.foreign_reason
