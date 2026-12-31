@@ -789,7 +789,7 @@ async def test_a_rate_limited_pod_create_still_deletes_its_volume_once_allowed()
 
 async def test_a_pod_that_lands_away_from_its_volume_is_given_up_and_the_volume_with_it():
     api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId="EU-RO-1"))})
-    with pytest.raises(OfferGone, match="landed in EU-RO-1, not in US-KS-2"):
+    with pytest.raises(OfferGone, match="landed in 'EU-RO-1', not in US-KS-2"):
         await provider(api).create(await a_secure_offer(), with_volume(size_gb=40), None)
     calls = api.calls()
     assert calls.index(("DELETE", "/v2/pods/pod1")) < calls.index(("DELETE", "/v2/network-volumes/vol1"))
@@ -797,7 +797,7 @@ async def test_a_pod_that_lands_away_from_its_volume_is_given_up_and_the_volume_
 
 async def test_a_pod_landing_away_from_an_existing_volume_leaves_the_volume():
     api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId="EU-RO-1"))})
-    with pytest.raises(OfferGone, match="landed in EU-RO-1"):
+    with pytest.raises(OfferGone, match="landed in 'EU-RO-1'"):
         await provider(api).create(await a_secure_offer(), with_volume(volume_id="vol1", location="US-KS-2"), None)
     assert ("DELETE", "/v2/pods/pod1") in api.calls()
     assert not any(p.startswith("/v2/network-volumes") for _, p in api.calls()), "not this create's to delete"
@@ -1660,8 +1660,9 @@ async def test_a_pod_is_asked_for_in_the_countrys_data_centers_alone_and_says_wh
 
 async def test_a_pod_that_lands_in_another_country_is_destroyed_and_never_handed_back():
     api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId="EU-RO-1"))})
-    with pytest.raises(LandedElsewhere, match="landed in EU-RO-1, and its offer was for US"):
+    with pytest.raises(LandedElsewhere, match="landed in 'EU-RO-1', and its offer was for US") as gone:
         await quick(api).create(await an_offer_in(), SPEC, None)
+    assert (gone.value.instance.instance_id, gone.value.still_there) == ("pod1", False), "what it cost can be read"
     assert api.calls()[-1] == ("DELETE", "/v2/pods/pod1")
 
 
@@ -1680,16 +1681,36 @@ async def test_a_pod_that_never_says_where_it_is_is_destroyed():
     assert api.calls()[-1] == ("DELETE", "/v2/pods/pod1")
 
 
-async def test_a_pod_elsewhere_that_cannot_be_destroyed_says_so_and_is_no_gone_offer():
+async def test_a_place_no_data_center_is_named_like_is_quoted_and_cut():
+    odd = "EU-RO-1\n\x1b[31mERROR " + "x" * 5000
+    api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId=odd)),
+                 "GET_/v2/pods": httpx.Response(200, json={"pods": [pod(dataCenterId=odd)]})})
+    with pytest.raises(LandedElsewhere) as gone:
+        await quick(api).create(await an_offer_in(), SPEC, None)
+    assert "\n" not in str(gone.value) and "\x1b" not in str(gone.value) and len(str(gone.value)) < 300
+    (listed,) = await provider(api).list_instances("p/")
+    assert len(listed.location) <= 40 and listed.location.isprintable() and listed.country is None
+
+
+async def test_a_pod_elsewhere_that_cannot_be_destroyed_says_it_is_still_there():
     api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId="EU-RO-1")),
                  "DELETE_/v2/pods/pod1": problem(500, "no")})
-    with pytest.raises(ProviderUnavailable, match="could not be destroyed"):
+    with pytest.raises(LandedElsewhere, match="could not be destroyed") as gone:
         await quick(api).create(await an_offer_in(), SPEC, None)
+    assert gone.value.still_there and gone.value.instance.instance_id == "pod1"
+
+
+async def test_and_with_a_new_volume_that_cannot_be_deleted_either_it_still_says_so():
+    api = Api(**{"POST_/v2/pods": httpx.Response(201, json=pod(dataCenterId="EU-RO-1")),
+                 "DELETE_/v2/pods/pod1": problem(500, "no"), "DELETE_/v2/network-volumes/vol1": problem(500, "in use")})
+    with pytest.raises(LandedElsewhere, match="could not be deleted") as gone:
+        await quick(api).create(await an_offer_in(), with_volume(size_gb=20), None)
+    assert gone.value.still_there and gone.value.instance.instance_id == "pod1"
 
 
 async def test_a_volume_in_another_country_than_the_offer_is_never_followed():
     api = Api(**{"GET_/v2/network-volumes/vol1": httpx.Response(200, json=volume(dc="EU-RO-1"))})
-    with pytest.raises(OfferGone, match="offered in US, and volume vol1 is in EU-RO-1"):
+    with pytest.raises(OfferGone, match="offered in US, and volume vol1 is in 'EU-RO-1'"):
         await quick(api).create(await an_offer_in(), with_volume(volume_id="vol1"), None)
     assert ("POST", "/v2/pods") not in api.calls()
 

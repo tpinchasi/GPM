@@ -594,15 +594,19 @@ changes, its figures aside — not for a machine already on its way, nor with no
    place of the pool-wide ones; a machine wanted for no profile is held to the search in force.
    **Where a machine may be** (D392): `offer_policy.allowed_countries` or
    `offer_policy.excluded_countries`, not both, in ISO 3166-1 alpha-2 codes and the one group `EU`,
-   its member states; `UK` is read as `GB`. In YAML, Norway is written `"NO"`, in quotes. With either
+   its member states — not their territories with codes of their own (`RE`, `GP`, `MQ`, `GF` …), which
+   are named themselves; `UK` is read as `GB`. In YAML, Norway is written `"NO"`, in quotes. With either
    set, an offer whose provider does not say its country, or not in a form understood, is refused
    (reason `country`), so a provider that cannot say it for an offer rents nothing there. The
    supervisor checks it again after the strategy returns, before the bid; on the machine as created,
    by what its provider says of the machine itself — where the provider chose the machine and does
    not say where it is, that is a refusal; and each pass, by its status. A machine found elsewhere is
    destroyed (`country_refused`), and it, or its class where the provider sells classes, is not asked
-   for again for an hour at least. A change of the policy ends no running machine; a parked or outbid
-   one it no longer allows is released, not restarted or bid for. This is where a provider says a
+   for again for an hour at least by a search that limits countries — any other may still rent it. Its
+   start-up script may have run for the seconds before; no request ever reaches it, and what it cost is
+   charged to its lease (D323). A change of the policy ends no running machine; a parked or outbid
+   one it no longer allows is released, not restarted or bid for — a parked one whose country is not
+   known only once its provider has answered. This is where a provider says a
    machine is: the pool cannot verify it, and it settles nothing about a licence, a contract or a law.
    A bid that loses puts its machine aside for `avoid_lost_bid_minutes` and ends the round (D124);
    a create refused as gone that made an instance anyway (found under its label and destroyed)

@@ -142,6 +142,7 @@ _MIG_SLICE = re.compile(r"\sMIG\s")
 #: in no field of its own (D392), so it is read from the name, in these two forms alone — a country
 #: and a place in it, or a region and a country. Any other name says no country.
 _DATA_CENTER = re.compile(r"^([A-Z]+)-([A-Z]+)-\d+$")
+_PLACE_MAX = 40
 _DC_COUNTRIES = frozenset({"US", "CA"})
 _DC_REGIONS = frozenset({"EU", "EUR", "AP", "OC", "SEA"})
 #: RunPod runs the image as it is, and starts no SSH daemon of its own: the start-up script does.
@@ -185,6 +186,12 @@ def _data_center_country(name: Any) -> Optional[str]:
         return None
     first, second = found.groups()
     return first if first in _DC_COUNTRIES else country_code(second) if first in _DC_REGIONS else None
+
+
+def _place(name: Any) -> Optional[str]:
+    """A data center as the provider named it, kept to one short printable word: it is written to the
+    log, the events and the database."""
+    return "".join(c for c in str(name) if c.isprintable())[:_PLACE_MAX] or None if name else None
 
 
 def _stocked_by_country(row: dict[str, Any]) -> dict[Optional[str], list[str]]:
@@ -743,7 +750,7 @@ class RunPodProvider:
             if spec.volume is None:
                 pod = await self._create_pod(offer, spec, cloud, gpu_id, int(count), registry=registry)
                 return Instance(instance_id=str(pod["id"]), label=spec.label, machine_id=offer.machine_id, raw=pod,
-                                location=str(pod.get("dataCenterId") or "") or None,
+                                location=_place(pod.get("dataCenterId")),
                                 country=_data_center_country(pod.get("dataCenterId")))
             return await self._create_with_volume(offer, spec, cloud, gpu_id, int(count), registry=registry)
         except ProviderError:
@@ -802,7 +809,7 @@ class RunPodProvider:
             volume_id = volume.volume_id
             where = volume.location or await self._volume_location(volume_id)
             if offer.country is not None and _data_center_country(where) != offer.country:
-                raise OfferGone(f"{offer.hardware} was offered in {offer.country}, and volume {volume_id} is in {where}")
+                raise OfferGone(f"{offer.hardware} was offered in {offer.country}, and volume {volume_id} is in {_place(where)!r}")
             if offer.locations and where not in offer.locations:
                 # The catalog says this GPU is not free there now: a pod asked for would be
                 # refused, or placed elsewhere and given up — a rental for nothing.
@@ -825,7 +832,7 @@ class RunPodProvider:
             pod = await self._create_pod(offer, spec, cloud, gpu_id, count, network=(volume_id, volume.mount, where),
                                          registry=registry)
             pod_id = str(pod["id"])
-            landed = str(pod.get("dataCenterId") or "") or None
+            landed = _place(pod.get("dataCenterId"))
             if landed is None:
                 # Created with its volume mounted, which the API places only in the volume's data
                 # center; nothing contradicts that, but the answer did not confirm it either.
@@ -836,10 +843,10 @@ class RunPodProvider:
                     await self.destroy(Instance(pod_id, label=spec.label))
                 except ProviderError as exc:
                     raise ProviderUnavailable(
-                        f"pod {pod_id} landed in {landed}, not in {where} where volume {volume_id} is, "
+                        f"pod {pod_id} landed in {landed!r}, not in {where} where volume {volume_id} is, "
                         f"and could not be destroyed: {exc}"
                     ) from exc
-                raise OfferGone(f"{offer.hardware} landed in {landed}, not in {where} where volume {volume_id} is: "
+                raise OfferGone(f"{offer.hardware} landed in {landed!r}, not in {where} where volume {volume_id} is: "
                                 f"pod {pod_id} has been destroyed")
         except (Exception, asyncio.CancelledError) as exc:
             if made:
@@ -847,10 +854,12 @@ class RunPodProvider:
                 if left is not None:
                     log.error("volume %s, made for a pod that was not created, could not be deleted: %s",
                               volume_id, left)
+                    said = f"{exc}; and volume {volume_id}, made for it in {where}, could not be deleted: {left}"
+                    if isinstance(exc, LandedElsewhere):
+                        # Still what it is (D392): the pool must not ask for the like again at once.
+                        raise LandedElsewhere(said, instance=exc.instance, still_there=exc.still_there) from exc
                     if not isinstance(exc, asyncio.CancelledError):
-                        raise ProviderUnavailable(
-                            f"{exc}; and volume {volume_id}, made for it in {where}, could not be deleted: {left}"
-                        ) from exc
+                        raise ProviderUnavailable(said) from exc
             raise
         return Instance(instance_id=pod_id, label=spec.label, machine_id=offer.machine_id, raw=pod,
                         volume_id=volume_id, location=landed or where, country=_data_center_country(landed or where))
@@ -981,7 +990,7 @@ class RunPodProvider:
             country = _data_center_country(where)
             if country == offer.country:
                 return
-            said = f"landed in {where}" if where else "does not say which data center it is in"
+            said = f"landed in {_place(where)!r}" if where else "does not say which data center it is in"
             said += f", and its offer was for {offer.country}"
         except asyncio.CancelledError:
             try:
@@ -989,11 +998,13 @@ class RunPodProvider:
             except ProviderError as exc:
                 log.error("pod %s, given up while its data center was read, could not be destroyed: %s", pod_id, exc)
             raise
+        made = Instance(pod_id, label=label, machine_id=offer.machine_id, location=_place(where), country=country)
         try:
-            await self.destroy(Instance(pod_id, label=label))
+            await self.destroy(made)
         except ProviderError as exc:
-            raise ProviderUnavailable(f"pod {pod_id} {said}, and it could not be destroyed: {exc}") from exc
-        raise LandedElsewhere(f"{offer.hardware}: pod {pod_id} {said}: it has been destroyed")
+            raise LandedElsewhere(f"{offer.hardware}: pod {pod_id} {said}: it is still there, as it could not be "
+                                  f"destroyed: {exc}", instance=made, still_there=True) from exc
+        raise LandedElsewhere(f"{offer.hardware}: pod {pod_id} {said}: it has been destroyed", instance=made)
 
     async def _after_unclear(self, label: str, cause: ProviderError) -> ProviderError:
         """After a create whose outcome is not known: end whatever the label names, then report
@@ -1053,7 +1064,7 @@ class RunPodProvider:
             self._remember(entry)
             found.append(Instance(instance_id=str(entry.get("id")), label=label,
                                   machine_id=self._machine_of(entry), raw=entry,
-                                  location=str(entry.get("dataCenterId") or "") or None,
+                                  location=_place(entry.get("dataCenterId")),
                                   country=_data_center_country(entry.get("dataCenterId"))))
         return found
 

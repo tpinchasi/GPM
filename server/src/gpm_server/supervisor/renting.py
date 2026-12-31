@@ -1161,6 +1161,8 @@ class Fleet:
         #: Machines that just failed to start or to download, and until when they are skipped.
         #: In memory only: a restart forgets, which costs at most one more try.
         self.avoided: dict[str, tuple[float, str]] = {}
+        #: The same, passed over only by a search that limits countries: placed elsewhere (D392).
+        self.misplaced: dict[str, tuple[float, str]] = {}
         self._value_avoids_restored = False
         #: Models whose build the directory has not measured, from the last size worked out: the
         #: disk check and the download cost leave them out, and the preview says so (D108).
@@ -4468,7 +4470,7 @@ class Fleet:
             "provider_errors": ({n: self.searching[n].error for n in asked_now
                                  if n in self.searching and self.searching[n].error} if search and not problem else {}),
             # Machines skipped for now because they just failed, and why.
-            "avoided": self.avoided_now(),
+            "avoided": self.avoided_now(policy.limits_countries),
             "best": accepted,
             # What the next host would be bought for takes this much disk, from its builds' sizes;
             # a build the directory has not measured is named rather than counted as nothing.
@@ -4596,21 +4598,26 @@ class Fleet:
         host.when_ready = when_ready
         return host
 
-    def avoid(self, machine_id: str, why: str, minutes: Optional[float] = None) -> None:
+    def avoid(self, machine_id: str, why: str, minutes: Optional[float] = None, for_countries: bool = False) -> None:
         """Do not bid on this machine again for a while. Without this the best-ranked offer —
-        the machine that just failed — is simply rented again (seen live: four times running)."""
+        the machine that just failed — is simply rented again (seen live: four times running).
+        `for_countries`: only by a search that limits countries (D392)."""
         minutes = self.rented.teardown.avoid_failed_machine_minutes if minutes is None else minutes
         if minutes <= 0:
             return
         until = time.time() + minutes * 60
-        self.avoided[machine_id] = (until, why)
+        (self.misplaced if for_countries else self.avoided)[machine_id] = (until, why)
         self.events.record(
             "machine_avoided",
-            f"machine {machine_id} {why}; not bidding on it for {minutes:g} minutes",
-            numbers={"machine": machine_id, "minutes": minutes, "avoid_until": until, "why": why},
+            f"machine {machine_id} {why}; not bidding on it for {minutes:g} minutes"
+            + (", where the search limits countries" if for_countries else ""),
+            numbers={"machine": machine_id, "minutes": minutes, "avoid_until": until, "why": why,
+                     **({"for_countries": True} if for_countries else {})},
         )
 
-    def avoided_now(self) -> dict[str, str]:
+    def avoided_now(self, limits_countries: bool = False) -> dict[str, str]:
+        """The machines not bid on now, each with why; with `limits_countries`, also those a search
+        that limits countries passes over (D392)."""
         now = time.time()
         if not self._value_avoids_restored:
             # Read back after a restart: a machine given up for bad value would be bought straight
@@ -4625,9 +4632,11 @@ class Fleet:
                 numbers = event["numbers"] or {}
                 until, machine = numbers.get("avoid_until"), numbers.get("machine")
                 if isinstance(until, (int, float)) and isinstance(machine, str) and until > now:
-                    self.avoided.setdefault(machine, (until, str(numbers.get("why") or "avoided before a restart")))
+                    (self.misplaced if numbers.get("for_countries") else self.avoided).setdefault(
+                        machine, (until, str(numbers.get("why") or "avoided before a restart")))
         self.avoided = {m: (until, why) for m, (until, why) in self.avoided.items() if until > now}
-        skipped = {m: why for m, (_, why) in self.avoided.items()}
+        self.misplaced = {m: (until, why) for m, (until, why) in self.misplaced.items() if until > now}
+        skipped = {m: why for m, (_, why) in {**(self.misplaced if limits_countries else {}), **self.avoided}.items()}
         # A machine this pool already rents still appears in the interruptible listing — its
         # GPU is "available" to anyone who outbids the tenant, and the tenant is us. Bidding on
         # it either fails or evicts our own host at a higher price (seen live: both).
@@ -4639,7 +4648,7 @@ class Fleet:
         return skipped
 
     def _policy_with_avoided(self, policy: OfferPolicy) -> OfferPolicy:
-        skipped = self.avoided_now()
+        skipped = self.avoided_now(policy.limits_countries)
         if not skipped:
             return policy
         return policy.model_copy(update={"avoid_machines": sorted(set(policy.avoid_machines) | set(skipped))})
@@ -5521,6 +5530,19 @@ class Fleet:
             # workload's own kind, as its rental asks — not the pool's mode, which only the shared
             # lease follows. Its own listing alone is asked: the machine is found nowhere else.
             held_to = self.policy_of_host(host)
+            if host.offer.country is None and held_to.limits_countries:
+                # Never said, or rented before it was kept: its provider is asked now, and only what it
+                # answers decides (D392) — an answer that fails to come releases nothing.
+                try:
+                    now_said = await self.provider_for(host).status(host.instance)
+                except ProviderError as exc:
+                    self.events.record("park_restart_refused", f"{host.host_id} stays parked: its search limits "
+                                       f"countries, and its provider could not be asked where it is: {exc}",
+                                       host_id=host.host_id, lease_id=lease.lease_id)
+                    continue
+                if now_said.state == InstanceState.GONE:
+                    continue  # the next pass finds it gone
+                host.offer = dataclasses.replace(host.offer, country=now_said.country)
             elsewhere = country_refusal(host.offer.country, held_to)
             if elsewhere is not None:
                 # Its search no longer allows where it is (D392), so nothing would restart it: kept, it
@@ -7640,6 +7662,13 @@ class Fleet:
                     lease_id=lease.lease_id,
                 )
                 self.last_refusal = f"the bid on {offer.machine_id} did not take: {exc}"
+                if isinstance(exc, LandedElsewhere):
+                    # The provider placed it where the search does not allow (D392). The same create may
+                    # be placed there again, each one billed, so it is not asked for a while — said
+                    # first, whatever becomes of the machine — and what this one cost is its lease's.
+                    self._avoid_misplaced(offer.machine_id)
+                    if exc.instance is not None:
+                        self.await_charges(offer.connection, exc.instance, host_id, lease.lease_id)
                 # A bid is not failed until nothing is running under its label. Bidding on the
                 # next offer while a machine from this one bills is how one lease ends up
                 # paying for three hosts (D43) — so this is checked here, in the pool, and not
@@ -7648,18 +7677,14 @@ class Fleet:
                 if not await self._left_nothing_behind(instance_spec.label, lease, offer.connection, stray):
                     return None
                 machines_are_machines = getattr(self.provider_for(offer).capabilities, "machine_ids_are_machines", True)
-                if stray and not isinstance(exc, BidLost) and machines_are_machines:
+                if stray and not isinstance(exc, (BidLost, LandedElsewhere)) and machines_are_machines:
                     # Refused, yet a machine was made and billing (the D43 pattern, from a provider
                     # that says "gone" rather than "lost"): the same create would do it again. Not
                     # where an id names a class of machine (a GPU type in a cloud): that would bar the
                     # whole class, and those plug-ins give up a misplaced instance themselves.
                     self.avoid(offer.machine_id, "refused a create yet made an instance")
                 if isinstance(exc, LandedElsewhere):
-                    # The provider placed it where the search does not allow, and it is gone (D392).
-                    # The same create may be placed there again, each one billed: not asked for a
-                    # while, and this round stops here.
-                    self._avoid_misplaced(offer.machine_id)
-                    return None
+                    return None  # avoided above; this round stops here
                 if isinstance(exc, BidLost):
                     # Lost: someone holds the machine above the listed least bid, and the same bid
                     # loses again. Avoided for a while, and this round stops here — firing the next
@@ -7752,23 +7777,26 @@ class Fleet:
         return None
 
     def _avoid_misplaced(self, machine_id: str) -> None:
-        """Not asked for again for an hour at least, whatever the operator's own figure: each such
-        machine is billed for the moment it lives (D392)."""
+        """Not asked for again for an hour at least by a search that limits countries, whatever the
+        operator's own figure: each such machine is billed for the moment it lives (D392). Any other
+        search may still rent it: it may be a whole class of machine, and nothing is wrong with it."""
         self.avoid(machine_id, "was placed in a country its search does not allow",
-                   minutes=max(self.rented.teardown.avoid_failed_machine_minutes, 60.0))
+                   minutes=max(self.rented.teardown.avoid_failed_machine_minutes, 60.0), for_countries=True)
 
     async def _landed_where_allowed(self, instance: Instance, offer: Offer, policy: OfferPolicy, host_id: str,
                                     lease: Lease) -> bool:
         """Is the machine just created in a country its search allows (D392)? As its provider says
         of the machine itself; where it does not say, a single listed machine is where its listing
         said, and one the provider placed by itself is not taken on its offer's word. Otherwise it is
-        destroyed at once, before anything runs on it for the pool."""
+        destroyed at once, and never a host of the pool's: no request reaches it, though its start-up
+        script may have run for the seconds before."""
         landed = instance.country
         if landed is None and getattr(self.provider_for(offer).capabilities, "machine_ids_are_machines", True):
             landed = offer.country
         elsewhere = country_refusal(landed, policy)
         if elsewhere is None:
             return True
+        self._avoid_misplaced(offer.machine_id)
         ended = await self._destroy_instance(instance, elsewhere, offer.connection)
         self.last_refusal = f"the machine rented on {offer.machine_id} landed elsewhere — {elsewhere}"
         self.events.record(
@@ -7779,9 +7807,7 @@ class Fleet:
                      "instance": instance.instance_id},
             lease_id=lease.lease_id,
         )
-        self._avoid_misplaced(offer.machine_id)
-        if ended:
-            self.await_charges(offer.connection, instance, host_id, lease.lease_id)  # what it cost, once posted
+        self.await_charges(offer.connection, instance, host_id, lease.lease_id)  # what it cost, once posted
         return False
 
     # --- a new host's models without the hub (D116) ---

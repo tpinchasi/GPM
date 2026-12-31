@@ -785,6 +785,7 @@ def _policy_changes(old: OfferPolicy, new: OfferPolicy, held: Sequence[RentedNow
     — one profile's (D393). What loosens is typed again, whichever way it came about."""
     changes: list[Change] = []
     whose = f" for machines of profile {profile}" if profile is not None else ""
+    also = "; a workload created naming the profile, by a provisioning key too, is held to it as well" if profile else ""
     for field, what, unit in _CEILINGS:
         old_cap, new_cap = getattr(old, field), getattr(new, field)
         if (old_cap == new_cap or (field == "max_all_in_hourly" and not both_set_up)
@@ -802,7 +803,7 @@ def _policy_changes(old: OfferPolicy, new: OfferPolicy, held: Sequence[RentedNow
                     )
                     detail += f"; {names} already costs more, and keeps its bid until it is re-bid"
         changes.append(Change(
-            f"{field}_{'raised' if loosened else 'lowered'}", detail,
+            f"{field}_{'raised' if loosened else 'lowered'}", detail + also,
             requires_retype=("none" if new_cap is None else f"{new_cap:.3f}") if loosened else None,
         ))
     if (both_set_up and old.min_disk_gb != new.min_disk_gb and (fields is None or "min_disk_gb" in fields)):
@@ -819,7 +820,7 @@ def _policy_changes(old: OfferPolicy, new: OfferPolicy, held: Sequence[RentedNow
         changes.append(Change(
             f"countries_{'widened' if loosened else 'narrowed'}",
             f"machines{f' of profile {profile}' if profile is not None else ''} are rented {_countries_said(new)}, where "
-            f"they were rented {_countries_said(old)}; it applies to hosts rented from now on",
+            f"they were rented {_countries_said(old)}; it applies to hosts rented from now on{also}",
             requires_retype="countries" if loosened else None,
         ))
     return changes

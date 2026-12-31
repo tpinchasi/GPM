@@ -45,7 +45,16 @@ class OfferGone(ProviderError):
 
 class LandedElsewhere(OfferGone):
     """The provider placed the machine in another country than its offer said, or does not say where
-    (D392), and the plug-in has destroyed it. The pool does not ask for the like again for a while."""
+    (D392), and the plug-in has destroyed it — or, `still_there`, could not: the pool ends it by its
+    label, as anything a failed create leaves. The pool does not ask for the like again for a while.
+
+    `instance` is the machine that was made: what it cost is read and charged to its lease (D323)."""
+
+    def __init__(self, message: str, response: Any = None, instance: Optional["Instance"] = None,
+                 still_there: bool = False):
+        super().__init__(message, response)
+        self.instance = instance
+        self.still_there = still_there
 
 
 def answer_of(response: Any, quiet: Any = None) -> Any:

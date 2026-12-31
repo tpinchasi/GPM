@@ -18,7 +18,9 @@
   ceiling, the hourly burn cap or the maximum rented hosts; raising or removing the offer
   policy's two price ceilings (`max_all_in_hourly`, `max_download_per_gb`), for the pool or for one
   profile's machines (D393); or switching on `allow_insecure`, requires typing the new value again.
-  Letting machines be rented in a country refused before (D392) requires typing `countries`.
+  Letting machines be rented in a country refused before (D392) requires typing `countries`. One
+  typed value confirms the whole change; a raw `PUT /pool/config` shows no plan and asks for none of
+  these.
 - **Nothing is applied blind.** Save runs validate → **plan** → apply: the console shows what
   the change will cause right now ("host X's bid is above the new ceiling → it will be drained
   and released") before the operator commits. **A plan is complete by construction**: what it

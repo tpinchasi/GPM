@@ -607,3 +607,13 @@ async def test_a_machine_is_created_in_the_offers_one_location_and_says_its_coun
     offer = next(o for o in await p.search_offers(SPOT) if o.machine_id.startswith("FIN-01:1H100"))
     instance = await p.create(offer, spec(), None)
     assert instance.country == "FI" and api.bodies("POST", "/v1/instances")[0]["location_code"] == "FIN-01"
+
+
+async def test_a_machine_asked_after_before_any_search_still_says_its_country():
+    """After a restart: the locations are read for it, not taken for unsaid."""
+    row = {"id": "i-1", "status": "running", "location": "FIN-01", "instance_type": "1H100", "description": "p/x"}
+    p = provider(Api(**{"GET /v1/locations": LOCATIONS, "GET /v1/instances/i-1": row, "GET /v1/instances": [row]}))
+    assert (await p.status(Instance("i-1"))).country == "FI"
+    again = provider(Api(**{"GET /v1/locations": LOCATIONS, "GET /v1/instances": [row]}))
+    (listed,) = await again.list_instances("p/")
+    assert listed.country == "FI"

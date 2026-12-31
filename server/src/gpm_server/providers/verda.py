@@ -430,6 +430,14 @@ class VerdaProvider:
                            if row.get("code") and (country := country_code(row.get("country_code")))}
         self._countries_until = now + self.locations_cache_s
 
+    async def _country_at(self, location: Any) -> Optional[str]:
+        """The country of a machine's own location (D392). The locations are read where this one is not
+        known yet: after a restart a machine is asked after before any market is searched."""
+        code = str(location or "")
+        if code and code not in self._countries:
+            await self._read_countries()
+        return self._countries.get(code)
+
     async def search_offers(self, query: OfferQuery) -> list[Offer]:
         """One offer per instance type, location and kind that can be rented now.
 
@@ -709,7 +717,7 @@ class VerdaProvider:
             location = str(entry.get("location") or "") or None
             machine = f"{location}:{entry['instance_type']}" if location and entry.get("instance_type") else None
             found.append(Instance(instance_id=str(entry.get("id")), label=label, machine_id=machine, raw=entry,
-                                  location=location, country=self._countries.get(location or "")))
+                                  location=location, country=await self._country_at(location)))
         await self._tidy(label_prefix, found)
         return found
 
@@ -766,7 +774,7 @@ class VerdaProvider:
             # Not read from `startup_script_id`: whether a running instance still names its script
             # is not known, and a False here ends the host (D65). Unverified until a live check.
             startup_material=None,
-            country=self._countries.get(str(entry.get("location") or entry.get("location_code") or "")),
+            country=await self._country_at(entry.get("location") or entry.get("location_code")),
         )
 
     async def connection(self, instance: Instance) -> ConnectionInfo:

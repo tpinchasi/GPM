@@ -530,13 +530,18 @@ rented:
   for every machine bought as the profile — the shared lease's, and a workload's created naming it —
   in what the provider is asked, what is refused and why, the disk rented, the bid, a re-bid, a
   restart from a park and a spot price that moves; the rest are inherited, and every other machine
-  is held to the pool-wide policy. Naming either country list replaces both of the pool's. What the
+  is held to the pool-wide policy. **A limit stated only on a profile does not bind its models**: a
+  workload for the same model naming another profile, or none, is held to the pool-wide policy, so a
+  limit that must always hold belongs in `offer_policy`. **A provisioning grant limits dollars, not
+  an hourly price**: raising a profile's ceiling raises what every key granted its models can rent
+  at. Naming either country list replaces both of the pool's. What the
   profile's builds need still raises the least card memory and disk. The pool's hourly burn, host,
   daily and lease caps bound its machines as any; the worst case shown is counted at the highest
   ceiling any profile states, which is also the most a lease may be given as its own. The file
   refuses values for a profile not defined, an entry that states none, a ceiling or a disk taken
   away, and values no machine could pass with those inherited, over every saved search. Raising a
-  profile's ceiling, or widening its countries, is loosening and confirmed as the pool-wide one is.
+  profile's ceiling, or widening its countries, is loosening and confirmed as the pool-wide one is;
+  the plan says it reaches workloads created naming the profile.
   The console's Profiles tab shows them; its save keeps them for the profiles still there. They are
   edited in the file.
 - **Every build of a profile is one its engine fetches as written** (D211; the owner's choice,
