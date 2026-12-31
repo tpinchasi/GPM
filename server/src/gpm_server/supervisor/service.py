@@ -2157,20 +2157,14 @@ class Supervisor:
                     self.fleet.recover_per_card(host)
                 continue
 
-            if host.agent is None:
+            if host.agent is None and not self.fleet.agent_lost(host):
                 # Only now: an engine that answers is proof the image is up and its filesystem
                 # is usable. SSH answers long before that — seen live, a host rented at 12:01:13
                 # had spent all three of its attempts by 12:01:47, concluding "no python3" from
                 # an image that had not finished starting, and so ran without an agent for its
                 # whole life. The install is still never allowed to fail the preparation, and
                 # the model download carries on regardless (D63).
-                now = time.time()
-                if not host.set_aside or host.agent_tried_at is None or now - host.agent_tried_at >= self.AGENT_SPACING_S:
-                    if host.set_aside:
-                        host.agent_tried_at = now  # it serves without one meanwhile (D395): no hurry
-                    await self.fleet.install_agent(host)
-                if self.fleet.awaiting_hub_answer(host):
-                    continue  # its agent goes on once the hub has said (D395): nothing is judged without it
+                await self.fleet.install_agent(host)
                 await self.fleet.ask_agent(host)
             if host.engine_seen_at is None:
                 host.engine_seen_at = time.time()  # it has started; "stuck starting" is over
@@ -2245,6 +2239,11 @@ class Supervisor:
                             host_id=host.host_id, lease_id=host.lease_id,
                         )
                 host.state = "ready"
+                host.agent_silent = 0
+                if self.fleet.token_try_wanted(host) and host_id not in self._preparing:
+                    # It serves on without a build that needs the hub's token (D395); off the pass.
+                    self._preparing[host_id] = asyncio.create_task(self._give_hub_token(host_id, host),
+                                                                   name=f"hub-token:{host_id}")
                 continue
             host.mark_preparing()
             # A host the pool created is the pool's to configure (spec §1.2): pull the set
@@ -2354,6 +2353,18 @@ class Supervisor:
                 self._prepare_rented(host_id, client), name=f"prepare:{host_id}"
             )
 
+    async def _give_hub_token(self, host_id: str, host: Any) -> None:
+        try:
+            await self.fleet.give_hub_token_late(host)
+        except Exception:  # noqa: BLE001 - recorded; tried again in its turn
+            log.exception("giving %s's agent the hub's token failed", host_id)
+        finally:
+            self._preparing.pop(host_id, None)
+
+    #: How many preparations in a row an agent may leave unanswered, each asking several times,
+    #: before the machine is prepared, and judged, as one without an agent.
+    AGENT_SILENCES = 3
+
     async def _prepare_rented(self, host_id: str, client: httpx.AsyncClient) -> None:
         assert self.fleet is not None
         host = self.fleet.hosts.get(host_id)
@@ -2371,6 +2382,7 @@ class Supervisor:
             # loaded as its own download finishes (D57). Without one, the pool does it the way
             # it always has, over the engine's own API.
             through_agent = await self.fleet.load_model_set_through_agent(host)
+            host.agent_silent = host.agent_silent + 1 if through_agent is None and host.agent is not None else 0
             if through_agent is False:
                 errors = [
                     f"{model.get('tag')}: {model.get('error')}"
@@ -2380,7 +2392,7 @@ class Supervisor:
                 if errors and await self.fleet.give_hub_token_late(host, refused=True):
                     return  # a repository gated since it was asked about: fetched with the token now (D395)
                 if errors:
-                    if host.token_tries >= self.config.rented.agent_attempts:
+                    if host.token_tries >= self.config.rented.agent_attempts and not self.fleet.serving(host):
                         errors.append(str((host.hub_token or {}).get("why")))  # why it has no token (D395)
                     # Only now: a machine recovered above did nothing wrong, and its history says so.
                     if not host.released:
@@ -2398,15 +2410,14 @@ class Supervisor:
             if through_agent:
                 return
             engine = self.engine_for(host)
-            if self.fleet.prepared_by_agent(host):
+            needs_agent = engine.loads_by_restart or self.fleet.weights_through_agent(host)
+            if needs_agent or (self.fleet.prepared_by_agent(host)
+                               and (host.agent is None or host.agent_silent < self.AGENT_SILENCES)):
                 # Nothing but the agent can fetch for this engine (D90): its own API has no pull.
                 # An agent not answering yet is waited for; one the pool has stopped trying to
-                # install means this host can never serve, and is given up saying why — or, serving
-                # already, keeps serving what it holds (D395).
-                if self.fleet.agent_never_coming(host) and self.fleet.serving(host):
-                    self.fleet.set_builds_aside(host, self.fleet.builds_wanted(host) - host.resident,
-                                                f"no agent could be installed ({host.agent_detail or 'it was not said why'})")
-                elif self.fleet.agent_never_coming(host):
+                # install means this host can never serve, and is given up saying why. One that
+                # stays silent where the engine answers for itself is not waited for past a few tries.
+                if self.fleet.agent_never_coming(host):
                     said = (f"no agent could be installed ({host.agent_detail or 'it was not said why'}), and "
                             "nothing else can fetch this engine's models")
                     await self.fleet.destroy(host, said, failed_preparing=said)
@@ -2537,7 +2548,9 @@ class Supervisor:
         bought_for = (set(getattr(host, "models", None) or ()) if not builds and self.fleet is not None
                       and self.fleet.one_model_per_host else set())
         published = {}
-        set_aside = getattr(host, "set_aside", None) or {}  # what it cannot be given (D395)
+        # What it does without (D395): never offered there, nor a model it holds no build of.
+        set_aside = self.fleet.set_aside(host) if self.fleet is not None else {}
+        models_aside = self.fleet.models_aside(host) if set_aside else frozenset()
         for name, group in variants.items():
             if builds:
                 if name not in builds:
@@ -2549,8 +2562,9 @@ class Supervisor:
                 )
             elif bought_for and name not in bought_for:
                 continue
-            if set_aside and not (group := tuple(v for v in group if v.tag not in set_aside)):
+            if name in models_aside:
                 continue
+            group = tuple(v for v in group if v.tag not in set_aside)
             published[name] = tuple((v.tag, v.runtime_class, v.enforces_schema) for v in group)
         return published
 

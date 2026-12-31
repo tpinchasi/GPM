@@ -920,17 +920,41 @@ changes, its figures aside — not for a machine already on its way, nor with no
    (`agent.hub_token`). A machine given none that later needs it — its builds changed, or its agent
    could not fetch one and the hub, asked again then, says it is gated now — has its agent put on
    again with the token; where the hub still says anyone can read it, the machine is given up with
-   the agent's words. That is tried `rented.agent_attempts` times, 30 s apart, counted apart from a
-   first install's. A try that did not stop the agent there (no SSH, a copy that failed) leaves it
-   working; one that did leaves a machine without an agent, given one as any is. **A machine that
-   serves is never given up for it**: with every try failed, or while it has no agent, the build is
-   set aside there — not offered on it, not held against its readiness — and it serves what it last
-   held, for as long as its server answers. Said as `build_unavailable`, and in its detail (`agent.set_aside`: build → why),
-   until an agent is put on. A machine still preparing is given up in words. `prepare_failed`,
-   which counts against the machine in its history, is recorded only where it was not recovered so.
+   the agent's words. Where the
+   hub does not answer that question and the machine was refused a file (`401`, `403`), the earlier
+   answer is dropped and the token placed, as where the hub never said. A try that did not stop
+   the agent there (no SSH, a copy that failed) leaves it working. A machine still preparing has
+   `rented.agent_attempts` tries, 30 s apart, and is then given up in words. `prepare_failed`, which
+   counts against the machine in its history, is recorded only where it was not recovered so.
+
+   **A machine that serves is not given up for want of the token.** The builds it does not hold and
+   cannot fetch without it — and, while a try has left it without an agent, any it does not hold —
+   are *set aside* there: not held against its readiness, not offered on it, shown with the reason in
+   its detail (`set_aside`) and said once each as `build_unavailable`. What is set aside is worked out
+   at each look from what the machine holds and what the hub last said, so a build that arrived, whose
+   repository was opened to anyone, or that is no longer the machine's leaves it by itself. Tries to
+   put the agent on again go on for as long as it serves: `rented.agent_attempts` of them 30 s apart,
+   then one every 10 minutes. *Serves* means that it holds a build the catalog still lists for one of its
+   models; with none, it is as one still preparing.
+
+   A model whose build is set aside, no other build of it held, is **not served there** wherever the pool
+   counts: a request for it is told that no machine serves it and asks for one (D315), and a
+   workload's group is not ready by that machine. During the first tries it counts as on its way;
+   once they are spent the machine counts for none of its lease's workers, so another may be
+   rented under the lease's own caps, and it is the first to go once it is surplus. The new
+   machine is given the token as its agent goes on, so it serves the model.
+
+   **A supervisor that restarts loses** what the machine was last seen to hold, its agent's key and
+   the count of tries. Its agent is put on afresh, without the token where the machine served before: its
+   agent says first what is left to fetch, and only then is the token given, if one of those needs it.
+   Until that agent answers, a machine only its agent can speak for (ONNX, `pytorch`) is out of
+   routing; if none can be put on, it is given up, whatever it serves.
+
    An engine whose builds only an agent can prepare (vLLM, ONNX, `pytorch`, a container's weights) is
-   never prepared over its own API: its agent is waited for, or the machine given up once the
-   agent's attempts are spent. An adopted machine's agent is put on afresh, and decided about afresh.
+   not prepared over its own API while an agent may still come. The wait ends with the machine given
+   up: once `rented.agent_attempts` installs failed, or — SSH not getting through is not an attempt —
+   at `max_preparing_minutes`. An ONNX or `pytorch` machine whose installed agent stops answering is
+   given up after three preparations in a row it left unanswered, about a minute.
    vLLM's builds are fetched without a token on a rented machine, as before.
 
    **A profile split across cards searches for whole groups of them (D114).** With

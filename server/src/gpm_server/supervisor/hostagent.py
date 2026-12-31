@@ -206,5 +206,9 @@ async def install(
 
 
 def push_command(path: str) -> str:
-    """The far side of a file copy: one shell command reading the file from its input."""
-    return f"mkdir -p {shlex.quote(REMOTE_DIR)} && cat > {shlex.quote(path)} && chmod 600 {shlex.quote(path)}"
+    """The far side of a file copy: one shell command reading the file from its input. Written beside
+    it, readable by its owner alone, and moved into place whole: an agent running there reads its own
+    archive as it goes, and a copy cut short would leave it none."""
+    into, coming = shlex.quote(path), shlex.quote(f"{path}.new")
+    return (f"mkdir -p {shlex.quote(REMOTE_DIR)} && (umask 077; cat > {coming}) && chmod 600 {coming} "
+            f"&& mv -f {coming} {into}")

@@ -252,7 +252,23 @@ class HubAccess:
             task.cancel()
         self._queue.clear()
 
+    def doubt(self, wanted: Iterable[Repository], *, before: float) -> None:
+        """Rely no more on what was kept of these before then: not known, until the hub says."""
+        old = [r for r in wanted if r in self.known and self.known[r][1] < before]
+        for repository in old:
+            del self.known[repository]
+            self.failed.setdefault(repository, ("it refused a file, and did not say why", time.time()))
+        if old:
+            self._save()
+
     # --- deciding ---
+
+    def not_public(self, wanted: Iterable[Repository]) -> tuple[list[str], list[str]]:
+        """Of these, those known to be gated or private, in words, and those nothing is known of.
+        Asks nothing."""
+        wanted = list(wanted)
+        return ([f"{r[0]} ({self.known[r][0]})" for r in wanted if r in self.known and self.known[r][0] != PUBLIC],
+                [r[0] for r in wanted if r not in self.known])
 
     def token_need(self, wanted: Sequence[Repository]) -> TokenNeed:
         """Whether a machine that fetches these needs the token, from what is kept — asking
@@ -260,8 +276,7 @@ class HubAccess:
         private; else, not yet known (`needed` None) while one never answered is being asked, for
         `MACHINE_WAIT_S` at most; else needed where the hub did not say of one — withheld then, a private file would waste a machine
         already paid for; else not."""
-        closed = [f"{repo} ({self.known[repo, revision][0]})" for repo, revision in wanted
-                  if (repo, revision) in self.known and self.known[repo, revision][0] != PUBLIC]
+        closed, _ = self.not_public(wanted)
         self.ask(wanted)
         if closed:
             return TokenNeed(True, f"to fetch from {', '.join(closed)}", tuple(closed))

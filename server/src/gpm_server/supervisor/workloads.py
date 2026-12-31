@@ -946,7 +946,7 @@ class Workloads:
             if host.state.value == "ready" and model in self.config.models_held_by(host.config) and host.serves(model):
                 return True
         return any(
-            h.state == "ready" and model in self.fleet.models_of(h) for h in self.fleet.hosts_of(None)
+            h.state == "ready" and model in self.fleet.models_served(h) for h in self.fleet.hosts_of(None)
         ) if self.fleet is not None else False
 
     def full(self) -> Optional[str]:
@@ -1405,7 +1405,7 @@ class Workloads:
                 self._ending(workload, f"its lease closed ({lease.closed_reason if lease else 'gone'})")
                 continue
             ready_groups = [g for g in workload.groups
-                            if any(h.state == "ready" for h in hosts if g.holds(h.models))]
+                            if any(h.state == "ready" and not self.fleet.models_aside(h) for h in hosts if g.holds(h.models))]
             if (switched.get(workload.name) or {}).get("serving") in ("local", "fixed"):
                 ready_groups = list(workload.groups)  # served on the operator's machines by a rule (5b)
             if workload.state == "preparing" and len(ready_groups) == len(workload.groups):
@@ -1465,7 +1465,7 @@ class Workloads:
             hosts = self.fleet.hosts_of(workload.name) if self.fleet is not None else []
             for group in workload.groups:
                 mine = [h for h in hosts if group.holds(h.models)]
-                held = [h for h in mine if h.state == "ready"]
+                held = [h for h in mine if h.state == "ready" and not self.fleet.models_aside(h)]
                 base = [h for h in held if not h.burst]
                 if len(base) < group.hosts_at_start:
                     reason = "replacement" if "replacement" in plan.during else None
@@ -1608,6 +1608,7 @@ class Workloads:
         kind = target.split(":", 1)[1] if target else workload.kind
         for group in workload.groups:
             ready = [h for h in hosts if group.holds(h.models) and h.state == "ready" and not h.burst
+                     and not self.fleet.models_aside(h)
                      and kind_matches(kind, getattr(h, "interruptible", False))]
             if len(ready) < group.hosts_at_start:
                 return False
@@ -1660,7 +1661,7 @@ class Workloads:
         armed = sorted(context["armed"].get(workload.name, frozenset()))
         gaps = {m: g for (w, m), g in context["gaps"].items() if w == workload.name and now < g[1]}
         planned = sum(g.hosts_at_start for g in workload.groups)
-        base_ready = len([h for h in hosts if h.state == "ready" and not h.burst])
+        base_ready = len([h for h in hosts if h.state == "ready" and not h.burst and not self.fleet.models_aside(h)])
         served_on = switch.get("serving") or (plan.steady if plan.steady != "rented" else None)
         cover = [s.name for s in plan.until_ready]
         cap = plan.max_min if plan.max_min is not None else None
@@ -1801,7 +1802,7 @@ class Workloads:
                 "meets_target": (math_.p95(mine) <= target.latency_s) if mine else None,
                 "cap_per_host": workload.cap(target.model),
             }
-        ready_models = {m for h in hosts if h.state == "ready" for m in h.models}
+        ready_models = {m for h in hosts if h.state == "ready" for m in self.fleet.models_served(h)}
         borrowing_models = [
             m for m in workload.models
             if workload.state == "preparing" and (workload.plan or {}).get("may_borrow", True)

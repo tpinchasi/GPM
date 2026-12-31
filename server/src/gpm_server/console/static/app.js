@@ -277,7 +277,8 @@ function hostPanel(d) {
 
   // One row per model the host must hold, with its state from everything the pool knows
   // (D105): downloading with its bar, on disk, loading, loaded, failed with the reason.
-  const MODEL_PILL = { loaded: "ok", loading: "warn", "on disk": "warn", downloading: "warn", failed: "bad", "not here yet": "bad" };
+  const MODEL_PILL = { loaded: "ok", loading: "warn", "on disk": "warn", downloading: "warn", failed: "bad", "not here yet": "bad",
+    "set aside": "warn" };
   const modelRows = (d.models || []).map((m) => el("tr", {},
     el("td", { class: "mono" }, m.tag),
     el("td", {}, pill(m.state, MODEL_PILL[m.state] || "warn")),

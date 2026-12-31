@@ -2322,7 +2322,8 @@ agent, with the same closed verbs, and **the pool still dials**.
   alone, and starts it with the host's own `python3` on the host's loopback. A host with no
   interpreter gets no agent, and joins without one. Nothing secret goes into the
   start-up script, which a provider stores and can read. The pool reaches the agent through a
-  second forward on the SSH connection it already holds (stage 4).
+  second forward on the SSH connection it already holds (stage 4). Each file is written beside its
+  place and moved into it whole, so an agent running there never reads its archive half copied.
 - **The one secret it may carry: the hub's read-only token** (D184), only where one of the host's
   builds — an ONNX file, a `pytorch` build, a container build's weights (D208) — is fetched from a
   repository that is gated or private (D395; how the pool knows, supervisor §6) — copied on that SSH connection's input as an owner-only
