@@ -1014,7 +1014,8 @@ changes, its figures aside — not for a machine already on its way, nor with no
    /api/models/<repo>/revision/<revision>`; redirects only on the hub's own host): its file listing
    says nothing, since the hub answers a gated repository's to anyone and refuses the files. A `401`
    or `403` is a repository that needs it. Asked in the background for every build rented machines
-   may fetch, at the pool's pace for the hub, only while a read token is saved; kept in the database;
+   may fetch, at the pool's pace for the hub, only while a read token is saved (without one, only of those last said
+   to be closed); kept in the database;
    asked again after 6 hours, a question that failed after 15 minutes. The last answer stands while the hub cannot be
    asked; where it never answered, the token **is** placed and the event says why, since a private
    file refused would waste a machine already paid for. An agent whose machine waits for a first
@@ -1039,7 +1040,14 @@ changes, its figures aside — not for a machine already on its way, nor with no
    repository was opened to anyone, or that is no longer the machine's leaves it by itself. Tries to
    put the agent on again go on for as long as it serves: `rented.agent_attempts` of them 30 s apart,
    then one every 10 minutes. *Serves* means that it holds a build the catalog still lists for one of its
-   models; with none, it is as one still preparing.
+   models; with none, it is as one still preparing. A token given and refused still ends it, as before
+   D395: a machine whose agent has the token, and is refused a file all the same, is given up with the
+   agent's words, whatever it serves.
+
+   What it holds is what its engine, or its agent for it, **last said**. An agent that does not answer has
+   not said that it holds nothing: the machine is out of routing meanwhile, but what is set aside
+   there stays so, and it is not asked for those builds. One that answers that it holds none has lost them,
+   and is as one still preparing. One silent for good is given up as below.
 
    A model whose build is set aside, no other build of it held, is **not served there** wherever the pool
    counts: a request for it is told that no machine serves it and asks for one (D315), and a
@@ -1047,6 +1055,17 @@ changes, its figures aside — not for a machine already on its way, nor with no
    once they are spent the machine counts for none of its lease's workers, so another may be
    rented under the lease's own caps, and it is the first to go once it is surplus. The new
    machine is given the token as its agent goes on, so it serves the model.
+
+   **With no read token saved, and a repository known to be gated or private**, there is no try to wait
+   for: a machine short of such a build counts so at once, and **no machine is rented to hold it**, under
+   any lease — it would be refused the file and given up. No market is asked; the refusal names the
+   repository and says that no token is saved (`rent_refused`, the plan and the market preview's
+   `no_hub_token`, a workload's plan `refused`). Another profile holding the model without that build is
+   bought instead where there is one. Requests for a model no machine can be rented for are answered `no_lease` with
+   the same words, not `machine_starting`: the supervisor publishes those models (`pool_meta`), and
+   the router reads them with the leases. Saving a token ends it at the next pass; so does the hub, asked
+   again every 6 hours about those repositories alone, saying that one was opened. A repository nothing
+   is known of refuses nothing.
 
    **A supervisor that restarts loses** what the machine was last seen to hold, its agent's key and
    the count of tries. Its agent is put on afresh, without the token where the machine served before: its

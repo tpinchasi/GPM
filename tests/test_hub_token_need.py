@@ -421,9 +421,9 @@ FAILURES = pytest.mark.parametrize("failing", [
     ids=["no ssh", "not copied", "stopped", "stopped, then no ssh"])
 
 
-def serving_and_to_be_given_a_closed_build(pool, monkeypatch):
+def serving_and_to_be_given_a_closed_build(pool, monkeypatch, agent=ClosedWithoutToken):
     """A machine that serves one build anyone can read, and is now to hold a gated one too."""
-    agent = ClosedWithoutToken(pool.rentable["market-1"].fake)
+    agent = agent(pool.rentable["market-1"].fake)
     hub = Hub(**{"owner__pets-classifier": OPEN, "owner__closed": {"gated": "auto", "private": False}})
     rented = Rented(pool, monkeypatch, hub, agent)
     agent.given = rented.given
@@ -472,6 +472,130 @@ def test_a_serving_machine_whose_every_try_fails_serves_on_without_the_build(onn
     with onnx_pool.client() as client:
         answer = client.post("/v1/predict", json={"model": CLASSIFIER, "inputs": {"image": "aGk="}})
     assert answer.status_code == 200, answer.text
+
+
+class ClosedSaidLater(ClosedWithoutToken):
+    """...and says so on the second ask only: at the first, the closed build is still on its way."""
+
+    holds = 0
+
+    def answer(self, request):
+        answer = super().answer(request)
+        if not request.url.path.endswith("/models") or CLOSED not in json.loads(request.content)["tags"]:
+            return answer
+        self.holds += 1
+        if self.holds % 2 == 0:
+            return answer
+        said = answer.json()
+        for model in said["models"]:
+            model.pop("error", None)
+        return httpx.Response(200, json=said)
+
+
+def facts_missed(rented, times):
+    """The next `times` asks for the agent's facts are not answered; everything else is."""
+    left, working = [times], rented.agent.transport
+
+    async def answer(request):
+        if request.url.path.endswith("/facts") and left[0]:
+            left[0] -= 1
+            raise httpx.ReadTimeout("nothing came", request=request)
+        return await working.handle_async_request(request)
+
+    rented.fleet._agent_transport = httpx.MockTransport(answer)
+    return left
+
+
+def published(rented):
+    return next(r for r in rented.pool.supervisor.table.all() if r.host_id == rented.host.host_id)
+
+
+@pytest.mark.parametrize("agent", [ClosedWithoutToken, ClosedSaidLater], ids=["error at once", "error on the second hold"])
+@pytest.mark.parametrize("missed", [1, 2, 3])
+def test_a_few_missed_answers_do_not_end_a_machine_with_a_build_set_aside(onnx_pool, monkeypatch, agent, missed):
+    rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch, agent)
+    host, fleet = rented.host, rented.fleet
+    rented.failures = [no_ssh() for _ in range(30)]
+    hold_the_closed_build_too(rented, monkeypatch)
+    rented.passes(8)
+    assert host.token_tries == 3 and rented.ready()
+    left = facts_missed(rented, missed)
+    onnx_pool.reprobe()
+    assert host.state == "preparing" and not host.resident, "not routed to while its agent says nothing, as before"
+    assert published(rented).state == "preparing" and not published(rented).resident
+    assert set(fleet.set_aside(host)) == {CLOSED} and fleet.serving(host), "what it was last said to hold stands"
+    rented.passes(10)
+    assert left == [0] and rented.host is host and host.state == "ready" and host.resident == {ONNX_FILE}
+    assert set(fleet.set_aside(host)) == {CLOSED} and TOKEN not in rented.given
+    assert not rented.events("prepare_failed") and not rented.events("released")
+
+
+def test_a_build_last_said_to_be_on_disk_is_not_set_aside_while_the_agent_is_not_heard(onnx_pool, monkeypatch):
+    class OnDisk(ClosedWithoutToken):
+        def answer(self, request):
+            answer = super().answer(request)
+            if not request.url.path.endswith("/facts"):
+                return answer
+            said = answer.json()
+            said["engine"]["models_on_disk"] = [{"tag": ONNX_FILE}, {"tag": CLOSED}]
+            return httpx.Response(200, json=said)
+
+    rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch, OnDisk)
+    host, fleet = rented.host, rented.fleet
+    onnx_pool.loop.run(fleet.ask_agent(host))
+    host.agent_models = None
+    monkeypatch.setattr(fleet, "tags_for", lambda _host: frozenset({ONNX_FILE, CLOSED}))
+    facts_missed(rented, 1)
+    onnx_pool.loop.run(fleet.ask_agent(host))
+    assert host.agent_facts is None and fleet.to_fetch(host) == [] and not fleet.set_aside(host)
+
+
+def test_a_machine_whose_agent_answers_that_it_holds_nothing_is_not_serving(onnx_pool, monkeypatch):
+    """Said, not missed: it is as one still preparing, and asked for all its builds."""
+    rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch)
+    host, fleet = rented.host, rented.fleet
+    rented.failures = [no_ssh() for _ in range(30)]
+    hold_the_closed_build_too(rented, monkeypatch)
+    rented.passes(8)
+    assert set(fleet.set_aside(host)) == {CLOSED}
+    rented.agent.loaded = []
+    onnx_pool.reprobe()
+    assert not fleet.serving(host) and not fleet.set_aside(host)
+    rented.wait(lambda: host.released)
+    assert CLOSED in rented.events("prepare_failed")[0]["summary"]
+
+
+def test_a_machine_with_a_build_set_aside_whose_agent_is_silent_for_good_is_given_up(onnx_pool, monkeypatch):
+    rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch)
+    host = rented.host
+    rented.failures = [no_ssh() for _ in range(30)]
+    hold_the_closed_build_too(rented, monkeypatch)
+    rented.passes(8)
+    assert set(rented.fleet.set_aside(host)) == {CLOSED}
+
+    async def silent(request):
+        raise httpx.ConnectError("nothing answers", request=request)
+
+    rented.fleet._agent_transport = httpx.MockTransport(silent)
+    rented.wait(lambda: host.agent_silent >= 2 or host.released)
+    assert not host.released, "waited for first"
+    rented.wait(lambda: host.released, seconds=10)
+
+
+def test_an_agent_stopped_just_after_it_was_not_heard_leaves_its_machine_serving(onnx_pool, monkeypatch):
+    """Its server runs on and answers: what it held when the agent last said stands."""
+    rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch)
+    host = rented.host
+    facts_missed(rented, 1)
+    onnx_pool.reprobe()
+    assert not host.resident
+    rented.failures = [did_not_start()] + [no_ssh() for _ in range(30)]
+    host.state, rented.fleet.TOKEN_SPACING_S = "preparing", 0.0
+    hold_the_closed_build_too(rented, monkeypatch)
+    onnx_pool.loop.run(rented.fleet.give_hub_token_late(host))
+    assert host.agent is None
+    rented.wait(rented.ready)
+    assert rented.host is host and host.resident == {ONNX_FILE}
 
 
 def test_a_machine_that_holds_nothing_the_catalog_lists_any_more_is_not_kept_for_what_it_held(onnx_pool, monkeypatch):
@@ -760,12 +884,90 @@ def test_the_counts_leave_out_a_model_set_aside(two_machines):
     lease = fleet.leases.open_leases()[0]
     assert fleet.unserved_asked() == [OTHER]
     assert fleet.decision_for_model(lease, OTHER).rent, "its workers are not all the lease's"
+    host.state = "preparing"  # its agent was not heard for a moment: it comes back without it
+    assert fleet.decision_for_model(lease, OTHER).rent
+    host.state = "ready"
     assert fleet.shared_demand(lease, 0, 0.0).rented_workers == 0
     assert fleet.alone_serving(host) == [CLASSIFIER]
     host.token_tries = 1
     assert "already on its way" in fleet.decision_for_model(lease, OTHER).reasons[0]
     assert fleet.shared_demand(lease, 0, 0.0).rented_workers == 2, "while the first tries are made"
     assert not two.pool.supervisor.workloads._shared_serves(OTHER)
+
+
+def test_with_no_token_saved_a_gated_model_is_neither_on_its_way_nor_rented_for(two_machines):
+    """No try will be made for it: nothing is said to be starting, and no machine is bought that would
+    be refused the file too. A token saved then is given at once."""
+    two = two_machines
+    fleet, token = two.fleet, [None]
+    fleet.hub_read_token = lambda: token[0]
+    host = with_a_model_set_aside(two, own_workers(two) + 2)
+    two.failing = False
+    for _ in range(6):
+        two.pool.reprobe()
+        time.sleep(0.05)
+    assert two.live == [host] and host.state == "ready" and host.token_tries == 0
+    assert fleet.models_aside(host) == {OTHER} and fleet.short_of_a_model(host) and fleet.workers_counted([host]) == 0
+    events = two.pool.supervisor.events
+    (said,) = events.recent(50, kind="build_unavailable")
+    assert "owner/closed (gated), and no read-only hub token is saved" in said["summary"]
+    (refused,) = events.recent(50, kind="rent_refused")
+    assert "owner/closed (gated)" in refused["summary"] and refused["numbers"]["no_hub_token"] == [CLASSIFIER, OTHER]
+    two.pool.loop.run(two.pool.state.registry.refresh())
+    answer = two.ask(OTHER)
+    assert answer.status_code == 503 and answer.json()["reason"] == "no_lease", answer.text
+    for detail in (answer.json()["detail"], two.pool.state.no_lease_for(CLOSED, may_use_hosted=False)):
+        assert "owner/closed (gated), and no read-only hub token is saved" in detail and "starting" not in detail
+    assert two.ask(CLASSIFIER).status_code == 200
+
+    # A clip job, or a request from before, may still ask for it: the plan says why nothing comes.
+    fleet.only_rented, fleet.asked_unserved = frozenset({CLASSIFIER, OTHER}), {OTHER: (1, 0)}
+    (step,) = fleet._plan_for_unserved(fleet.leases.open_leases()[0])
+    assert step["would_rent"] is False and "no read-only hub token is saved" in step["no_hub_token"]
+
+    token[0] = TOKEN
+    two.wait(lambda: two.ask(OTHER).status_code == 200)
+    assert two.live == [host] and len(fleet.hosts) == 1 and two.given[two.on(host)] == [None, TOKEN]
+
+
+def test_with_no_token_saved_nothing_is_rented_for_a_gated_build_until_it_is_opened(onnx_pool, monkeypatch):
+    rented = Rented(onnx_pool, monkeypatch, Hub(**{"owner__pets-classifier": OPEN}))
+    fleet, sup = rented.fleet, onnx_pool.supervisor
+    fleet.hub_read_token = lambda: None
+    fleet.hub_access.known[REPO, "main"] = (GATED, time.time())
+    fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+    rented.passes(5)
+    assert not fleet.hosts and not rented.hub.asked and list(hub_access.read_not_rented(sup.db)) == [CLASSIFIER]
+    assert len(rented.events("rent_refused")) == 1, "once, not on every pass"
+    fleet.hub_access.known[REPO, "main"] = (GATED, time.time() - hub_access.ASK_AGAIN_S - 1)
+    rented.wait(rented.ready)
+    assert rented.given == [None] and hub_access.read_not_rented(sup.db) == {}
+
+
+def test_what_no_machine_could_fetch_is_refused_only_where_it_is_known(onnx_pool, monkeypatch):
+    rented = Rented(onnx_pool, monkeypatch, Hub())
+    fleet, known = rented.fleet, rented.fleet.hub_access.known
+    fleet.hub_read_token = lambda: None
+    assert fleet.hub_token_refusal([CLASSIFIER]) is None, "nothing is known of it"
+    known[REPO, "main"] = (PUBLIC, time.time())
+    assert fleet.hub_token_refusal([CLASSIFIER]) is None
+    known[REPO, "main"] = (PRIVATE, time.time())
+    assert f"{REPO} (private or absent)" in fleet.hub_token_refusal([CLASSIFIER])
+    monkeypatch.setattr(fleet, "engine_name_for", lambda _builds=None: "vllm")
+    assert fleet.hub_token_refusal([CLASSIFIER], {CLASSIFIER: ONNX_FILE}) is None, "its engine is never given one"
+    monkeypatch.undo()
+    fleet.hub_read_token = lambda: TOKEN
+    assert fleet.hub_token_refusal([CLASSIFIER]) is None and fleet.models_no_machine_can_fetch() == {}
+
+
+def test_a_machine_of_one_model_is_bought_for_another_than_the_one_no_machine_can_fetch(two_machines, monkeypatch):
+    two = two_machines
+    fleet = two.fleet
+    fleet.hub_read_token = lambda: None
+    monkeypatch.setattr(type(fleet), "one_model_per_host", property(lambda _: True))
+    assert fleet.models_for_new_host() == (CLASSIFIER,)
+    fleet.hub_access.known[REPO, "main"] = (GATED, time.time())
+    assert fleet.models_for_new_host() == (OTHER,)
 
 
 def gated_while_it_prepares(pool, monkeypatch):
@@ -857,8 +1059,8 @@ def test_a_machine_given_up_while_its_agent_is_put_on_again_keeps_no_forward(onn
 
 def taken_back(host):
     """As a supervisor that restarted finds it: its agent's key is gone, and nothing is known of it yet."""
-    host.agent = host.agent_facts = host.agent_models = host.hub_token = None
-    host.resident = frozenset()
+    host.agent = host.agent_facts = host.last_facts = host.agent_models = host.hub_token = None
+    host.resident = host.last_held = frozenset()
 
 
 def test_a_machine_taken_back_with_nothing_left_to_fetch_is_not_given_the_token(onnx_pool, monkeypatch):

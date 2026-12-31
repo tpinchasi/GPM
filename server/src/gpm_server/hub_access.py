@@ -60,6 +60,8 @@ MOST_REDIRECTS = 3
 MOST_KEPT = 500
 #: Where the answers are kept, in `pool_meta`.
 META_KEY = "hub_access"
+#: ...and the models no machine is rented for while no read token is saved, for the router.
+NOT_RENTED_KEY = "hub_access_not_rented"
 #: How the hub is reached where nothing else is said: the network. The test suite puts one
 #: here that reaches nothing.
 default_transport: Optional[httpx.AsyncBaseTransport] = None
@@ -96,6 +98,21 @@ def repositories(config: Any, tags: Iterable[str], engine: Optional[str] = None)
                 for weights in build.repositories():
                     found[weights.hub, getattr(weights, "revision", None) or MAIN] = None
     return list(found)
+
+
+def publish_not_rented(db: Any, said: dict[str, str]) -> None:
+    """The models no machine is rented for while no read token is saved, each with why: what the
+    router answers a request for one with."""
+    db.execute("INSERT OR REPLACE INTO pool_meta (key, value) VALUES (?, ?)", (NOT_RENTED_KEY, json.dumps(said)))
+
+
+def read_not_rented(db: Any) -> dict[str, str]:
+    rows = db.query("SELECT value FROM pool_meta WHERE key = ?", (NOT_RENTED_KEY,))
+    try:
+        said = json.loads(rows[0]["value"]) if rows else {}
+    except ValueError:
+        return {}
+    return {str(model): str(why) for model, why in said.items()} if isinstance(said, dict) else {}
 
 
 def read_answer(status: int, body: bytes) -> Optional[str]:

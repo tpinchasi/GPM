@@ -478,9 +478,13 @@ class RouterState:
         rentable = self._rented_for_shared is not None and (
             model in self._rented_for_shared
             or any(m in self._rented_for_shared for m in self._models_of_tag.get(model, ())))
-        if rentable and lease_open:
-            return None
         held = f"no host that may serve this request holds {model!r}"
+        if rentable and lease_open:
+            named = {model} if model in self.config.catalog else self._models_of_tag.get(model) or {model}
+            why = [self.registry.not_rented.get(name) for name in sorted(named)]
+            if None in why:
+                return None
+            return f"{held}, and {why[0]}. Waiting cannot help until an operator does"
         if rentable:
             return (f"{held}; only a machine the pool rents could, and no lease that may rent is open. "
                     "Waiting cannot help until an operator opens one")

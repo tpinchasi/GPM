@@ -157,8 +157,9 @@ async def install(
     hub_lines = f"HF_TOKEN={shlex.quote(hub_token)}\nexport HF_TOKEN\n" if hub_token else ""
     if hub_endpoint:
         hub_lines += f"HF_ENDPOINT={shlex.quote(hub_endpoint)}\nexport HF_ENDPOINT\n"
+    # An earlier agent's token goes first, and what a copy of it cut short left beside it (D395).
     code, output = await reached(run(
-        f"mkdir -p {REMOTE_DIR} && chmod 700 {REMOTE_DIR} && rm -f {SETTINGS}{'' if hub_lines else ' ' + HUB_ENV} && "
+        f"mkdir -p {REMOTE_DIR} && chmod 700 {REMOTE_DIR} && rm -f {SETTINGS} {HUB_ENV} {HUB_ENV}.new && "
         f"python3 {ARCHIVE} -c {SETTINGS} init "
         f"--host 127.0.0.1 --port {agent_port} "
         # Which engine this machine runs (D93): the agent holds models and reads settings in

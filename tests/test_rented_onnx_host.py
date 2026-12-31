@@ -179,6 +179,7 @@ def test_the_hub_token_goes_to_the_machine_as_an_owner_only_file_never_on_a_comm
     assert data.decode() == f"HF_TOKEN={TOKEN}\nexport HF_TOKEN\n"
     assert "chmod 600" in hostagent.push_command(hostagent.HUB_ENV)
     assert all(TOKEN not in command for command in ran), "never on a command line the machine could list"
+    assert f"{hostagent.HUB_ENV} {hostagent.HUB_ENV}.new &&" in next(c for c in ran if " init " in c), "before a new copy too"
     serve = next(c for c in ran if " serve " in c)
     assert serve.index(f". {hostagent.HUB_ENV};") < serve.index("setsid nohup python3")
 
@@ -190,7 +191,8 @@ def test_the_hub_token_goes_to_the_machine_as_an_owner_only_file_never_on_a_comm
     assert [path for path, _ in pushed] == [hostagent.ARCHIVE]
     assert all(f". {hostagent.HUB_ENV}" not in command for command in ran)
     init = next(c for c in ran if " init " in c)
-    assert f"rm -f {hostagent.SETTINGS} {hostagent.HUB_ENV} &&" in init, "one an earlier agent was given goes (D395)"
+    gone = f"rm -f {hostagent.SETTINGS} {hostagent.HUB_ENV} {hostagent.HUB_ENV}.new &&"
+    assert gone in init, "one an earlier agent was given goes, and what a copy cut short left of it (D395)"
 
     ran, pushed = install_with(None, "https://hub.example")
     (data,) = [data for path, data in pushed if path == hostagent.HUB_ENV]

@@ -236,6 +236,8 @@ class RentedHost:
     #: prepared the way it always was (D63).
     agent: Optional[hostagent.RentedAgent] = None
     agent_facts: Optional[dict] = None
+    #: The same, kept while the agent does not answer: what is on its disk is still there.
+    last_facts: Optional[dict] = None
     agent_models: Optional[dict] = None
     #: Whether its agent was given the hub's read-only token, `{"given": bool, "why": words}` (D395)
     #: — None where it fetches nothing from the hub that may need one, or has no agent yet.
@@ -338,6 +340,9 @@ class RentedHost:
     idle_since: Optional[float] = None
     released: bool = False
     resident: frozenset[str] = frozenset()
+    #: What it held the last time its engine, or its agent for it, said: `resident` is emptied while
+    #: that agent does not answer, and not answering is not holding nothing (D395).
+    last_held: frozenset[str] = frozenset()
     #: When this host's engine first answered. None means it has never started — which is
     #: what "stuck scheduling" looks like from here.
     engine_seen_at: Optional[float] = None
@@ -3270,10 +3275,11 @@ class Fleet:
         """Is a machine of this profile one no machine is rented as: its builds' size not known
         (D301), no accelerator platform left to search for it on (D303), or its image one that
         failed on a rented machine (D331), or every image it could start from one known not to load a
-        build's architecture (D366)?"""
+        build's architecture (D366), or a build of it one no machine could fetch (D395)?"""
         return (self._profile_cannot_be_sized(name, builds)
                 or self.no_platform_refusal(tuple(builds), dict(builds), profile=name) is not None
                 or self.failed_image_refusal(tuple(builds), builds) is not None
+                or self.hub_token_refusal(tuple(builds), builds) is not None
                 or self.architecture_refusal(tuple(builds), builds, profile=name) is not None)
 
     #: How long a given-up host's profile is held for its replacement (D211): long enough for the
@@ -3338,8 +3344,10 @@ class Fleet:
         candidates = self.rented_models
         if not self.one_model_per_host or not candidates:
             return tuple(candidates)
-        # Passed over while another can be rented: one whose renting stopped (D313).
-        candidates = [name for name in candidates if not self._models_stopped((name,))] or candidates
+        # Passed over while another can be rented: one whose renting stopped (D313), or whose build no
+        # machine could fetch (D395).
+        candidates = [name for name in candidates if not self._models_stopped((name,))
+                      and self.hub_token_refusal((name,)) is None] or candidates
 
         serving: dict[str, int] = {name: 0 for name in candidates}
         for host in self.hosts_of(None):
@@ -3836,15 +3844,48 @@ class Fleet:
     def _held_hub_token(self) -> Optional[str]:
         return self.hub_read_token() if self.hub_read_token is not None else None
 
+    def _closed_without_token(self, tags: Iterable[str], engine: str) -> list[str]:
+        """The repositories of these builds known to be gated or private, in words, while the pool
+        holds no read token for them: no rented machine can fetch them, however often it is tried."""
+        if engine not in hub_access.GIVEN_TOKEN or self._held_hub_token() is not None:
+            return []
+        return self.hub_access.not_public(hub_access.repositories(self.config, tags, engine))[0]
+
+    def hub_token_refusal(self, models: Sequence[str], builds: Optional[Mapping[str, str]] = None) -> Optional[str]:
+        """Why no machine is rented to hold these builds, where one is fetched from a repository known
+        to be gated or private and no read token is saved (D395) — or None. Said before any market is
+        asked: the machine would be refused the file, and given up. One nothing is known of never refuses."""
+        if self._held_hub_token() is not None:
+            return None
+        tags = self.builds_of(models, dict(builds) if builds else None).values()
+        closed = self._closed_without_token(tags, self.engine_name_for(builds))
+        if not closed:
+            return None
+        return (f"no machine is rented for {', '.join(models)}: it would fetch from {', '.join(closed)}, and no "
+                "read-only hub token is saved — save one that may read it (Models → Model hub tokens)")
+
+    def models_no_machine_can_fetch(self) -> dict[str, str]:
+        """The shared workload's models no machine is rented for while no read token is saved, each
+        with why (D395): published, so that a request for one is not told a machine is starting."""
+        if self._held_hub_token() is not None or not self.hub_access.not_public(self.hub_access.known)[0]:
+            return {}
+        said = {}
+        for model in self.rented_models:
+            profile, holds = self.machine_for_model(model)
+            why = self.hub_token_refusal(holds, self.rented.model_profiles[profile] if profile is not None else None)
+            if why is not None:
+                said[model] = why
+        return said
+
     def to_fetch(self, host: RentedHost) -> Optional[list[str]]:
-        """This machine's builds that are not on it, as far as its agent has said — all of them on one
+        """This machine's builds that are not on it, as far as its agent last said — all of them on one
         that never served and has not said — or None where it is not known: one that served before,
         whose agent, put on afresh after a restart of the supervisor, has not said yet."""
         wanted = self.tags_for(host)
-        engine = (host.agent_facts or {}).get("engine")
+        engine = (host.last_facts or {}).get("engine")
         listed = engine.get("models_on_disk") if isinstance(engine, dict) else None
         reported = (host.agent_models or {}).get("models")
-        there = set(host.resident)
+        there = set(host.last_held)
         there |= {m.get("tag") for m in listed or [] if isinstance(m, dict)} if isinstance(listed, list) else set()
         there |= {m.get("tag") for m in reported or [] if isinstance(m, dict) and m.get("on_disk")}
         left = sorted(wanted - there)
@@ -3866,14 +3907,15 @@ class Fleet:
 
     def ask_hub_access(self) -> None:
         """Start asking the hub about the repositories rented machines may fetch, where no recent
-        answer is kept — before a machine waits for one. Nothing is asked where the pool holds no
-        token to decide about."""
-        if self._held_hub_token() is None:
-            return
+        answer is kept — before a machine waits for one. Where the pool holds no token to decide
+        about, only of those last said to be closed: one opened since is rented for again."""
         tags = {*self.required_tags, *self.workload_builds()}
         for host in self.hosts.values():
             tags |= self.tags_for(host)
-        self.hub_access.ask(hub_access.repositories(self.config, tags))
+        wanted = hub_access.repositories(self.config, tags)
+        if self._held_hub_token() is None:
+            wanted = [repository for repository in wanted if self.hub_access.not_public([repository])[0]]
+        self.hub_access.ask(wanted)
 
     #: How long between tries to put an agent on again with the hub's token (D395): the first
     #: `rented.agent_attempts`, and those after them, which a machine that serves is given for as long as it runs.
@@ -3924,20 +3966,24 @@ class Fleet:
         if stopped:
             host.agent = None  # gone, or its key is: another is put on
         if serving:
-            aside = self.set_aside(host)
-            if new := sorted(set(aside) - host.aside_said):
-                host.aside_said |= set(new)
-                self.events.record(
-                    "build_unavailable",
-                    f"{host.host_id} keeps serving what it holds, without {', '.join(new)}: {aside[new[0]]}",
-                    numbers={"tags": new}, host_id=host.host_id, lease_id=host.lease_id,
-                )
+            self._say_set_aside(host)
             return host.agent is None or (refused and self._failed_only_what_is_aside(host))
         if stopped or host.token_tries < self.rented.agent_attempts:
             return True
         host.hub_token = {"given": False, "why": "its agent could not be put on again with the hub's token"
                                                  + (f", {need.why}" if need is not None else "") + f": {host.token_failed}"}
         return False
+
+    def _say_set_aside(self, host: RentedHost) -> None:
+        """What this machine serves without, and why: once for each build."""
+        aside = self.set_aside(host)
+        if new := sorted(set(aside) - host.aside_said):
+            host.aside_said |= set(new)
+            self.events.record(
+                "build_unavailable",
+                f"{host.host_id} keeps serving what it holds, without {', '.join(new)}: {aside[new[0]]}",
+                numbers={"tags": new}, host_id=host.host_id, lease_id=host.lease_id,
+            )
 
     async def _ask_hub_again(self, host: RentedHost, tags: Sequence[str]) -> None:
         """Ask the hub now about what this machine could not fetch. Where it refused the machine a
@@ -3958,10 +4004,11 @@ class Fleet:
 
     def serving(self, host: RentedHost) -> bool:
         """Whether this machine has served, and holds a build of its models still, as far as was last
-        seen — any the catalog lists, which is what it may be asked for."""
-        if host.ready_at is None or not host.resident:
+        said — any the catalog lists, which is what it may be asked for. An agent that does not answer
+        now has not said that it holds none: how long it is waited for is another question."""
+        if host.ready_at is None or not host.last_held:
             return False
-        return any(self._listed(name) & host.resident for name in self.models_of(host))
+        return any(self._listed(name) & host.last_held for name in self.models_of(host))
 
     def _listed(self, model: str) -> set[str]:
         entry = self.config.catalog.get(model)
@@ -3984,8 +4031,10 @@ class Fleet:
         for tag in self.to_fetch(host) or []:
             closed, unknown = self.hub_access.not_public(hub_access.repositories(self.config, [tag], engine))
             if closed or (unknown and self._held_hub_token() is not None):
+                why = ("for which its agent was given no hub token" if self._held_hub_token() is not None
+                       else "and no read-only hub token is saved")
                 found[tag] = (f"it is fetched from {', '.join(closed or unknown)}{'' if closed else ' (not known to be public)'}, "
-                              f"for which its agent was given no hub token{failed}")
+                              f"{why}{failed}")
             elif self.agent_lost(host):
                 found[tag] = f"its agent stopped as it was put on again, and nothing else fetches it{failed}"
         return found
@@ -4003,6 +4052,8 @@ class Fleet:
         if not aside and not self.agent_lost(host):
             host.token_tries, host.token_tried_at, host.token_failed = 0, None, None
             return False
+        if self._held_hub_token() is None:
+            self._say_set_aside(host)  # no try is made that would say it
         return self._token_try_due(host) and (host.agent is None or self._held_hub_token() is not None)
 
     def builds_wanted(self, host: RentedHost) -> frozenset[str]:
@@ -4020,7 +4071,7 @@ class Fleet:
         groups = variants_for_host(names, self.config.catalog, self.capabilities_of(host), self.engine_of(host).name)
         build = {name: (host.builds or {}).get(name) or (groups[name][0].tag if groups.get(name) else None) for name in names}
         return frozenset(name for name in names if build[name] in aside
-                         and (host.builds or not self._listed(name) & host.resident))
+                         and (host.builds or not self._listed(name) & host.last_held))
 
     def models_served(self, host: RentedHost) -> list[str]:
         """What this machine was bought to serve, less what it does without (D395)."""
@@ -4029,9 +4080,12 @@ class Fleet:
 
     def short_of_a_model(self, host: RentedHost) -> bool:
         """Whether this machine serves without one of its models, and the first tries to give it the
-        token are spent: it counts then for no worker the lease asks for, so another may be rented,
-        and is the first to go once it is surplus. Until then that model is on its way there."""
-        return bool(self.models_aside(host)) and host.token_tries >= self.rented.agent_attempts
+        token are spent — or none is saved to try with: it counts then for no worker the lease asks
+        for, so another may be rented, and is the first to go once it is surplus. Until then that
+        model is on its way there."""
+        return bool(self.models_aside(host)) and (
+            host.token_tries >= self.rented.agent_attempts
+            or bool(self._closed_without_token(self.set_aside(host), self.engine_of(host).name)))
 
     def workers_counted(self, hosts: Iterable[RentedHost]) -> int:
         return sum(h.workers for h in hosts if not self.short_of_a_model(h))
@@ -4362,7 +4416,7 @@ class Fleet:
             return
         view = await agents.ask(host.agent, transport=self._agent_transport)
         if view.reachable:
-            host.agent_facts = view.facts
+            host.agent_facts = host.last_facts = view.facts
             host.agent_detail = None
             try:
                 record_measurements(self.leases.db, (view.facts or {}).get("engine"), host.host_id,
@@ -4474,20 +4528,26 @@ class Fleet:
         # Nor one whose image failed on a rented machine before (D331).
         failed_image = (self.failed_image_refusal(next_models, next_builds)
                         if decision.rent and refusal is None and unsized is None and no_platform is None else None)
+        # Nor one that could not fetch a build, with no hub token saved (D395).
+        no_hub_token = (self.hub_token_refusal(next_models, next_builds)
+                        if decision.rent and refusal is None and unsized is None and no_platform is None
+                        and failed_image is None else None)
         # Nor one whose every image is known not to load a build's architecture (D366).
         architecture = (self.architecture_refusal(next_models, next_builds, next_profile, next(iter(platforms), None))
                         if decision.rent and refusal is None and unsized is None and no_platform is None
-                        and failed_image is None else None)
+                        and failed_image is None and no_hub_token is None else None)
         # Nor one whose renting stopped, the same failure having come back (D313).
         stop = (self.stop_in_force(self.shared_stop_key(lease.lease_id, self.profile_for_new_host(lease.lease_id),
                                                         self.models_for_new_host()))
                 if lease is not None and decision.rent and refusal is None and unsized is None
-                and no_platform is None and failed_image is None and architecture is None else None)
+                and no_platform is None and failed_image is None and no_hub_token is None
+                and architecture is None else None)
         step = {
             "step": "acquire",
             "overflow": demand.overflow,
             "would_rent": bool(decision.rent and refusal is None and unsized is None and no_platform is None
-                               and failed_image is None and architecture is None and stop is None),
+                               and failed_image is None and no_hub_token is None and architecture is None
+                               and stop is None),
             "reasons": decision.reasons,
         }
         if stop is not None:
@@ -4500,10 +4560,12 @@ class Fleet:
             step["no_platform"] = no_platform
         if failed_image:
             step["failed_image"] = failed_image
+        if no_hub_token:
+            step["no_hub_token"] = no_hub_token
         if architecture:
             step["architecture"] = architecture
         if (decision.rent and refusal is None and unsized is None and no_platform is None and failed_image is None
-                and architecture is None and stop is None and lease is not None):
+                and no_hub_token is None and architecture is None and stop is None and lease is not None):
             async def search_on(platform: str) -> PlatformSearch:
                 searched = self.next_host_policy(platform=platform)
                 found = await self._offers(searched)
@@ -4587,6 +4649,7 @@ class Fleet:
                                                        rented_workers=0), lease)
                 stopped = self.stop_in_force(self.shared_stop_key(lease.lease_id, profile, holds))
                 failed_image = self.failed_image_refusal(holds, dict(self.rented.model_profiles[profile]) if profile else None)
+                no_hub_token = self.hub_token_refusal(holds, self.rented.model_profiles[profile] if profile else None)
                 architecture = self.architecture_refusal(
                     holds, dict(self.rented.model_profiles[profile]) if profile else None, profile)
                 if parked is not None:
@@ -4597,6 +4660,9 @@ class Fleet:
                 elif failed_image is not None:
                     step["would_rent"] = False
                     step["failed_image"] = failed_image
+                elif no_hub_token is not None:
+                    step["would_rent"] = False
+                    step["no_hub_token"] = no_hub_token
                 elif architecture is not None:
                     step["would_rent"] = False
                     step["architecture"] = architecture
@@ -4844,6 +4910,9 @@ class Fleet:
                 # Why nothing is rented for it, where its image failed on a rented machine before
                 # (D331); else None.
                 "failed_image": self.failed_image_refusal(next_models, next_builds),
+                # Why nothing is rented for it, where a build's repository is gated or private and no
+                # read-only hub token is saved (D395); else None.
+                "no_hub_token": self.hub_token_refusal(next_models, next_builds),
                 # Why nothing is rented for it, where every image it could start from is known not to
                 # load a build's architecture (D366); else None.
                 "architecture": self.architecture_refusal(next_models, next_builds, next_profile, shown),
@@ -6905,8 +6974,10 @@ class Fleet:
         machines of the shared workload on their way that hold it, and the workers it rents."""
         live = self.hosts_of(None)
         # One that serves without it, and is being given the token it needs for it, will have it in a moment.
-        on_its_way = sum(1 for h in live if (h.state in ("scheduling", "preparing") and model in self.models_of(h))
-                         or (h.state == "ready" and model in self.models_aside(h) and not self.short_of_a_model(h)))
+        # Not one short of it that is preparing for a moment, its agent not heard: it comes back without it.
+        on_its_way = sum(1 for h in live if (h.state in ("scheduling", "preparing") and model in self.models_of(h)
+                                             or h.state == "ready" and model in self.models_aside(h))
+                         and not (model in self.models_aside(h) and self.short_of_a_model(h)))
         rented_workers = self.workers_counted(h for h in live if h.state in ("ready", "scheduling", "preparing"))
         requests, jobs = self.asked_unserved.get(model, (0, 0))
         return decide_rent_for_model(
@@ -7779,6 +7850,19 @@ class Fleet:
                 self.events.record("rent_refused", failed_image,
                                    numbers={"failed_image": container.tag if container is not None else None,
                                             "workload": workload, "profile": profile},
+                                   lease_id=lease.lease_id)
+            return None
+        no_hub_token = self.hub_token_refusal(for_this_host, builds)
+        if no_hub_token is not None:
+            # Stay paused, before any market is asked (D395): the machine would be refused a build's
+            # files. Written down when it changes.
+            self.last_refusal = no_hub_token
+            reasons.append(no_hub_token)
+            if self._said_unsized.get(subject) != no_hub_token:
+                self._said_unsized[subject] = no_hub_token
+                self.events.record("rent_refused", no_hub_token,
+                                   numbers={"no_hub_token": list(for_this_host), "workload": workload,
+                                            "profile": profile},
                                    lease_id=lease.lease_id)
             return None
         architecture = self.architecture_refusal(for_this_host, builds, shaped_by, next(iter(platforms), None))

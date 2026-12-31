@@ -682,6 +682,8 @@ class Workloads:
                 models, dict(builds), self.config.rented.policy_of(profile), cards_per_copy=cards)) or (
             # Nor one whose image failed on a rented machine before (D331).
             fleet.failed_image_refusal(models, dict(builds))) or (
+            # Nor one that could not fetch a build, with no hub token saved (D395).
+            fleet.hub_token_refusal(models, dict(builds))) or (
             # Nor one whose every image is known not to load a build's architecture (D366).
             fleet.architecture_refusal(models, dict(builds), profile,
                                        fleet.workload_platform(models, builds, cards, profile)))

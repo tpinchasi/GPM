@@ -25,7 +25,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .. import hosted_credentials, strategies, video_jobs, voices, whole_answer
+from .. import hosted_credentials, hub_access, strategies, video_jobs, voices, whole_answer
 from ..catalog import ResolvedVariant, literal_variants_for_host, variants_for_host
 from ..config import (
     AUTO_ENGINE,
@@ -266,6 +266,8 @@ class Supervisor:
         self.store = ConfigStore(self.config_path) if self.config_path else None
         self._config_mtime = self.config_path.stat().st_mtime if self.config_path else None
         self.db = database
+        #: The models no machine is rented for, for want of a hub token, as last published (D395).
+        self._not_rented_said: Optional[dict[str, str]] = None
         # Every engine this pool runs (D93); `self.engine` stays the pool's own, for the
         # questions that are not about one host.
         self.engines: dict[str, Engine] = {
@@ -901,6 +903,13 @@ class Supervisor:
             self.fleet.ask_hub_access()
         except Exception:  # noqa: BLE001 - a pass must never stop over a lookup
             log.exception("the rented builds could not be looked over for their hub repositories")
+        try:
+            not_rented = self.fleet.models_no_machine_can_fetch()
+            if not_rented != self._not_rented_said:
+                hub_access.publish_not_rented(self.db, not_rented)
+                self._not_rented_said = not_rented
+        except Exception:  # noqa: BLE001 - nor over what the router is told of them
+            log.exception("the models no machine could fetch could not be published")
 
     async def architecture_warnings(self, candidate: Any) -> list[str]:
         """What `gpm config validate`, `plan` and a model's Add say of a file's rented builds whose
@@ -2207,6 +2216,7 @@ class Supervisor:
             except httpx.HTTPError:
                 host.mark_preparing()
                 continue
+            heard = True
             if getattr(self.engine_for(host), "residency_from_agent", False):
                 if self.engine_for(host).name == "container" and host.agent is None:
                     # A rented container host is its one image (D183): its server answering is
@@ -2214,12 +2224,13 @@ class Supervisor:
                     resident = frozenset(self.fleet.tags_for(host))
                 elif host.agent is None:
                     # Its agent stopped as it was put on again (D395): its server runs on by itself, and
-                    # answers, so it holds what it was last seen to — nothing, where none ever said.
-                    resident = host.resident
+                    # answers, so it holds what it was last said to — nothing, where none ever said.
+                    resident = host.last_held
                 else:
                     # Its server cannot be trusted to say what it holds; its agent, which started it, says.
                     said = ((host.agent_facts or {}).get("engine") or {}).get("models_loaded")
                     resident = frozenset(t for t in said if isinstance(t, str)) if isinstance(said, list) else frozenset()
+                    heard = isinstance(said, list)
 
             # A rented host whose engine is serving from the processor is worthless at an
             # accelerator's price, and looks healthy by every other measure (D81). The driver
@@ -2241,6 +2252,8 @@ class Supervisor:
             # What *this* host was bought for — not everything the pool rents for. With a model
             # to a host (D94), no single host holds the whole rented set, and judging each by it
             # would leave every one of them preparing for ever.
+            if heard:
+                host.last_held = resident  # not where its agent did not answer: that says nothing of it (D395)
             required = self.fleet.builds_wanted(host)
             if host.state == "ready" and (required & host.resident) - resident:
                 # It held the set and no longer does: the engine ran out of memory for what it

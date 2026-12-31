@@ -4337,6 +4337,10 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   if (next.failed_image) {
     return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.failed_image}.`);
   }
+  // Nor for one that could not fetch a gated build, with no read-only hub token saved (D395).
+  if (next.no_hub_token) {
+    return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.no_hub_token}.`);
+  }
   // Nor for one whose every image is known not to load a build's architecture: a profile's own image
   // (rented.profile_images) or a newer release is the way out.
   if (next.architecture) {
