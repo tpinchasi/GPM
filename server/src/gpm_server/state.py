@@ -484,7 +484,7 @@ class RouterState:
             why = [self.registry.not_rented.get(name) for name in sorted(named)]
             if None in why:
                 return None
-            return f"{held}, and {why[0]}. Waiting cannot help until an operator does"
+            return f"{held}, and {why[0]}. Waiting cannot help until an operator saves one"
         if rentable:
             return (f"{held}; only a machine the pool rents could, and no lease that may rent is open. "
                     "Waiting cannot help until an operator opens one")

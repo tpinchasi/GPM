@@ -551,7 +551,8 @@ def test_a_build_last_said_to_be_on_disk_is_not_set_aside_while_the_agent_is_not
 
 
 def test_a_machine_whose_agent_answers_that_it_holds_nothing_is_not_serving(onnx_pool, monkeypatch):
-    """Said, not missed: it is as one still preparing, and asked for all its builds."""
+    """Said, not missed, and nothing on its disk either: it is as one still preparing, and asked for
+    all its builds."""
     rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch)
     host, fleet = rented.host, rented.fleet
     rented.failures = [no_ssh() for _ in range(30)]
@@ -563,6 +564,49 @@ def test_a_machine_whose_agent_answers_that_it_holds_nothing_is_not_serving(onnx
     assert not fleet.serving(host) and not fleet.set_aside(host)
     rented.wait(lambda: host.released)
     assert CLOSED in rented.events("prepare_failed")[0]["summary"]
+
+
+class KeepsItOnDisk(ClosedWithoutToken):
+    """...and says what is on its disk: the build anyone can read, loaded or not."""
+
+    reloading = [0]
+
+    def answer(self, request):
+        if not request.url.path.endswith("/facts"):
+            return super().answer(request)
+        said = super().answer(request).json()
+        said["engine"]["models_on_disk"] = [{"tag": ONNX_FILE}]
+        if self.reloading[0]:
+            self.reloading[0] -= 1
+            said["engine"]["models_loaded"] = []
+        return httpx.Response(200, json=said)
+
+
+class KeepsItOnDiskSaidLater(KeepsItOnDisk, ClosedSaidLater):
+    pass
+
+
+@pytest.mark.parametrize("saved", [TOKEN, None], ids=["tries spent", "no token saved"])
+@pytest.mark.parametrize("agent", [KeepsItOnDisk, KeepsItOnDiskSaidLater], ids=["error at once", "error on the second hold"])
+@pytest.mark.parametrize("looks", [1, 2, 3])
+def test_a_server_that_is_loading_again_does_not_end_a_machine_with_a_build_set_aside(
+        onnx_pool, monkeypatch, agent, looks, saved):
+    """Its server was started again: it answers, with nothing loaded yet and the build on its disk."""
+    monkeypatch.setattr(agent, "reloading", [0])
+    rented = serving_and_to_be_given_a_closed_build(onnx_pool, monkeypatch, agent)
+    host, fleet = rented.host, rented.fleet
+    fleet.hub_read_token = lambda: saved
+    rented.failures = [no_ssh() for _ in range(30)]
+    hold_the_closed_build_too(rented, monkeypatch)
+    rented.passes(8)
+    assert rented.ready() and set(fleet.set_aside(host)) == {CLOSED}
+    agent.reloading[0] = looks
+    onnx_pool.reprobe()
+    assert host.state == "preparing" and not published(rented).resident, "not routed to with nothing loaded"
+    assert fleet.serving(host) and set(fleet.set_aside(host)) == {CLOSED}
+    rented.passes(10)
+    assert agent.reloading == [0] and rented.host is host and host.state == "ready" and host.resident == {ONNX_FILE}
+    assert not rented.events("prepare_failed") and not rented.events("released")
 
 
 def test_a_machine_with_a_build_set_aside_whose_agent_is_silent_for_good_is_given_up(onnx_pool, monkeypatch):
@@ -917,7 +961,8 @@ def test_with_no_token_saved_a_gated_model_is_neither_on_its_way_nor_rented_for(
     answer = two.ask(OTHER)
     assert answer.status_code == 503 and answer.json()["reason"] == "no_lease", answer.text
     for detail in (answer.json()["detail"], two.pool.state.no_lease_for(CLOSED, may_use_hosted=False)):
-        assert "owner/closed (gated), and no read-only hub token is saved" in detail and "starting" not in detail
+        assert "gated or private repository, and the pool holds no read-only hub token" in detail and "starting" not in detail
+        assert "(gated)" not in detail and "from owner/" not in detail, "a private repository's name is the operator's"
     assert two.ask(CLASSIFIER).status_code == 200
 
     # A clip job, or a request from before, may still ask for it: the plan says why nothing comes.

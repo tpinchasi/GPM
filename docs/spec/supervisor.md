@@ -1046,8 +1046,10 @@ changes, its figures aside — not for a machine already on its way, nor with no
 
    What it holds is what its engine, or its agent for it, **last said**. An agent that does not answer has
    not said that it holds nothing: the machine is out of routing meanwhile, but what is set aside
-   there stays so, and it is not asked for those builds. One that answers that it holds none has lost them,
-   and is as one still preparing. One silent for good is given up as below.
+   there stays so, and it is not asked for those builds. A build on its disk and not loaded is still
+   there: a server started again answers before it has loaded any, and the machine is out of routing
+   until it has. One that answers with none loaded and none on its disk has
+   lost them, and is as one still preparing. One silent for good is given up as below.
 
    A model whose build is set aside, no other build of it held, is **not served there** wherever the pool
    counts: a request for it is told that no machine serves it and asks for one (D315), and a

@@ -3866,7 +3866,8 @@ class Fleet:
 
     def models_no_machine_can_fetch(self) -> dict[str, str]:
         """The shared workload's models no machine is rented for while no read token is saved, each
-        with why (D395): published, so that a request for one is not told a machine is starting."""
+        with why (D395): published, so that a request for one is not told a machine is starting. An
+        application reads it, so it names no repository: a private one's name is the operator's."""
         if self._held_hub_token() is not None or not self.hub_access.not_public(self.hub_access.known)[0]:
             return {}
         said = {}
@@ -3874,7 +3875,7 @@ class Fleet:
             profile, holds = self.machine_for_model(model)
             why = self.hub_token_refusal(holds, self.rented.model_profiles[profile] if profile is not None else None)
             if why is not None:
-                said[model] = why
+                said[model] = hub_access.NO_TOKEN_FOR_APPS
         return said
 
     def to_fetch(self, host: RentedHost) -> Optional[list[str]]:
@@ -3882,16 +3883,27 @@ class Fleet:
         that never served and has not said — or None where it is not known: one that served before,
         whose agent, put on afresh after a restart of the supervisor, has not said yet."""
         wanted = self.tags_for(host)
-        engine = (host.last_facts or {}).get("engine")
-        listed = engine.get("models_on_disk") if isinstance(engine, dict) else None
+        listed = self._listed_on_disk(host)
         reported = (host.agent_models or {}).get("models")
-        there = set(host.last_held)
-        there |= {m.get("tag") for m in listed or [] if isinstance(m, dict)} if isinstance(listed, list) else set()
+        there = self._there(host)
         there |= {m.get("tag") for m in reported or [] if isinstance(m, dict) and m.get("on_disk")}
         left = sorted(wanted - there)
-        if left and host.ready_at is not None and not isinstance(listed, list) and reported is None:
+        if left and host.ready_at is not None and listed is None and reported is None:
             return None
         return left
+
+    @staticmethod
+    def _listed_on_disk(host: RentedHost) -> Optional[set[str]]:
+        """The builds this machine's agent last said are on its disk, or None where it said nothing of it."""
+        engine = (host.last_facts or {}).get("engine")
+        listed = engine.get("models_on_disk") if isinstance(engine, dict) else None
+        return {m["tag"] for m in listed if isinstance(m, dict) and isinstance(m.get("tag"), str)} if isinstance(
+            listed, list) else None
+
+    def _there(self, host: RentedHost) -> set[str]:
+        """The builds last said to be on this machine: loaded, or on its disk — a server that was
+        started again answers before it has loaded any."""
+        return set(host.last_held) | (self._listed_on_disk(host) or set())
 
     def need_at_install(self, host: RentedHost) -> Optional[TokenNeed]:
         """Whether the agent about to be put on this machine is given the token: for what is still to
@@ -4003,12 +4015,14 @@ class Fleet:
         return set(self._agent_errors(host)) <= set(self.set_aside(host))
 
     def serving(self, host: RentedHost) -> bool:
-        """Whether this machine has served, and holds a build of its models still, as far as was last
-        said — any the catalog lists, which is what it may be asked for. An agent that does not answer
-        now has not said that it holds none: how long it is waited for is another question."""
-        if host.ready_at is None or not host.last_held:
+        """Whether this machine has served, and has a build of its models still, as far as was last
+        said — any the catalog lists, which is what it may be asked for: loaded, or on its disk and
+        about to be, its server having been started again. An agent that does not answer now has not
+        said that it holds none. How long either is waited for is another question."""
+        if host.ready_at is None:
             return False
-        return any(self._listed(name) & host.last_held for name in self.models_of(host))
+        there = self._there(host)
+        return any(self._listed(name) & there for name in self.models_of(host))
 
     def _listed(self, model: str) -> set[str]:
         entry = self.config.catalog.get(model)
@@ -4071,7 +4085,7 @@ class Fleet:
         groups = variants_for_host(names, self.config.catalog, self.capabilities_of(host), self.engine_of(host).name)
         build = {name: (host.builds or {}).get(name) or (groups[name][0].tag if groups.get(name) else None) for name in names}
         return frozenset(name for name in names if build[name] in aside
-                         and (host.builds or not self._listed(name) & host.last_held))
+                         and (host.builds or not self._listed(name) & self._there(host)))
 
     def models_served(self, host: RentedHost) -> list[str]:
         """What this machine was bought to serve, less what it does without (D395)."""
