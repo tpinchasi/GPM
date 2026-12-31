@@ -944,8 +944,8 @@ _TEMPERATURES = 8
 
 def _amd_now(device: str) -> dict[str, Any]:
     """How an AMD card runs now (D396), from its driver's files in the card's own directory: how busy
-    it is (`gpu_busy_percent`), its temperature — at the card's edge, or its hottest point where
-    the card gives no edge — and its core clock (`hwmon`), and the most that clock may be
+    it is (`gpu_busy_percent`), its temperature at its edge — or, from a card that gives none, its
+    hottest point's, under a name of its own, since that runs far hotter — and its core clock (`hwmon`), and the most that clock may be
     (`pp_dpm_sclk`). The files do not say what holds a clock down, so nothing is said of it."""
     clocks: list[int] = []
     in_use: Optional[int] = None
@@ -962,20 +962,21 @@ def _amd_now(device: str) -> dict[str, Any]:
         directories = [os.path.join(sensors, name) for name in sorted(os.listdir(sensors))[:_SENSOR_DIRECTORIES]]
     except OSError:
         directories = []
-    temperature: Optional[int] = None
+    edge: Optional[int] = None
+    junction: Optional[int] = None
     for directory in directories:
         by_label = {_said(os.path.join(directory, f"temp{n}_label")): _int(_said(os.path.join(directory, f"temp{n}_input")))
                     for n in range(1, _TEMPERATURES + 1)}
-        thousandths = by_label.get("edge")
-        if thousandths is None:
-            thousandths = by_label.get("junction")
-        if temperature is None and thousandths is not None:
-            temperature = round(thousandths / 1000)
+        edge = by_label.get("edge") if edge is None else edge
+        junction = by_label.get("junction") if junction is None else junction
         if _said(os.path.join(directory, "freq1_label")) == "sclk":
             hertz = _int(_said(os.path.join(directory, "freq1_input")))
             in_use = round(hertz / 1e6) if hertz is not None else in_use
-    return _running_now(temperature, in_use, max(clocks, default=None),
-                        _int(_said(os.path.join(device, "gpu_busy_percent"))))
+    found = _running_now(None if edge is None else round(edge / 1000), in_use, max(clocks, default=None),
+                         _int(_said(os.path.join(device, "gpu_busy_percent"))))
+    if edge is None and junction is not None and 0 < junction < 200_000:
+        found["junction_temperature_c"] = round(junction / 1000)
+    return found
 
 
 def amd_cards(probes: Probes, *, running_now: bool = False) -> list[dict[str, Any]]:

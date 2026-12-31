@@ -361,19 +361,33 @@ and judged by a pure function that returns its reasons (`card_heat`). One look f
 - **not slowed** where it is as busy and not so;
 - **not judged** where it is less busy — an idle card lowers its clock by design — or a figure is missing.
 
-It counts as slowed after `for_minutes` (5) of it: the time between two looks in a row that found the
-same, at most a minute for any two. A look that did not judge it adds nothing and undoes nothing,
-until none has judged it for longer than that; one that found it not slowed starts the count over.
-The same look at the cards answered twice (`cards_read_age_s`) is one. Nothing is asked more often
-than it was: the pass's own looks are the samples.
+The looks add up to one figure for each card, in seconds, kept between 0 and `for_minutes` (5): a
+look that finds it slowed adds the time since the look before, one that finds it not slowed takes the
+same away, each a minute at most, and one that does not judge it changes nothing. The card counts as
+slowed once the figure reaches the top, and no longer once it is back at 0 — so a card slowed for
+most of its work is noticed though it recovers for a moment between two jobs, in as long as
+slowed work takes to outweigh the rest by five minutes; one hot for moments is not, the work between
+them taking away what they added. After no look has judged it for longer than `for_minutes` and a
+minute, what was counted towards a change is forgotten: a figure on its way up is 0 again, and an
+episode under way needs its whole `for_minutes` to end. The same look at the cards answered twice
+(`cards_read_age_s`) is one. Nothing is asked more often than it was: the pass's own looks are the
+samples. An AMD card that gives only its hottest point's temperature is not judged: `hot_c` is about
+the edge, and its files give no reason.
 
 **What follows.** One event an episode, `card_slowed`, with the figures and the reasons — said once
 for the operator's hosts that share a machine (D273), and not again by a supervisor restarted
-meanwhile — and `card_slowed_over` once no card counts and one has been seen busy without it as long. For a
-**rented** machine, the machine (never the offer) is not rented again for
-`rented.teardown.avoid_slowed_machine_days` (7; 0 avoids none), by the avoid list (§6.1), counted again
-from its release where the card was still slowed then; where the provider's id names a class of
-machine (`machine_ids_are_machines` false) it is not put aside, and the event says so. **No machine is
+meanwhile, which takes the episode over with its cards still counted — and `card_slowed_over` once no card counts any
+more. Both are kept when the log is pruned (§4.1). For a **rented** machine, the machine (never the
+offer) is not rented again for `rented.teardown.avoid_slowed_machine_days` (7), by the avoid list
+(§6.1): from when it was noticed, and from its release where a card still counts then. Where the
+provider's id names a class of machine (`machine_ids_are_machines` false) it is not put aside, and
+the event says so. A host whose card counts as slowed, or whose machine is put aside for one, is
+released where it would be parked — by an operator's *Park* too — and one already parked is released
+where it would be started again: it would come back to the same card, and parked it bills for its disk.
+**An operator has such machines back** by setting `avoid_slowed_machine_days` to 0: none is then
+skipped, parked or not, those put aside before included; set above 0 again, those whose days are not
+over are skipped again. These avoidances are kept apart from every other (`slowed_card` in the
+event's numbers), so lifting them lifts no other, and neither shortens the other. **No machine is
 given up for it**: its host serves on. On the operator's own machines it is an event only.
 
 The host's detail and the console show each card's figures, what they were judged and why. An agent
@@ -432,7 +446,7 @@ lock of the prune's own — folding and `GET /pool/stats` go on beside it:
 | Table | Pruned after | Never pruned |
 |---|---|---|
 | `request_log` | `stats.keep_requests_days` (30, at least 7) | a row not yet folded; a row with a hosted cost younger than 32 days — the UTC month and a provisioner's rolling 30 days are read from them; per build, the newest 20 000 answers a latency curve is made of (D156), and the newest 20 000 chat answers the machine record folds (D69) — the readers' own predicates and limit (`stats.MEASURED_ROWS`); a hosted cost since the moment an account's balance in force was typed or read (D188) |
-| `events` | `stats.keep_requests_days` | the machine record's kinds — `rented`, `prepared`, `eviction`, `released`, `host_gone` and the failures the history counts (D69), which sizing and burst spend read back; `replaced_for_value` and `machine_avoided`, from which a lease's replacements and avoid list are restored; any event of a lease still open |
+| `events` | `stats.keep_requests_days` | the machine record's kinds — `rented`, `prepared`, `eviction`, `released`, `host_gone` and the failures the history counts (D69), which sizing and burst spend read back; `replaced_for_value` and `machine_avoided`, from which a lease's replacements and avoid list are restored; `card_slowed` and `card_slowed_over`, which say whether an episode is still open (§3.5); any event of a lease still open |
 | `spend` | `stats.keep_requests_days` | per lease, host and source: the newest row, the newest before the start of today and of this month (UTC), the newest already folded, and each row whose next is dated across one of those starts or is lower, or that is lower than the one before (a figure read after a release is dated back, a total may be re-based: D323) — every figure lease and burst enforcement reads, which read the same after a prune; and the newest before each moment an account's balance is counted down from (D188) |
 | the hourly tables | `stats.keep_rollups_days` (400) | — |
 
@@ -627,8 +641,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    a create refused as gone that made an instance anyway (found under its label and destroyed)
    puts its machine aside for `avoid_failed_machine_minutes`. One whose card slowed itself down is
    put aside for `avoid_slowed_machine_days` (§3.5). Every machine put aside is read back
-   from the event log after a restart, until its time is up; the latest time given counts, so a
-   shorter reason since never brings a machine back sooner (D396). A refusal is recorded with the
+   from the event log after a restart, until its time is up. A refusal is recorded with the
    provider's own answer (`provider_response`), credential-named fields redacted, whichever
    provider gave it.
    A workload whose budget carries none of a round's offers is not searched for again until its
@@ -1247,7 +1260,7 @@ rented:
     spend:    { cap_safety_margin: 0.10, margin_without_reported_charges: 0.25, drift_alert: 0.15 }  # a connection's own where set
     prepare:  { max_park_hours: 72, default_when_ready: join }
     teardown: { idle_minutes: 2, destroy_idle_minutes: 5, drain_timeout_s: 300, deadman_minutes: 20, deadman_action: destroy,
-                avoid_slowed_machine_days: 7 }  # D396; 0 avoids none
+                avoid_slowed_machine_days: 7 }  # D396; 0 avoids none, and has back those put aside
 
 capacity_profiles:                             # workers per hardware class; first match wins
   - match: { hardware: "1x RTX PRO 6000 Max-Q" }  # the offer's hardware, compared whole

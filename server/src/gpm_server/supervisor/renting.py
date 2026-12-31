@@ -1156,6 +1156,9 @@ class Fleet:
         #: Machines that just failed to start or to download, and until when they are skipped.
         #: In memory only: a restart forgets, which costs at most one more try.
         self.avoided: dict[str, tuple[float, str]] = {}
+        #: The same for machines whose card slowed itself down (D396), apart: they are skipped only
+        #: while `avoid_slowed_machine_days` is above 0.
+        self.slowed_machines: dict[str, tuple[float, str]] = {}
         self._value_avoids_restored = False
         #: Models whose build the directory has not measured, from the last size worked out: the
         #: disk check and the download cost leave them out, and the preview says so (D108).
@@ -4200,7 +4203,8 @@ class Fleet:
             }
             if decision.rent and lease is not None:
                 parked = next((h.host_id for h in self.hosts_of(None)
-                               if h.state == "parked" and model in self.models_of(h)), None)
+                               if h.state == "parked" and model in self.models_of(h)
+                               and self.put_aside_for_its_card(h) is None), None)
                 refusal = self._refuse_for_caps(Demand(wanted_workers=lease.workers, ready_workers_higher_tiers=0,
                                                        rented_workers=0), lease)
                 stopped = self.stop_in_force(self.shared_stop_key(lease.lease_id, profile, holds))
@@ -4571,36 +4575,43 @@ class Fleet:
         minutes = self.rented.teardown.avoid_failed_machine_minutes if minutes is None else minutes
         if minutes <= 0:
             return
-        self._restore_avoided()
         until = time.time() + minutes * 60
-        held, said = self.avoided.get(machine_id), f"{minutes / 1440:g} days" if minutes >= 2880 else f"{minutes:g} minutes"
-        if held is not None and held[0] > until:
-            # Put aside for longer already — for days, for a card that slowed itself down (D396): a
-            # shorter reason since does not bring it back sooner.
-            until, said = held[0], f"{(held[0] - time.time()) / 60:.0f} minutes yet, as before ({held[1]})"
-            minutes = round((held[0] - time.time()) / 60, 1)
-        else:
-            self.avoided[machine_id] = (until, why)
+        self.avoided[machine_id] = (until, why)
         self.events.record(
             "machine_avoided",
-            f"machine {machine_id} {why}; not bidding on it for {said}",
+            f"machine {machine_id} {why}; not bidding on it for {minutes:g} minutes",
             numbers={"machine": machine_id, "minutes": minutes, "avoid_until": until, "why": why},
         )
 
     def avoid_slowed_machine(self, host: RentedHost, why: str) -> Optional[float]:
         """Do not rent this host's machine again for `avoid_slowed_machine_days`: its card slowed
-        itself down (D396). Until when — or None where it is not put aside: turned off, or its
+        itself down (D396). Until when — or None where it is not put aside: the setting is 0, or its
         provider's id names a class of machine, whose good ones avoiding it would bar too (as
-        `give_up_for_value`). Asked again at its release, which counts the days from there."""
+        `give_up_for_value`). Called as it is noticed and again at its release, which counts the days
+        from there. Kept apart from every other avoidance: neither shortens nor hides the other."""
         days = self.rented.teardown.avoid_slowed_machine_days
         if days <= 0 or not self._capability(host, "machine_ids_are_machines", True):
             return None
+        machine, until = host.offer.machine_id, time.time() + days * 86400
+        why = f"has a card that slowed itself down ({why})"
+        self.slowed_machines[machine] = (until, why)
+        self.events.record(
+            "machine_avoided", f"machine {machine} {why}; not renting it for {days:g} days",
+            numbers={"machine": machine, "minutes": days * 1440, "avoid_until": until, "why": why, "slowed_card": True},
+            host_id=host.host_id, lease_id=host.lease_id)
+        return until
+
+    def put_aside_for_its_card(self, host: RentedHost) -> Optional[str]:
+        """Why this host is not to be kept parked, nor started again once it is: its card counts as
+        slowed down, or its machine is put aside for one (D396) — or None, as always while
+        `avoid_slowed_machine_days` is 0."""
+        if self.rented.teardown.avoid_slowed_machine_days <= 0:
+            return None
+        if host.card_slowed:
+            return f"its machine has a card that slowed itself down ({host.card_slowed})"
         self._restore_avoided()
-        machine = host.offer.machine_id
-        held = self.avoided.get(machine)
-        if held is None or held[0] < time.time() + days * 86400 * 0.9:  # not again minutes later
-            self.avoid(machine, f"has a card that slowed itself down ({why})", minutes=days * 1440)
-        return self.avoided[machine][0]
+        until, why = self.slowed_machines.get(host.offer.machine_id, (0.0, ""))
+        return f"its machine {why}" if until > time.time() else None
 
     #: How many of the newest avoidances are read back at a start: a machine put aside for days must
     #: be found behind every bid lost since, each an avoidance of its own.
@@ -4609,27 +4620,30 @@ class Fleet:
     def _restore_avoided(self) -> None:
         """Read back after a restart, once: a machine given up for bad value would be bought straight
         back, as the cheapest (D75), and one whose bid just lost bid on again at once — the burst of
-        creates that tripped the provider's request limits (D124). The latest time each was put aside
-        until is the one that counts (D396)."""
+        creates that tripped the provider's request limits (D124)."""
         if self._value_avoids_restored:
             return
         self._value_avoids_restored = True
         now = time.time()
-        for kind, otherwise in (("replaced_for_value", "given up for bad value"),
-                                ("machine_avoided", "avoided before a restart")):
-            for event in self.events.recent(self.AVOIDANCES_READ, kind=kind):
-                numbers = event["numbers"] or {}
-                until, machine = numbers.get("avoid_until"), numbers.get("machine")
-                if not isinstance(until, (int, float)) or not isinstance(machine, str) or until <= now:
-                    continue
-                if machine not in self.avoided or self.avoided[machine][0] <= until:  # of two alike, the one said first
-                    self.avoided[machine] = (until, str(numbers.get("why") or otherwise))
+        for event in self.events.recent(200, kind="replaced_for_value"):
+            until, machine = event["numbers"].get("avoid_until"), event["numbers"].get("machine")
+            if until and machine and until > now:
+                self.avoided.setdefault(machine, (until, "given up for bad value"))
+        for event in self.events.recent(self.AVOIDANCES_READ, kind="machine_avoided"):
+            numbers = event["numbers"] or {}
+            until, machine = numbers.get("avoid_until"), numbers.get("machine")
+            if isinstance(until, (int, float)) and isinstance(machine, str) and until > now:
+                kept = self.slowed_machines if numbers.get("slowed_card") is True else self.avoided
+                kept.setdefault(machine, (until, str(numbers.get("why") or "avoided before a restart")))
 
     def avoided_now(self) -> dict[str, str]:
         now = time.time()
         self._restore_avoided()
         self.avoided = {m: (until, why) for m, (until, why) in self.avoided.items() if until > now}
+        self.slowed_machines = {m: (until, why) for m, (until, why) in self.slowed_machines.items() if until > now}
         skipped = {m: why for m, (_, why) in self.avoided.items()}
+        if self.rented.teardown.avoid_slowed_machine_days > 0:  # at 0 an operator has them all back
+            skipped |= {m: why for m, (_, why) in self.slowed_machines.items()}
         # A machine this pool already rents still appears in the interruptible listing — its
         # GPU is "available" to anyone who outbids the tenant, and the tenant is us. Bidding on
         # it either fails or evicts our own host at a higher price (seen live: both).
@@ -5506,6 +5520,11 @@ class Fleet:
             if host.state != "parked":
                 continue
             if holding is not None and holding not in self.models_of(host):
+                continue
+            slowed = self.put_aside_for_its_card(host)
+            if slowed is not None:
+                # Never started again, so parked it would only bill for its disk (D396).
+                await self.destroy(host, f"released rather than started again: {slowed}")
                 continue
             if host.connection_name not in self.searchable():
                 continue  # a disabled connection rents nothing, a restart included (D129)
@@ -8384,6 +8403,10 @@ class Fleet:
             # Its models are on its workload's volume, so a stopped host would keep nothing the
             # next host lacks, and would bill for it (D139).
             await self.destroy(host, f"{reason}; released rather than parked: its models are kept on its model volume")
+            return
+        slowed = self.put_aside_for_its_card(host)
+        if slowed is not None:
+            await self.destroy(host, f"{reason}; released rather than parked: {slowed}")  # (D396)
             return
         try:
             await self.provider_for(host).stop(host.instance)

@@ -153,7 +153,8 @@ def test_an_amd_cards_heat_and_clock_are_read_from_its_drivers_files(tmp_path):
     assert card["temperature_c"] == 88 and card["core_clock_mhz"] == 870
     assert "clock_held_by" not in card, "the files do not say what holds it"
     (sensors / "temp1_label").unlink()
-    assert agent_facts.accelerators(probes)[0]["temperature_c"] == 101
+    (card,) = agent_facts.accelerators(probes)
+    assert card["junction_temperature_c"] == 101 and "temperature_c" not in card, "said as what it is"
     assert not figures & set(agent_facts.amd_cards(probes)[0]), "the engines' own looks read none of it"
 
 
@@ -189,6 +190,7 @@ def judged(**changes):
     ({"clock_held_by": None}, "not_slowed"),             # 84 °C alone is not taken for heat
     ({"clock_held_by": None, "temperature_c": 85}, "slowed"),
     ({"clock_held_by": None, "temperature_c": None}, "not_judged"),
+    ({"clock_held_by": None, "temperature_c": None, "junction_temperature_c": 101}, "not_judged"),
 ])
 def test_a_card_is_slowed_only_when_busy_far_below_its_clock_and_held_there_by_heat_or_hardware(changes, state):
     found = judged(**changes)
@@ -231,10 +233,62 @@ def test_it_takes_five_minutes_over_many_looks():
     assert not follow((HOT, 2), every=3600.0).slowed, "two looks an hour apart are not an hour"
 
 
-def test_a_look_at_its_clock_starts_it_over_and_a_pause_between_two_jobs_does_not():
-    assert not follow((HOT, 25), (WELL, 1), (HOT, 25)).slowed
-    assert follow((HOT, 16), (IDLE, 3), (HOT, 17)).slowed
-    assert not follow((HOT, 25), (IDLE, 40), (HOT, 25)).slowed, "work that ended long before is another"
+FULL = {**WELL, "core_clock_mhz": 2430}
+CAPPED = {**HOT, "clock_held_by": ["power_cap"]}
+
+
+def noticed_after(looks, hours=8):
+    """After how many seconds a card found so, look after look every 10 s, counts as slowed; None: never."""
+    track = card_heat.Track()
+    for number in range(int(hours * 360)):
+        (card,) = card_heat.cards_of(facts(looks(number)))
+        track = card_heat.follow(track, card, number * 10.0, CFG)
+        if track.slowed:
+            return number * 10
+    return None
+
+
+def jobs(*parts):
+    """The same job again and again: each part a card and for how many seconds."""
+    one = [said for said, seconds in parts for _ in range(seconds // 10)]
+    return lambda number: one[number % len(one)]
+
+
+def noisy(share, seed, usual=HOT, other=FULL):
+    import random
+
+    chance = random.Random(seed)
+    return lambda number: other if chance.random() < share else usual
+
+
+@pytest.mark.parametrize("looks, within", [
+    (jobs((HOT, 10)), 300),
+    (jobs((FULL, 20), (HOT, 160), (IDLE, 20)), 500),
+    (jobs((FULL, 10), (HOT, 240), (IDLE, 10)), 340),
+    (jobs((HOT, 10), (IDLE, 10)), 600),
+    (jobs((HOT, 50), (CAPPED, 10)), 460),  # at one look in six its power cap alone is said to hold it
+])
+def test_a_card_slowed_for_most_of_its_work_is_noticed_however_its_looks_are_mixed(looks, within):
+    assert noticed_after(looks) <= within
+
+
+def test_a_fifth_of_the_looks_finding_it_well_does_not_hide_it():
+    after = [noticed_after(noisy(0.2, seed)) for seed in range(200)]
+    assert None not in after and max(after) <= 1200
+
+
+@pytest.mark.parametrize("looks", [
+    jobs((HOT, 20), (FULL, 100)),
+    jobs((FULL, 60), (HOT, 40), (IDLE, 20)),
+    noisy(0.2, 1, usual=FULL, other=HOT),
+])
+def test_a_healthy_card_hot_for_moments_never_counts(looks):
+    assert noticed_after(looks, hours=48) is None
+
+
+def test_work_that_ended_long_before_is_another():
+    assert not follow((HOT, 25), (IDLE, 40), (HOT, 25)).slowed
+    assert follow((HOT, 25), (IDLE, 30), (HOT, 25)).slowed
 
 
 def test_the_same_look_answered_again_is_not_another():
@@ -245,8 +299,15 @@ def test_the_same_look_answered_again_is_not_another():
 
 def test_it_is_over_only_once_it_has_run_without_it_as_long():
     slowed = follow((HOT, 31))
-    assert follow((WELL, 5), track=slowed, at=310.0).slowed
-    assert not follow((WELL, 31), track=slowed, at=310.0).slowed
+    assert follow((WELL, 29), track=slowed, at=310.0).slowed
+    assert not follow((WELL, 30), track=slowed, at=310.0).slowed
+    assert follow((WELL, 20), (HOT, 10), (WELL, 15), track=slowed, at=310.0).slowed
+
+
+def test_a_long_rest_does_not_end_it_nor_bring_its_end_nearer():
+    slowed = follow((HOT, 31), (WELL, 20), (IDLE, 60))
+    assert slowed.slowed and follow((WELL, 20), track=slowed, at=1110.0).slowed
+    assert not follow((WELL, 31), track=slowed, at=1110.0).slowed
 
 
 @pytest.mark.parametrize("wrong", [{"clock_below": 0}, {"clock_below": 1.5}, {"for_minutes": 0}, {"hot_c": 10}, {"hot": 1}])
@@ -300,6 +361,8 @@ def test_an_episode_is_said_once_with_its_figures_and_its_end_once(db):
 def test_a_restarted_supervisor_does_not_say_the_same_episode_again(db):
     assert len(Watched(db).looks(40, HOT)) == 1
     again = Watched(db)
+    assert again.looks(1, WELL) == [] and again.looks(29, WELL) == []
+    assert again.watch.slowed("box") and not again.over(), "not ended before it was seen to run without it as long"
     assert again.looks(40, HOT) == [] and again.watch.slowed("box")
     again.looks(40, WELL)
     assert len(again.over()) == 1 and again.watch.slowed("box") is None
@@ -405,9 +468,9 @@ async def test_a_rented_machine_is_put_aside_for_days_and_its_host_works_on(db, 
 async def test_the_days_count_from_its_release(db, tmp_path, monkeypatch):
     supervisor, fleet, host = await rented(db, tmp_path, monkeypatch)
     machine = host.offer.machine_id
-    fleet.avoided[machine] = (time.time() + 3600, "nearly over")  # rented for almost all of the seven days
+    fleet.slowed_machines[machine] = (time.time() + 3600, "nearly over")  # rented for almost all of the seven days
     await fleet.destroy(host, "its lease ended")
-    assert fleet.avoided[machine][0] == pytest.approx(time.time() + 7 * 86400, abs=60)
+    assert fleet.slowed_machines[machine][0] == pytest.approx(time.time() + 7 * 86400, abs=60)
 
 
 async def test_a_class_of_machine_is_never_put_aside_whole(db, tmp_path, monkeypatch):
@@ -425,7 +488,59 @@ async def test_a_class_of_machine_is_never_put_aside_whole(db, tmp_path, monkeyp
 async def test_putting_machines_aside_can_be_turned_off_alone(db, tmp_path, monkeypatch):
     supervisor, fleet, host = await rented(db, tmp_path, monkeypatch, avoid_slowed_machine_days=0)
     assert len(supervisor.events.recent(20, kind="card_slowed")) == 1
-    assert host.offer.machine_id not in fleet.avoided
+    assert host.offer.machine_id not in fleet.slowed_machines
+
+
+async def test_an_operator_has_the_machines_back_by_setting_the_days_to_0(db, tmp_path, monkeypatch):
+    supervisor, fleet, host = await rented(db, tmp_path, monkeypatch)
+    machine = host.offer.machine_id
+    await fleet.destroy(host, "done")
+    fleet.avoid("m-other", "never started")
+    assert set(fleet.avoided_now()) == {machine, "m-other"}
+    fleet.rented.teardown.avoid_slowed_machine_days = 0
+    assert set(fleet.avoided_now()) == {"m-other"}, "and no other avoidance is lifted"
+
+    again = make_fleet(db, FakeProvider(offers=offers()), teardown={"avoid_slowed_machine_days": 0})
+    assert set(again.avoided_now()) == {"m-other"}
+    again.rented.teardown.avoid_slowed_machine_days = 7
+    assert set(again.avoided_now()) == {machine, "m-other"}
+
+
+async def test_a_host_whose_card_slowed_itself_down_is_released_where_it_would_be_parked(db, tmp_path, monkeypatch):
+    supervisor, fleet, host = await rented(db, tmp_path, monkeypatch)
+    await fleet.park(host, "no traffic")
+    assert host.released and host.host_id not in fleet.hosts
+    (event,) = supervisor.events.recent(5, kind="released")
+    assert "released rather than parked" in event["summary"] and "slowed itself down" in event["summary"]
+
+
+async def parked(db):
+    fleet = make_fleet(db, FakeProvider(offers=offers()), teardown={"idle_minutes": 1})
+    host = await fleet.prepare(max_spend=1.00, max_hours=2)
+    await fleet.park(host, "between runs")
+    assert host.state == "parked"
+    return fleet, host, fleet.open_lease(workers=4, max_hours=2, max_spend=1.0, allow_rent=True)
+
+
+async def test_a_parked_host_on_such_a_machine_is_released_where_it_would_be_started_again(db):
+    fleet, host, lease = await parked(db)
+    fleet.avoid_slowed_machine(host, "787 of 2430 MHz")
+    assert await fleet.restart_parked(lease) is None
+    assert host.released and not [i for i in fleet.provider.instances.values() if i.state != "destroyed"]
+
+
+async def test_a_parked_host_avoided_for_another_reason_is_started_as_before(db):
+    fleet, host, lease = await parked(db)
+    fleet.avoid(host.offer.machine_id, "a bid on it lost")
+    assert await fleet.restart_parked(lease) is host
+
+
+async def test_a_parked_host_is_started_again_once_the_operator_lifted_it(db):
+    fleet, host, lease = await parked(db)
+    fleet.avoid_slowed_machine(host, "787 of 2430 MHz")
+    host.card_slowed = "787 of 2430 MHz"
+    fleet.rented.teardown.avoid_slowed_machine_days = 0
+    assert await fleet.restart_parked(lease) is host
 
 
 async def test_what_a_rented_machine_says_never_stops_the_look_at_it(db, tmp_path, monkeypatch):
@@ -441,15 +556,15 @@ async def test_what_a_rented_machine_says_never_stops_the_look_at_it(db, tmp_pat
 
 async def test_a_shorter_reason_does_not_bring_a_machine_back_sooner_nor_a_restart(db):
     fleet = make_fleet(db, FakeProvider(offers=[default_offer("o", "m")]))
-    fleet.avoid("m", "has a card that slowed itself down", minutes=7 * 1440)
-    until = fleet.avoided["m"][0]
+    until = fleet.avoid_slowed_machine(await fleet.prepare(max_spend=1.00, max_hours=2), "787 of 2430 MHz")
     fleet.avoid("m", "never started")
-    assert fleet.avoided["m"][0] == until
+    fleet.avoided["m"] = (time.time() - 1, "never started")  # its hour is over
+    assert "slowed" in fleet.avoided_now()["m"]
     for n in range(250):  # a week of lost bids, each an avoidance of its own
         fleet.avoid(f"other-{n}", "lost", minutes=30)
     again = make_fleet(db, FakeProvider())
     again.avoid("m", "never started")  # before anything read the list back
-    assert again.avoided["m"][0] == pytest.approx(until, abs=1) and "slowed" in again.avoided_now()["m"]
+    assert "slowed" in again.avoided_now()["m"] and again.slowed_machines["m"][0] == pytest.approx(until, abs=1)
 
 
 def test_the_console_draws_a_hosts_cards():

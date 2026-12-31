@@ -258,7 +258,7 @@ function cardsHeat(cards) {
     cards.slowed ? el("div", { class: "error" },
       `A card has slowed itself down since ${clock(cards.slowed_since)}: ${cards.slowed_why || ""}. The machine works on, slower.`) : null,
     ...(cards.cards || []).map((c) => el("div", {}, `${c.card}: `,
-      [said(c.temperature_c, " °C"),
+      [said(c.temperature_c, " °C"), said(c.junction_temperature_c, " °C at its hottest point"),
         c.core_clock_mhz == null ? null : `${c.core_clock_mhz}${c.core_clock_max_mhz == null ? "" : ` of ${c.core_clock_max_mhz}`} MHz`,
         said(c.busy_percent, "% busy")].filter(Boolean).join(" · "),
       (c.held_by || []).length ? el("span", { class: "muted" }, ` · clock held by ${c.held_by.join(", ").replaceAll("_", " ")}`) : null)));
@@ -2800,7 +2800,7 @@ const TEARDOWN_FIELDS = [
   ["teardown", "pull_retry_after_s", "range", "wait before the second try; it doubles after", 1, 120, 1],
   ["teardown", "avoid_failed_machine_minutes", "range", "a machine that just failed is skipped for this long", 0, 240, 10],
   ["teardown", "avoid_lost_bid_minutes", "range", "a machine a bid just lost on is not bid on again for this long", 0, 240, 5],
-  ["teardown", "avoid_slowed_machine_days", "range", "a machine whose card slowed itself down for heat is not rented again for this many days; 0 avoids none", 0, 30, 1],
+  ["teardown", "avoid_slowed_machine_days", "range", "a machine whose card slowed itself down for heat is not rented again for this many days; 0 has every such machine back", 0, 30, 1],
   ["teardown", "max_hours_without_deadman", "range", "the longest lease allowed where nothing on the host can stop it billing", 0.5, 12, 0.5],
 ];
 
@@ -4748,7 +4748,7 @@ const marketPanel = (market) => {
   }
   const skipped = Object.entries(market.avoided || {});
   const avoidedNote = skipped.length ? el("p", { class: "muted" },
-    "Skipped for now because they just failed: ",
+    "Skipped for now, each for its own reason: ",
     skipped.map(([machine, why]) => `${machine} (${why})`).join(" · ")) : null;
   // "Could not ask" is not "nothing out there" — say which, or an operator reads a throttled
   // provider as an empty market and goes looking for the wrong problem (D44).

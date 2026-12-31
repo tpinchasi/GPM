@@ -1,8 +1,8 @@
 """Watching the machines' cards for one that has slowed itself down (D396).
 
 Every pass already asks each machine's agent for its facts; what those say of the cards' heat and
-clock is judged here (`card_heat`), and an episode — from when a card counts as slowed until every
-card of the machine has run without it for as long — is said once in the event log, with its figures,
+clock is judged here (`card_heat`), and an episode — from when a card counts as slowed until none
+of the machine's does — is said once in the event log, with its figures,
 and once more when it is over. Nothing here asks a machine anything, and nothing here gives one up:
 what follows for renting is the supervisor's (`Supervisor._look_at_cards`).
 """
@@ -63,9 +63,10 @@ class CardWatch:
         for host_id in [h for h in self.machines if h not in present]:
             del self.machines[host_id]
 
-    def _known(self, host_id: str) -> Machine:
+    def _known(self, host_id: str, at: float, cfg: SlowedCardsConfig) -> Machine:
         """This host's record — on the first look, with the episode a supervisor before this one said
-        and did not see the end of, so a restart does not say it again."""
+        and did not see the end of, its cards still counted as slowed: a restart neither says it again
+        nor ends it before they are seen to run without it."""
         machine = self.machines.get(host_id)
         if machine is None:
             machine = self.machines[host_id] = Machine()
@@ -73,7 +74,9 @@ class CardWatch:
             ended = self.events.recent(1, kind=ENDED, host_id=host_id)
             if began and not (ended and ended[0]["id"] > began[0]["id"]):
                 machine.since, machine.said = began[0]["ts"], True
-                machine.why = str((began[0]["numbers"] or {}).get("why") or "its card had slowed itself down")
+                numbers = began[0]["numbers"] or {}
+                machine.why = str(numbers.get("why") or "its card had slowed itself down")
+                machine.tracks = {str(key): card_heat.taken_over(at, cfg) for key in numbers.get("card_keys") or ()}
         return machine
 
     def look(self, host_id: str, facts: Optional[dict[str, Any]], shares: Optional[str] = None) -> Optional[Episode]:
@@ -88,9 +91,9 @@ class CardWatch:
             elif host_id in self.machines:
                 self.machines[host_id].cards = None
             return None
-        machine = self._known(host_id)
-        machine.shares = shares
         at = self.clock() - card_heat.look_age_s(facts)
+        machine = self._known(host_id, at, cfg)
+        machine.shares = shares
         machine.cards = cards
         # A card that is not in this answer keeps its track: a look may miss one and find it again.
         for card in cards:
@@ -98,10 +101,10 @@ class CardWatch:
         present, many = {card.key for card in cards}, len(machine.tracks) > 2 * card_heat.MOST_CARDS
         machine.tracks = {key: track for key, track in machine.tracks.items()
                           if key in present or (not many and at - (track.looked_at or 0.0) < GONE_AFTER_S)}
-        now_slowed = [track for track in machine.tracks.values() if track.slowed and track.slowest is not None]
+        now_slowed = {key: track for key, track in machine.tracks.items() if track.slowed}
         if now_slowed and machine.since is None:
             return self._begin(host_id, machine, now_slowed, cfg)
-        if machine.since is not None and self._over(machine, cards, cfg):
+        if machine.since is not None and not now_slowed:
             since, said = machine.since, machine.said
             machine.since, machine.why, machine.said = None, "", False
             if said:
@@ -110,25 +113,18 @@ class CardWatch:
                     numbers={"minutes": round((time.time() - since) / 60, 1)}, host_id=host_id)
         return None
 
-    def _over(self, machine: Machine, cards: list[card_heat.Card], cfg: SlowedCardsConfig) -> bool:
-        """Whether an episode has ended: no card counts as slowed, and one was seen to run without it
-        for as long as it takes to count — which a supervisor that took the episode over has yet to see."""
-        tracks = [machine.tracks[card.key] for card in cards]
-        return (not any(track.slowed or track.slowed_s for track in machine.tracks.values())
-                and any(track.not_slowed_s >= cfg.for_minutes * 60 for track in tracks))
-
-    def _begin(self, host_id: str, machine: Machine, slowed: list[card_heat.Track],
+    def _begin(self, host_id: str, machine: Machine, slowed: dict[str, card_heat.Track],
                cfg: SlowedCardsConfig) -> Optional[Episode]:
-        worst = min(slowed, key=lambda t: t.slowest.core_clock_mhz / t.slowest.core_clock_max_mhz)
+        worst = min(slowed.values(), key=lambda t: t.slowest.core_clock_mhz / t.slowest.core_clock_max_mhz)
         machine.since, machine.why = time.time(), "; ".join(worst.why)
         machine.said = not (machine.shares is not None and any(
             other is not machine and other.shares == machine.shares and other.since is not None
             for other in self.machines.values()))
         if not machine.said:
             return None  # another host on the same machine has said it
-        return Episode(host_id, f"{worst.slowest.name} has slowed itself down: {machine.why}, for "
-                                f"{cfg.for_minutes:g} minutes of work",
-                       {**worst.slowest.figures(), "minutes": round(worst.slowed_s / 60, 1), "cards_slowed": len(slowed),
+        return Episode(host_id, f"{worst.slowest.name} has slowed itself down: {machine.why}, counted over at "
+                                f"least {cfg.for_minutes:g} minutes of work",
+                       {**worst.slowest.figures(), "cards_slowed": len(slowed), "card_keys": sorted(slowed),
                         "why": machine.why})
 
     def view(self, host_id: str) -> Optional[dict[str, Any]]:
@@ -141,6 +137,6 @@ class CardWatch:
         for card in machine.cards or []:
             track = machine.tracks.get(card.key, card_heat.Track())
             cards.append({**card.figures(), "judged": track.judgement.state, "reasons": list(track.judgement.reasons),
-                          "slowed_for_s": round(track.slowed_s, 1)})
+                          "slowed_count_s": round(track.level_s, 1)})
         return {"slowed": machine.since is not None, "slowed_since": machine.since,
                 "slowed_why": machine.why or None, "cards": cards}

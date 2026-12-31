@@ -1906,7 +1906,8 @@ read — one that was not is absent, never zero:
 
 | Field | Of an NVIDIA card (`nvidia-smi`) | Of an AMD card (the kernel's files, in its device's directory) |
 |---|---|---|
-| `temperature_c` | `temperature.gpu` | `hwmon`'s sensor labelled `edge`, else `junction` |
+| `temperature_c` | `temperature.gpu` | `hwmon`'s sensor labelled `edge` |
+| `junction_temperature_c` | — | `hwmon`'s sensor labelled `junction`, the card's hottest point, only where it gives no `edge` |
 | `core_clock_mhz` | `clocks.current.graphics` | `hwmon`'s `sclk`, else the starred line of `pp_dpm_sclk` |
 | `core_clock_max_mhz` | `clocks.max.graphics` | the highest of `pp_dpm_sclk` |
 | `busy_percent` | `utilization.gpu` | `gpu_busy_percent` |

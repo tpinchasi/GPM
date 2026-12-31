@@ -28,8 +28,8 @@ HELD_BY_HARDWARE = ("hardware_slowdown", "hardware_power_brake")
 HELD_BY = (*HELD_BY_HEAT, *HELD_BY_HARDWARE, "idle", "application_clocks", "power_cap", "sync_boost",
            "display_clock", "other")
 
-#: The most one look adds to how long a card has been slowed, or has not: after a longer gap —
-#: an agent that did not answer — nobody saw what the card did in between.
+#: The most one look counts for: after a longer gap — an agent that did not answer — nobody saw what
+#: the card did in between.
 MOST_BETWEEN_LOOKS_S = 60.0
 
 SLOWED, NOT_SLOWED, NOT_JUDGED = "slowed", "not_slowed", "not_judged"
@@ -43,6 +43,8 @@ class Card:
     key: str
     name: str
     temperature_c: Optional[float] = None
+    #: Its hottest point's, from a card that gives no other: shown, never judged by — it runs far hotter.
+    junction_temperature_c: Optional[float] = None
     core_clock_mhz: Optional[float] = None
     core_clock_max_mhz: Optional[float] = None
     busy_percent: Optional[float] = None
@@ -51,10 +53,12 @@ class Card:
 
     @property
     def says_anything(self) -> bool:
-        return any(v is not None for v in (self.temperature_c, self.core_clock_mhz, self.busy_percent))
+        return any(v is not None for v in (self.temperature_c, self.junction_temperature_c, self.core_clock_mhz,
+                                                 self.busy_percent))
 
     def figures(self) -> dict[str, Any]:
-        return {"card": self.name, "temperature_c": self.temperature_c, "core_clock_mhz": self.core_clock_mhz,
+        return {"card": self.name, "temperature_c": self.temperature_c,
+                "junction_temperature_c": self.junction_temperature_c, "core_clock_mhz": self.core_clock_mhz,
                 "core_clock_max_mhz": self.core_clock_max_mhz, "busy_percent": self.busy_percent,
                 "held_by": None if self.held_by is None else list(self.held_by)}
 
@@ -84,6 +88,7 @@ def cards_of(facts: Any) -> list[Card]:
             key=address if isinstance(address, str) and _PCI_ADDRESS.fullmatch(address) else f"{number}:{name}",
             name=f"card {number} ({name})" if name else f"card {number}",
             temperature_c=_figure(said.get("temperature_c"), 1, 200),
+            junction_temperature_c=_figure(said.get("junction_temperature_c"), 1, 200),
             core_clock_mhz=_figure(said.get("core_clock_mhz"), 1, 20_000),
             core_clock_max_mhz=_figure(said.get("core_clock_max_mhz"), 1, 20_000),
             busy_percent=_figure(said.get("busy_percent"), 0, 100),
@@ -144,10 +149,11 @@ def _words(held: Any) -> str:
 class Track:
     """One card over the looks at it."""
 
-    #: Whether it counts as slowed: it was for long enough, and has not since been found not slowed for as long.
+    #: Whether it counts as slowed.
     slowed: bool = False
-    slowed_s: float = 0.0
-    not_slowed_s: float = 0.0
+    #: Seconds of work found slowed, less those found not, never below 0 nor above what it takes to
+    #: count: at the top the card counts as slowed, and back at 0 it no longer does.
+    level_s: float = 0.0
     #: The last look, what it found, and when a look last judged the card.
     looked_at: Optional[float] = None
     judgement: Judgement = Judgement(NOT_JUDGED, ("not looked at yet",))
@@ -157,30 +163,31 @@ class Track:
     why: tuple[str, ...] = ()
 
 
+def taken_over(at: float, cfg: "SlowedCardsConfig") -> Track:
+    """The track of a card a supervisor before this one said was slowed, and did not see recover."""
+    return Track(slowed=True, level_s=cfg.for_minutes * 60, looked_at=at, judged_at=at)
+
+
 def follow(track: Track, card: Card, at: float, cfg: "SlowedCardsConfig") -> Track:
     """The card's track with one more look, made `at` (seconds, only ever growing).
 
-    Time counts only between two looks in a row that found the same. A look that could not judge the
-    card — idle between two pieces of work — neither adds to it nor undoes it, until none has judged
-    it for as long as the card must be slowed for. The same look answered twice is not two."""
+    A look that finds the card slowed adds the time since the look before it, one that finds it
+    working and not slowed takes the same away, and one that cannot judge it — idle between two pieces
+    of work — changes nothing: a card slowed for most of its work is noticed, however its looks are
+    mixed, and one that is hot for moments is not. Once no look has judged it for longer than it takes
+    to count, what was counted towards a change is forgotten: work that ended long ago says nothing of
+    work now, and an episode is not over for want of it. The same look answered twice is not two."""
     if track.looked_at is not None and at - track.looked_at < 0.5:
         return track
     found, needed = judge(card, cfg), cfg.for_minutes * 60
-    slowed_s, not_slowed_s, judged_at = track.slowed_s, track.not_slowed_s, track.judged_at
+    level, judged_at, slowed = min(track.level_s, needed), track.judged_at, track.slowed
     if judged_at is not None and at - judged_at > needed + MOST_BETWEEN_LOOKS_S:
-        slowed_s = not_slowed_s = 0.0
-    step = (min(at - track.looked_at, MOST_BETWEEN_LOOKS_S)
-            if track.looked_at is not None and track.judgement.state == found.state else 0.0)
-    if found.state == SLOWED:
-        slowed_s, not_slowed_s, judged_at = slowed_s + step, 0.0, at
-    elif found.state == NOT_SLOWED:
-        slowed_s, not_slowed_s, judged_at = 0.0, not_slowed_s + step, at
-    slowed = track.slowed
-    if slowed_s >= needed:
-        slowed = True
-    elif not_slowed_s >= needed:
-        slowed = False
+        level = needed if slowed else 0.0
+    if found.state != NOT_JUDGED:
+        step = 0.0 if track.looked_at is None else min(at - track.looked_at, MOST_BETWEEN_LOOKS_S)
+        level = min(needed, level + step) if found.state == SLOWED else max(0.0, level - step)
+        slowed = level >= needed or (slowed and level > 0)
+        judged_at = at
     is_slowed = found.state == SLOWED
-    return Track(slowed=slowed, slowed_s=slowed_s, not_slowed_s=not_slowed_s, looked_at=at, judgement=found,
-                 judged_at=judged_at, slowest=card if is_slowed else track.slowest,
-                 why=found.reasons if is_slowed else track.why)
+    return Track(slowed=slowed, level_s=level, looked_at=at, judgement=found, judged_at=judged_at,
+                 slowest=card if is_slowed else track.slowest, why=found.reasons if is_slowed else track.why)
