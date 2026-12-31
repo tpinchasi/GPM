@@ -345,6 +345,41 @@ restarted before the file is written, it reads the word before, until the pool's
 supervisor restarted meanwhile says it too. The plan of removing a host out of service, or its agent, or switching `manage_models` off
 while it is out, says the same: its agent will not be told it is back.
 
+### 3.5 A card that has slowed itself down (D396)
+
+A card that runs too hot lowers its own clock, and work on it takes several times longer while every
+health check passes. The pass already asks each machine's agent for its facts; what they say of each
+card (host-agent.md §3) is checked — bounded, and dropped where it is not a figure a card can have —
+and judged by a pure function that returns its reasons (`card_heat`). One look finds a card
+
+- **slowed** where it is at least `busy_percent` (50) busy, its core clock is below `clock_below`
+  (0.5) of its highest, **and** it is held there by heat or a hardware slowdown
+  (`software_thermal_slowdown`, `hardware_thermal_slowdown`, `hardware_slowdown`,
+  `hardware_power_brake`). A power cap or a set clock alone is not one. Where the maker's tool does
+  not say what holds the clock, a card at `hot_c` (85 °C) or more is taken to be held by heat, and the
+  reasons say that it was taken so;
+- **not slowed** where it is as busy and not so;
+- **not judged** where it is less busy — an idle card lowers its clock by design — or a figure is missing.
+
+It counts as slowed after `for_minutes` (5) of it: the time between two looks in a row that found the
+same, at most a minute for any two. A look that did not judge it adds nothing and undoes nothing,
+until none has judged it for longer than that; one that found it not slowed starts the count over.
+The same look at the cards answered twice (`cards_read_age_s`) is one. Nothing is asked more often
+than it was: the pass's own looks are the samples.
+
+**What follows.** One event an episode, `card_slowed`, with the figures and the reasons — said once
+for the operator's hosts that share a machine (D273), and not again by a supervisor restarted
+meanwhile — and `card_slowed_over` once no card counts and one has been seen busy without it as long. For a
+**rented** machine, the machine (never the offer) is not rented again for
+`rented.teardown.avoid_slowed_machine_days` (7; 0 avoids none), by the avoid list (§6.1), counted again
+from its release where the card was still slowed then; where the provider's id names a class of
+machine (`machine_ids_are_machines` false) it is not put aside, and the event says so. **No machine is
+given up for it**: its host serves on. On the operator's own machines it is an event only.
+
+The host's detail and the console show each card's figures, what they were judged and why. An agent
+that says none of this — an older one, an Apple card's — changes nothing. `pool.slowed_cards.enabled:
+false` turns it off.
+
 ## 4. Cost controls
 
 Ordered by value — idle time, not the hourly rate, dominates cost.
@@ -590,8 +625,10 @@ changes, its figures aside — not for a machine already on its way, nor with no
    held asks the market fresh.
    A bid that loses puts its machine aside for `avoid_lost_bid_minutes` and ends the round (D124);
    a create refused as gone that made an instance anyway (found under its label and destroyed)
-   puts its machine aside for `avoid_failed_machine_minutes`. Every machine put aside is read back
-   from the event log after a restart, until its time is up. A refusal is recorded with the
+   puts its machine aside for `avoid_failed_machine_minutes`. One whose card slowed itself down is
+   put aside for `avoid_slowed_machine_days` (§3.5). Every machine put aside is read back
+   from the event log after a restart, until its time is up; the latest time given counts, so a
+   shorter reason since never brings a machine back sooner (D396). A refusal is recorded with the
    provider's own answer (`provider_response`), credential-named fields redacted, whichever
    provider gave it.
    A workload whose budget carries none of a round's offers is not searched for again until its
@@ -1123,6 +1160,12 @@ pool:
     recently_loaded_s: 120                     # a model loaded more lately is never unloaded
     refusal_max_age_s: 120                     # a refusal older than this when first read is left alone
     max_unloads: 4                             # the most models one round unloads
+  slowed_cards:                                # §3.5, D396: a card held far below its clock by heat
+    enabled: true
+    busy_percent: 50                           # a card less busy is not judged
+    clock_below: 0.5                           # of its highest core clock
+    for_minutes: 5                             # of work, over many looks
+    hot_c: 85                                  # taken for heat at this and over, where the tool gives no reason
 
 router:
   listen: 127.0.0.1:11435
@@ -1203,7 +1246,8 @@ rented:
                 on_demand_crossover: 0.8, attempts: 3, retry_market_every_min: 10 }
     spend:    { cap_safety_margin: 0.10, margin_without_reported_charges: 0.25, drift_alert: 0.15 }  # a connection's own where set
     prepare:  { max_park_hours: 72, default_when_ready: join }
-    teardown: { idle_minutes: 2, destroy_idle_minutes: 5, drain_timeout_s: 300, deadman_minutes: 20, deadman_action: destroy }
+    teardown: { idle_minutes: 2, destroy_idle_minutes: 5, drain_timeout_s: 300, deadman_minutes: 20, deadman_action: destroy,
+                avoid_slowed_machine_days: 7 }  # D396; 0 avoids none
 
 capacity_profiles:                             # workers per hardware class; first match wins
   - match: { hardware: "1x RTX PRO 6000 Max-Q" }  # the offer's hardware, compared whole

@@ -932,6 +932,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "state_not_written": agents.state_not_written(view),
                     "asked_at": view.asked_at if view else None,
                     "facts": view.facts if view and view.reachable else None,
+                    # Its cards' heat and clock, checked and judged (D396); None where it says none.
+                    "cards": supervisor.cards.view(host.host_id),
                     "manages_models": host.config.agent.manage_models,
                     "wanted_engine_settings": agents.wanted_engine_settings(host.config.workers, len(host.required_tags)),
                     "models": view.models if view and view.reachable else None,
@@ -1002,6 +1004,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                         "image": host.instance.spec.image if getattr(host, "instance", None) and getattr(host.instance, "spec", None) else None,
                         "machine": host.offer.machine_id,
                         "hardware": host.offer.hardware,
+                        "card_slowed": host.card_slowed,
                         "bid_hourly": host.bid_hourly,
                         # A pool may hold both at once (D55): which can be outbid, which cannot.
                         "interruptible": host.interruptible,
@@ -3642,6 +3645,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - a detail view never fails over a detail
                 detail["provider"] = {"state": "unknown", "detail": str(exc)}
 
+        # Its cards' heat and clock, and whether one has slowed itself down (D396); None where its
+        # agent says nothing of them.
+        detail["cards"] = supervisor.cards.view(host_id)
         detail["required_tags"] = sorted(required)
         # This machine's own engine, not the pool's default (D93): asked with the wrong
         # adapter, a vLLM host read as "not answering: 405 /api/ps" while it was.

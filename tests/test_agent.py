@@ -112,7 +112,8 @@ def test_a_driver_that_does_not_know_compute_cap_keeps_the_cards_name_memory_and
     assert [c["name"] for c in cards] == ["NVIDIA RTX A6000", "NVIDIA GeForce RTX 2080 Ti"]
     assert [c["memory_bytes"] for c in cards] == [49140 * 1024 * 1024, 11264 * 1024 * 1024]
     assert all("compute_capability" not in c and c["driver"] == "470.82.01" for c in cards)
-    assert asked[:3] == [" ".join(q) for q in (agent_facts.NVIDIA_CARDS, agent_facts.NVIDIA_DETAILS, agent_facts.NVIDIA_DRIVER)]
+    assert asked == [" ".join(q) for q in (agent_facts.NVIDIA_CARDS, *agent_facts.NVIDIA_DETAILS_NOW,
+                                           agent_facts.NVIDIA_DETAILS, agent_facts.NVIDIA_DRIVER)]
 
     probes, _ = nvidia_box(details=None, driver=None)
     assert all(set(c) == {"kind", "name", "memory_bytes", "unified"} for c in agent_facts.accelerators(probes))

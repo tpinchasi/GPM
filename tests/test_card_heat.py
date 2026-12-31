@@ -1,0 +1,461 @@
+"""A card that has slowed itself down is noticed, said once, and its machine is not rented again for
+a while (D396). Found live: a rented card at 84 °C ran at 787 of its 2,430 MHz for most of a session,
+and nothing in the pool said so.
+
+What the agent reads, against what `nvidia-smi` would print and a tree of the kernel's files; what
+the pool makes of it, as pure functions and through the supervisor's own pass, against the fake
+provider. No card, no tool, nothing rented."""
+
+import json
+import sys
+import time
+
+import httpx
+import pytest
+from fakes.harness import APP_KEY, EngineSpec, ServerHandle, pool_harness
+from gpm_agent import facts as agent_facts
+from gpm_server import card_heat
+from gpm_server.config import SlowedCardsConfig
+from gpm_server.db import Database
+from gpm_server.ledger import EventLog
+from gpm_server.providers import FakeProvider, default_offer
+from gpm_server.supervisor import Supervisor, hostagent
+from gpm_server.supervisor.card_watch import CardWatch
+from gpm_server.supervisor.control import create_control_app
+from pydantic import ValidationError
+from test_agent import AGENT_KEY, agent_block
+from test_agent_amd_cards import RX_7900_XTX, KernelFiles
+from test_workload_fleet import make_fleet, offers
+
+CFG = SlowedCardsConfig()
+ADMIN_KEY = "gpmx_multi_admin"
+EVENT, THROTTLE, NEITHER = (" ".join(form) for form in agent_facts.NVIDIA_DETAILS_NOW)
+CARDS = " ".join(agent_facts.NVIDIA_CARDS)
+DETAILS = " ".join(agent_facts.NVIDIA_DETAILS)
+
+# --- what the agent reads ---
+
+
+class Tool:
+    """An `nvidia-smi` that answers the queries it is given and refuses every other."""
+
+    def __init__(self, answers, takes_s=0.0):
+        self.answers, self.asked, self.now, self.takes_s = answers, [], 1000.0, takes_s
+        self.probes = agent_facts.Probes(system=lambda: "Linux", machine=lambda: "x86_64", run=self.run,
+                                         read=lambda path: None, sysfs="/nowhere", clock=lambda: self.now)
+
+    def run(self, command):
+        self.asked.append(" ".join(command))
+        said = self.answers.get(self.asked[-1])
+        self.now += self.takes_s if said is None else 0.0
+        return said
+
+    def look(self):
+        self.asked.clear()
+        return agent_facts.accelerators(self.probes)
+
+
+ONE = "NVIDIA RTX PRO 6000, 97887\n"
+
+
+def test_a_cards_heat_and_clock_are_read_in_the_run_that_reads_its_details():
+    tool = Tool({CARDS: ONE, EVENT: "12.0, 580.95.05, 84, 787, 2430, 99, 0x0000000000000020\n"})
+    (card,) = tool.look()
+    assert card["compute_capability"] == "12.0" and card["driver"] == "580.95.05"
+    assert (card["temperature_c"], card["core_clock_mhz"], card["core_clock_max_mhz"], card["busy_percent"]) == (
+        84, 787, 2430, 99)
+    assert card["clock_held_by"] == ["software_thermal_slowdown"]
+    assert tool.asked == [CARDS, EVENT], "no run of the tool beyond the two there were"
+
+
+@pytest.mark.parametrize("form, held", [(THROTTLE, ["power_cap"]), (NEITHER, None)])
+def test_an_older_tool_is_asked_by_the_name_it_knows_and_asked_no_other_again(form, held):
+    line = "8.6, 470.82.01, 60, 1400, 2100, 90" + (", 0x4" if held else "")
+    tool = Tool({CARDS: ONE, form: line + "\n"})
+    (card,) = tool.look()
+    assert card["core_clock_mhz"] == 1400 and card.get("clock_held_by") == held
+    assert tool.asked[-1] == form
+    tool.look()
+    assert tool.asked == [CARDS, form]
+    tool.now += agent_facts.NVIDIA_FORM_KEPT_S
+    tool.answers[EVENT] = line + "\n"  # its driver was upgraded meanwhile
+    tool.look()
+    assert tool.asked == [CARDS, EVENT]
+
+
+def test_a_tool_that_knows_none_of_it_says_what_it_said_before():
+    tool = Tool({CARDS: ONE, DETAILS: "8.6, 470.82.01\n"})
+    for _ in range(2):
+        (card,) = tool.look()
+        assert card == {"kind": "cuda", "name": "NVIDIA RTX PRO 6000", "memory_bytes": 97887 * 1024 * 1024,
+                        "unified": False, "compute_capability": "8.6", "driver": "470.82.01"}
+    assert tool.asked == [CARDS, DETAILS]
+
+
+def test_a_run_that_took_all_its_time_is_not_followed_by_the_other_forms():
+    tool = Tool({CARDS: ONE, DETAILS: "8.6, 580.1\n"}, takes_s=5.0)
+    assert tool.look()[0]["compute_capability"] == "8.6"
+    assert tool.asked == [CARDS, EVENT, DETAILS]
+
+
+def test_a_form_that_worked_and_fails_once_costs_that_look_its_figures_alone():
+    tool = Tool({CARDS: ONE, EVENT: "12.0, 580.1, 50, 2000, 2430, 90, 0x0\n", DETAILS: "12.0, 580.1\n"})
+    assert tool.look()[0]["clock_held_by"] == []
+    said = tool.answers.pop(EVENT)
+    (card,) = tool.look()
+    assert card["compute_capability"] == "12.0" and "core_clock_mhz" not in card
+    tool.answers[EVENT] = said
+    assert tool.look()[0]["core_clock_mhz"] == 2000
+
+
+def test_a_figure_a_card_does_not_give_is_absent_never_zero():
+    tool = Tool({CARDS: ONE, EVENT: "8.6, 580.1, [N/A], [Not Supported], 0, [Unknown Error], [N/A]\n"})
+    (card,) = tool.look()
+    assert not {"temperature_c", "core_clock_mhz", "core_clock_max_mhz", "busy_percent", "clock_held_by"} & set(card)
+    assert card["driver"] == "580.1"
+    tool.answers[EVENT] = "one line that reads as nothing\n"
+    assert tool.look()[0]["name"] == "NVIDIA RTX PRO 6000"
+
+
+def test_an_idle_card_is_zero_percent_busy_and_an_unknown_bit_is_said_as_other():
+    tool = Tool({CARDS: ONE, EVENT: "8.6, 580.1, 31, 210, 2430, 0, 0x0000000000001001\n"})
+    (card,) = tool.look()
+    assert card["busy_percent"] == 0 and card["clock_held_by"] == ["idle", "other"]
+
+
+def test_apples_card_says_nothing_of_the_kind():
+    probes = agent_facts.Probes(system=lambda: "Darwin", machine=lambda: "arm64", run=lambda command: None)
+    (card,) = agent_facts.accelerators(probes)
+    assert set(card) == {"kind", "name", "memory_bytes", "unified"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the kernel's file names cannot be made on Windows")
+def test_an_amd_cards_heat_and_clock_are_read_from_its_drivers_files(tmp_path):
+    kernel = KernelFiles(tmp_path / "machine")
+    kernel.module()
+    home = kernel.device("0000:03:00.0", **RX_7900_XTX)
+    probes = agent_facts.Probes(system=lambda: "Linux", machine=lambda: "x86_64", run=lambda command: None,
+                                read=lambda path: None, sysfs=str(kernel.root), dev=str(kernel.dev))
+    figures = {"temperature_c", "core_clock_mhz", "core_clock_max_mhz", "busy_percent"}
+    assert not figures & set(agent_facts.accelerators(probes)[0])
+
+    (home / "gpu_busy_percent").write_text("98\n")
+    (home / "pp_dpm_sclk").write_text("0: 500Mhz \n1: 900Mhz *\n2: 2482Mhz \n")
+    (card,) = agent_facts.accelerators(probes)
+    assert (card["core_clock_mhz"], card["core_clock_max_mhz"], card["busy_percent"]) == (900, 2482, 98)
+
+    sensors = home / "hwmon" / "hwmon3"
+    sensors.mkdir(parents=True)
+    for name, said in (("temp1_label", "edge"), ("temp1_input", "88000"), ("temp2_label", "junction"),
+                       ("temp2_input", "101000"), ("freq1_label", "sclk"), ("freq1_input", "870000000")):
+        (sensors / name).write_text(said + "\n")
+    (card,) = agent_facts.accelerators(probes)
+    assert card["temperature_c"] == 88 and card["core_clock_mhz"] == 870
+    assert "clock_held_by" not in card, "the files do not say what holds it"
+    (sensors / "temp1_label").unlink()
+    assert agent_facts.accelerators(probes)[0]["temperature_c"] == 101
+    assert not figures & set(agent_facts.amd_cards(probes)[0]), "the engines' own looks read none of it"
+
+
+# --- what the pool makes of it ---
+
+HOT = {"kind": "cuda", "name": "NVIDIA RTX PRO 6000", "temperature_c": 84, "core_clock_mhz": 787,
+       "core_clock_max_mhz": 2430, "busy_percent": 99, "clock_held_by": ["software_thermal_slowdown"]}
+WELL = {**HOT, "temperature_c": 70, "core_clock_mhz": 2300, "clock_held_by": []}
+IDLE = {**HOT, "temperature_c": 40, "core_clock_mhz": 210, "busy_percent": 0, "clock_held_by": ["idle"]}
+
+
+def facts(*cards, **more):
+    return {"accelerators": list(cards), **more}
+
+
+def judged(**changes):
+    said = {key: value for key, value in {**HOT, **changes}.items() if value is not None}
+    (card,) = card_heat.cards_of(facts(said))
+    return card_heat.judge(card, CFG)
+
+
+@pytest.mark.parametrize("changes, state", [
+    ({}, "slowed"),
+    ({"clock_held_by": ["hardware_slowdown"]}, "slowed"),
+    ({"clock_held_by": ["power_cap", "hardware_thermal_slowdown"]}, "slowed"),
+    ({"clock_held_by": ["power_cap"]}, "not_slowed"),
+    ({"clock_held_by": ["application_clocks"], "temperature_c": 95}, "not_slowed"),
+    ({"clock_held_by": []}, "not_slowed"),
+    ({"core_clock_mhz": 1215}, "not_slowed"),            # half is not below half
+    ({"busy_percent": 10}, "not_judged"),
+    ({"busy_percent": None}, "not_judged"),
+    ({"core_clock_max_mhz": None}, "not_judged"),
+    ({"clock_held_by": None}, "not_slowed"),             # 84 °C alone is not taken for heat
+    ({"clock_held_by": None, "temperature_c": 85}, "slowed"),
+    ({"clock_held_by": None, "temperature_c": None}, "not_judged"),
+])
+def test_a_card_is_slowed_only_when_busy_far_below_its_clock_and_held_there_by_heat_or_hardware(changes, state):
+    found = judged(**changes)
+    assert found.state == state and found.reasons
+
+
+def test_a_judgement_made_without_the_makers_reason_says_so():
+    assert "is not said; taken for heat" in judged(clock_held_by=None, temperature_c=90).reasons[-1]
+
+
+@pytest.mark.parametrize("said", [
+    None, [], "text", {}, {"accelerators": None}, {"accelerators": "x"}, {"accelerators": [None, 3, "x", {}]},
+    facts({"name": ["x"], "temperature_c": "84", "busy_percent": True, "core_clock_mhz": float("nan")}),
+    facts({"temperature_c": 10 ** 400, "core_clock_mhz": -5, "busy_percent": 101}),
+])
+def test_what_is_not_a_cards_figures_is_no_card(said):
+    assert card_heat.cards_of(said) == []
+
+
+def test_an_untrusted_answer_is_bounded():
+    many = card_heat.cards_of(facts(*[{**HOT, "name": "n\x00\n" * 5000, "clock_held_by": [{}, "evil", "power_cap"] * 999}] * 500))
+    assert len(many) == card_heat.MOST_CARDS
+    assert len(many[0].name) < 130 and many[0].name.isprintable() and many[0].held_by == ("power_cap",)
+    assert card_heat.look_age_s({"cards_read_age_s": float("inf")}) == 0.0
+
+
+def follow(*steps, every=10.0, track=None, at=0.0):
+    """A track over looks `every` seconds apart: each step is a card and how many looks find it so."""
+    track = track or card_heat.Track()
+    for said, looks in steps:
+        (card,) = card_heat.cards_of(facts(said))
+        for _ in range(looks):
+            track, at = card_heat.follow(track, card, at, CFG), at + every
+    return track
+
+
+def test_it_takes_five_minutes_over_many_looks():
+    assert not follow((HOT, 30)).slowed, "290 s"
+    assert follow((HOT, 31)).slowed
+    assert not follow((HOT, 2), every=3600.0).slowed, "two looks an hour apart are not an hour"
+
+
+def test_a_look_at_its_clock_starts_it_over_and_a_pause_between_two_jobs_does_not():
+    assert not follow((HOT, 25), (WELL, 1), (HOT, 25)).slowed
+    assert follow((HOT, 16), (IDLE, 3), (HOT, 17)).slowed
+    assert not follow((HOT, 25), (IDLE, 40), (HOT, 25)).slowed, "work that ended long before is another"
+
+
+def test_the_same_look_answered_again_is_not_another():
+    (card,) = card_heat.cards_of(facts(HOT))
+    track = card_heat.follow(card_heat.Track(), card, 100.0, CFG)
+    assert card_heat.follow(track, card, 100.1, CFG) is track
+
+
+def test_it_is_over_only_once_it_has_run_without_it_as_long():
+    slowed = follow((HOT, 31))
+    assert follow((WELL, 5), track=slowed, at=310.0).slowed
+    assert not follow((WELL, 31), track=slowed, at=310.0).slowed
+
+
+@pytest.mark.parametrize("wrong", [{"clock_below": 0}, {"clock_below": 1.5}, {"for_minutes": 0}, {"hot_c": 10}, {"hot": 1}])
+def test_a_threshold_that_means_nothing_is_refused(wrong):
+    with pytest.raises(ValidationError):
+        SlowedCardsConfig.model_validate(wrong)
+
+
+# --- the watch: one event an episode ---
+
+
+@pytest.fixture
+def db(tmp_path):
+    database = Database(tmp_path / "gpm.sqlite3")
+    yield database
+    database.close()
+
+
+class Watched:
+    def __init__(self, db, settings=CFG):
+        self.now, self.events, self.settings = 0.0, EventLog(db), settings
+        self.watch = CardWatch(self.events, lambda: self.settings, clock=lambda: self.now)
+
+    def looks(self, count, *cards, host="box", shares=None, **more):
+        begun = []
+        for _ in range(count):
+            self.now += 10.0
+            episode = self.watch.look(host, facts(*cards, **more), shares)
+            if episode is not None:
+                begun.append(episode)
+                self.events.record("card_slowed", episode.why, numbers=episode.numbers, host_id=host)
+        return begun
+
+    def over(self):
+        return self.events.recent(50, kind="card_slowed_over")
+
+
+def test_an_episode_is_said_once_with_its_figures_and_its_end_once(db):
+    watched = Watched(db)
+    (episode,) = watched.looks(200, WELL, HOT)
+    assert "787 of 2430 MHz (32%)" in episode.why and "84 °C" in episode.why and "card 1" in episode.why
+    assert episode.numbers["core_clock_mhz"] == 787 and episode.numbers["cards_slowed"] == 1
+    assert not watched.looks(5, WELL, WELL) and not watched.looks(100, HOT, HOT), "still the same episode"
+    assert not watched.over()
+    watched.looks(100, WELL, WELL)
+    assert len(watched.over()) == 1
+    assert watched.watch.view("box")["slowed"] is False
+    assert len(watched.looks(40, WELL, HOT)) == 1, "and another is another"
+
+
+def test_a_restarted_supervisor_does_not_say_the_same_episode_again(db):
+    assert len(Watched(db).looks(40, HOT)) == 1
+    again = Watched(db)
+    assert again.looks(40, HOT) == [] and again.watch.slowed("box")
+    again.looks(40, WELL)
+    assert len(again.over()) == 1 and again.watch.slowed("box") is None
+
+
+def test_hosts_on_one_machine_say_it_once_and_two_machines_each_say_it(db):
+    watched = Watched(db)
+    said = [e.host_id for _ in range(60) for host, shares in (("a", "m1"), ("b", "m1"), ("c", "m2"))
+            for e in watched.looks(1, HOT, host=host, shares=shares)]
+    assert sorted(said) in (["a", "c"], ["b", "c"])
+
+
+def test_a_look_answered_again_while_the_tool_hangs_adds_nothing(db):
+    watched = Watched(db)
+    for age in range(0, 1000, 10):
+        assert watched.looks(1, HOT, cards_read_age_s=age) == []
+
+
+def test_turned_off_it_watches_nothing_and_an_agent_that_says_none_changes_nothing(db):
+    watched = Watched(db, SlowedCardsConfig(enabled=False))
+    assert watched.looks(100, HOT) == [] and watched.watch.view("box") is None
+    older = Watched(db)
+    assert older.looks(100, {"kind": "cuda", "name": "x", "memory_bytes": 1}) == []
+    assert older.watch.view("box") is None and older.watch.machines == {}
+
+
+def test_a_card_gone_from_the_answers_does_not_keep_an_episode_open(db):
+    watched = Watched(db)
+    assert len(watched.looks(40, WELL, HOT)) == 1
+    watched.looks(400, WELL)
+    assert len(watched.over()) == 1
+
+
+# --- through the supervisor ---
+
+
+def agent_saying(said):
+    """An agent whose facts are `said`, over the pool's own protocol; its model set is taken."""
+    def answer(request):
+        if request.url.path.endswith("/facts"):
+            return httpx.Response(200, json={"agent": {"version": "0", "protocol": "1"}, "engine": {}, **said})
+        return httpx.Response(200, json={"models": []})
+    return httpx.MockTransport(answer)
+
+
+def test_an_owned_machines_slowed_card_is_an_event_and_is_shown_and_it_serves_on(monkeypatch):
+    with pool_harness([EngineSpec(id="box", resident={"m"})], model_set=["m"],
+                      host_overrides={"box": agent_block(monkeypatch)},
+                      extra_config={"auth": {"app_keys": [APP_KEY], "admin_keys": [ADMIN_KEY]}}) as pool:
+        supervisor, now = pool.supervisor, [0.0]
+        supervisor.cards.clock = lambda: now[0]
+        supervisor._agent_transport = agent_saying(facts(HOT))
+        for _ in range(35):
+            now[0] += 10.0
+            pool.loop.run(supervisor.pass_once())
+        (event,) = supervisor.events.recent(20, kind="card_slowed")
+        assert event["host_id"] == "box" and event["numbers"]["temperature_c"] == 84
+        assert "avoid_until" not in event["numbers"] and not supervisor.events.recent(5, kind="machine_avoided")
+        assert supervisor.hosts["box"].state.value == "ready"
+        server = ServerHandle(create_control_app(supervisor, pool.config), pool.loop)
+        try:
+            with httpx.Client(base_url=server.base_url, headers={"Authorization": f"Bearer {ADMIN_KEY}"}) as http:
+                detail = http.get("/pool/hosts/box").json()["cards"]
+                (host,) = http.get("/pool/status").json()["hosts"]
+        finally:
+            server.stop()
+        assert detail["slowed"] and detail["cards"][0]["core_clock_mhz"] == 787 and detail["cards"][0]["reasons"]
+        assert host["agent"]["cards"]["slowed"] is True
+
+
+async def rented(db, tmp_path, monkeypatch, provider=None, looks=35, **teardown):
+    """A rented host whose agent says its card is hot, over `looks` of the supervisor's looks."""
+    provider = provider or FakeProvider(offers=offers())
+    fleet = make_fleet(db, provider, teardown={"idle_minutes": 1, **teardown})
+    supervisor = Supervisor(fleet.config, db, provider=provider)
+    supervisor.fleet = fleet
+    host = await fleet.prepare(max_spend=1.00, max_hours=2)
+    host.agent = hostagent.RentedAgent(url="http://agent", secret=AGENT_KEY)
+    host.dial_url = "http://127.0.0.1:1"
+    fleet._agent_transport = agent_saying(facts(HOT))
+    now = [0.0]
+    supervisor.cards.clock = lambda: now[0]
+    for _ in range(looks):
+        now[0] += 10.0
+        await supervisor._probe_rented()
+    return supervisor, fleet, host
+
+
+async def test_a_rented_machine_is_put_aside_for_days_and_its_host_works_on(db, tmp_path, monkeypatch):
+    supervisor, fleet, host = await rented(db, tmp_path, monkeypatch)
+    machine = host.offer.machine_id
+    (event,) = supervisor.events.recent(20, kind="card_slowed")
+    assert event["numbers"]["machine"] == machine and "not rented again for 7 days" in event["summary"]
+    assert event["numbers"]["avoid_until"] == pytest.approx(time.time() + 7 * 86400, abs=60)
+    assert not host.released and host.state != "draining"
+    assert "slowed itself down" in fleet.avoided_now()[machine]
+    assert machine in fleet._policy_with_avoided(fleet.rented.offer_policy).avoid_machines
+
+    again = make_fleet(db, FakeProvider(offers=offers()))  # a supervisor started later
+    assert "slowed itself down" in again.avoided_now()[machine]
+
+
+async def test_the_days_count_from_its_release(db, tmp_path, monkeypatch):
+    supervisor, fleet, host = await rented(db, tmp_path, monkeypatch)
+    machine = host.offer.machine_id
+    fleet.avoided[machine] = (time.time() + 3600, "nearly over")  # rented for almost all of the seven days
+    await fleet.destroy(host, "its lease ended")
+    assert fleet.avoided[machine][0] == pytest.approx(time.time() + 7 * 86400, abs=60)
+
+
+async def test_a_class_of_machine_is_never_put_aside_whole(db, tmp_path, monkeypatch):
+    import dataclasses
+
+    provider = FakeProvider(offers=offers())
+    provider.capabilities = dataclasses.replace(provider.capabilities, machine_ids_are_machines=False)
+    supervisor, fleet, host = await rented(db, tmp_path, monkeypatch, provider=provider)
+    (event,) = supervisor.events.recent(20, kind="card_slowed")
+    assert "names a class of machine" in event["summary"] and event["numbers"]["avoid_until"] is None
+    await fleet.destroy(host, "done")
+    assert fleet.avoided_now() == {}
+
+
+async def test_putting_machines_aside_can_be_turned_off_alone(db, tmp_path, monkeypatch):
+    supervisor, fleet, host = await rented(db, tmp_path, monkeypatch, avoid_slowed_machine_days=0)
+    assert len(supervisor.events.recent(20, kind="card_slowed")) == 1
+    assert host.offer.machine_id not in fleet.avoided
+
+
+async def test_what_a_rented_machine_says_never_stops_the_look_at_it(db, tmp_path, monkeypatch):
+    supervisor, fleet, host = await rented(db, tmp_path, monkeypatch, looks=0)
+    for said in (json.loads('{"accelerators": [{"busy_percent": NaN}], "machine_id": {}, "cards_read_age_s": []}'),
+                 facts({**HOT, "clock_held_by": {"a": 1}, "name": 7})):
+        supervisor._look_at_cards(host.host_id, said, host)
+    assert not supervisor.events.recent(20, kind="card_slowed")
+
+
+# --- the avoid list, now holding machines for days ---
+
+
+async def test_a_shorter_reason_does_not_bring_a_machine_back_sooner_nor_a_restart(db):
+    fleet = make_fleet(db, FakeProvider(offers=[default_offer("o", "m")]))
+    fleet.avoid("m", "has a card that slowed itself down", minutes=7 * 1440)
+    until = fleet.avoided["m"][0]
+    fleet.avoid("m", "never started")
+    assert fleet.avoided["m"][0] == until
+    for n in range(250):  # a week of lost bids, each an avoidance of its own
+        fleet.avoid(f"other-{n}", "lost", minutes=30)
+    again = make_fleet(db, FakeProvider())
+    again.avoid("m", "never started")  # before anything read the list back
+    assert again.avoided["m"][0] == pytest.approx(until, abs=1) and "slowed" in again.avoided_now()["m"]
+
+
+def test_the_console_draws_a_hosts_cards():
+    from pathlib import Path
+
+    import gpm_server
+
+    page = (Path(gpm_server.__file__).parent / "console" / "static" / "app.js").read_text()
+    assert page.count("cardsHeat(") == 3 and '"avoid_slowed_machine_days"' in page

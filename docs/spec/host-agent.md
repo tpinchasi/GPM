@@ -1901,6 +1901,24 @@ call, the engines' while the cards are looked at. Ollama's runner looks at the c
 (§2.4) in a thread as well. As the agent stops, the tools a look runs are killed and no other is
 started.
 
+**How each card runs now** (D396), on its entry in `accelerators`, each figure only where it was
+read — one that was not is absent, never zero:
+
+| Field | Of an NVIDIA card (`nvidia-smi`) | Of an AMD card (the kernel's files, in its device's directory) |
+|---|---|---|
+| `temperature_c` | `temperature.gpu` | `hwmon`'s sensor labelled `edge`, else `junction` |
+| `core_clock_mhz` | `clocks.current.graphics` | `hwmon`'s `sclk`, else the starred line of `pp_dpm_sclk` |
+| `core_clock_max_mhz` | `clocks.max.graphics` | the highest of `pp_dpm_sclk` |
+| `busy_percent` | `utilization.gpu` | `gpu_busy_percent` |
+| `clock_held_by` | `clocks_event_reasons.active`, or `clocks_throttle_reasons.active`, its older name: a list of `idle`, `application_clocks`, `power_cap`, `hardware_slowdown`, `sync_boost`, `software_thermal_slowdown`, `hardware_thermal_slowdown`, `hardware_power_brake`, `display_clock`, `other`; empty where nothing holds it | — (the files read do not say) |
+
+An Apple card has none of them. NVIDIA's are read in the same run of the tool as the compute
+capability and the driver's version. The tool refuses a whole query for one field it does not know,
+so it is asked with the new name for the reasons, then the old, then without them, and the form it
+answered is kept for an hour; one that answers none is asked the capability and the driver as
+before, and such a card says none of these. They are part of the look at the cards (above), so they
+are as old as `cards_read_age_s` says, and only that look reads them: no engine's own look does.
+
 **AMD cards** (D302), on Linux: every PCI device the kernel's `amdgpu` driver holds — a device
 under `/sys/bus/pci/devices` whose `vendor` is `0x1002` and whose `driver` link ends in `amdgpu` —
 that the agent was given is one accelerator of kind `rocm`. Nothing else decides: not a name, a

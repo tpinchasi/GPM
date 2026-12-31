@@ -231,6 +231,8 @@ class RentedHost:
     agent: Optional[hostagent.RentedAgent] = None
     agent_facts: Optional[dict] = None
     agent_models: Optional[dict] = None
+    #: Why its card counts as having slowed itself down, while it does (D396).
+    card_slowed: Optional[str] = None
     #: For an engine that loads by being restarted (D97): the models on disk the last time the
     #: pool asked for that restart, and when. One ask per set of downloaded models — a restart
     #: takes minutes, and asking again every pass would only ever interrupt it.
@@ -1677,6 +1679,11 @@ class Fleet:
                 log.warning("%s's estimate to its release was not written: %s", host.host_id, exc)
         self.await_charges(host.connection_name, host.instance, host.host_id, host.lease_id, host.charges_base,
                            released_at)
+        if host.card_slowed:
+            try:
+                self.avoid_slowed_machine(host, host.card_slowed)  # counted from when it could be rented again
+            except Exception as exc:  # noqa: BLE001 — as above: the release stands
+                log.warning("%s's machine was not put aside at its release: %s", host.host_id, exc)
 
     async def read_charges_after_release(self) -> None:
         """Each released machine's charge, asked of its provider every
@@ -4564,30 +4571,63 @@ class Fleet:
         minutes = self.rented.teardown.avoid_failed_machine_minutes if minutes is None else minutes
         if minutes <= 0:
             return
+        self._restore_avoided()
         until = time.time() + minutes * 60
-        self.avoided[machine_id] = (until, why)
+        held, said = self.avoided.get(machine_id), f"{minutes / 1440:g} days" if minutes >= 2880 else f"{minutes:g} minutes"
+        if held is not None and held[0] > until:
+            # Put aside for longer already — for days, for a card that slowed itself down (D396): a
+            # shorter reason since does not bring it back sooner.
+            until, said = held[0], f"{(held[0] - time.time()) / 60:.0f} minutes yet, as before ({held[1]})"
+            minutes = round((held[0] - time.time()) / 60, 1)
+        else:
+            self.avoided[machine_id] = (until, why)
         self.events.record(
             "machine_avoided",
-            f"machine {machine_id} {why}; not bidding on it for {minutes:g} minutes",
+            f"machine {machine_id} {why}; not bidding on it for {said}",
             numbers={"machine": machine_id, "minutes": minutes, "avoid_until": until, "why": why},
         )
 
-    def avoided_now(self) -> dict[str, str]:
+    def avoid_slowed_machine(self, host: RentedHost, why: str) -> Optional[float]:
+        """Do not rent this host's machine again for `avoid_slowed_machine_days`: its card slowed
+        itself down (D396). Until when — or None where it is not put aside: turned off, or its
+        provider's id names a class of machine, whose good ones avoiding it would bar too (as
+        `give_up_for_value`). Asked again at its release, which counts the days from there."""
+        days = self.rented.teardown.avoid_slowed_machine_days
+        if days <= 0 or not self._capability(host, "machine_ids_are_machines", True):
+            return None
+        self._restore_avoided()
+        machine = host.offer.machine_id
+        held = self.avoided.get(machine)
+        if held is None or held[0] < time.time() + days * 86400 * 0.9:  # not again minutes later
+            self.avoid(machine, f"has a card that slowed itself down ({why})", minutes=days * 1440)
+        return self.avoided[machine][0]
+
+    #: How many of the newest avoidances are read back at a start: a machine put aside for days must
+    #: be found behind every bid lost since, each an avoidance of its own.
+    AVOIDANCES_READ = 5000
+
+    def _restore_avoided(self) -> None:
+        """Read back after a restart, once: a machine given up for bad value would be bought straight
+        back, as the cheapest (D75), and one whose bid just lost bid on again at once — the burst of
+        creates that tripped the provider's request limits (D124). The latest time each was put aside
+        until is the one that counts (D396)."""
+        if self._value_avoids_restored:
+            return
+        self._value_avoids_restored = True
         now = time.time()
-        if not self._value_avoids_restored:
-            # Read back after a restart: a machine given up for bad value would be bought straight
-            # back, as the cheapest (D75), and one whose bid just lost bid on again at once — the
-            # burst of creates that tripped the provider's request limits (D124).
-            self._value_avoids_restored = True
-            for event in self.events.recent(200, kind="replaced_for_value"):
-                until, machine = event["numbers"].get("avoid_until"), event["numbers"].get("machine")
-                if until and machine and until > now:
-                    self.avoided.setdefault(machine, (until, "given up for bad value"))
-            for event in self.events.recent(200, kind="machine_avoided"):
+        for kind, otherwise in (("replaced_for_value", "given up for bad value"),
+                                ("machine_avoided", "avoided before a restart")):
+            for event in self.events.recent(self.AVOIDANCES_READ, kind=kind):
                 numbers = event["numbers"] or {}
                 until, machine = numbers.get("avoid_until"), numbers.get("machine")
-                if isinstance(until, (int, float)) and isinstance(machine, str) and until > now:
-                    self.avoided.setdefault(machine, (until, str(numbers.get("why") or "avoided before a restart")))
+                if not isinstance(until, (int, float)) or not isinstance(machine, str) or until <= now:
+                    continue
+                if machine not in self.avoided or self.avoided[machine][0] <= until:  # of two alike, the one said first
+                    self.avoided[machine] = (until, str(numbers.get("why") or otherwise))
+
+    def avoided_now(self) -> dict[str, str]:
+        now = time.time()
+        self._restore_avoided()
         self.avoided = {m: (until, why) for m, (until, why) in self.avoided.items() if until > now}
         skipped = {m: why for m, (_, why) in self.avoided.items()}
         # A machine this pool already rents still appears in the interruptible listing — its

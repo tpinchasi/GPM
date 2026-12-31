@@ -444,6 +444,103 @@ NVIDIA_CARDS = ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noh
 NVIDIA_DETAILS = ["nvidia-smi", "--query-gpu=compute_cap,driver_version", "--format=csv,noheader"]
 NVIDIA_DRIVER = ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"]
 
+#: The same details with how each card runs now (D396), in one run of the tool: its temperature, its
+#: core clock and the most that may be, and how busy it is — with what holds the clock down, under
+#: the name newer tools have for it, under the older name, or, for a tool that knows neither, left
+#: out. The tool refuses a whole query for one field it does not know,
+#: so the forms are asked in this order and the one it answered is kept (`_nvidia_details_now`).
+_NVIDIA_NOW = ("compute_cap,driver_version,temperature.gpu,clocks.current.graphics,clocks.max.graphics,"
+               "utilization.gpu")
+NVIDIA_DETAILS_NOW = [
+    ["nvidia-smi", f"--query-gpu={_NVIDIA_NOW}{reasons}", "--format=csv,noheader,nounits"]
+    for reasons in (",clocks_event_reasons.active", ",clocks_throttle_reasons.active", "")
+]
+#: How long the form the tool answered — or that it answered none — is kept before all are tried
+#: again: a driver may be upgraded while the agent runs.
+NVIDIA_FORM_KEPT_S = 3600.0
+
+#: What holds an NVIDIA card's clock down, by the bits of the tool's mask (`nvml.h`,
+#: `nvmlClocksEventReason…`), in the words the facts say it with.
+NVIDIA_HELD_BY = {
+    0x001: "idle", 0x002: "application_clocks", 0x004: "power_cap", 0x008: "hardware_slowdown",
+    0x010: "sync_boost", 0x020: "software_thermal_slowdown", 0x040: "hardware_thermal_slowdown",
+    0x080: "hardware_power_brake", 0x100: "display_clock",
+}
+_MASK = re.compile(r"0x[0-9a-fA-F]{1,16}")
+
+
+def _running_now(temperature: Optional[int], clock: Optional[int], most: Optional[int],
+                 busy: Optional[int]) -> dict[str, Any]:
+    """How a card runs now, as the facts say it (D396): each figure that was read and can be one. One
+    that was not is left out — never zero, which would be a cold card or a stopped one."""
+    found: dict[str, Any] = {}
+    if temperature is not None and 0 < temperature < 200:
+        found["temperature_c"] = temperature
+    if clock is not None and clock > 0:
+        found["core_clock_mhz"] = clock
+    if most is not None and most > 0:
+        found["core_clock_max_mhz"] = most
+    if busy is not None and 0 <= busy <= 100:
+        found["busy_percent"] = busy
+    return found
+
+
+def _nvidia_now(parts: Sequence[str]) -> dict[str, Any]:
+    """`_running_now` from the last fields of one card's line, with what holds its clock down
+    (`clock_held_by`: a list, empty where nothing does) where the tool said."""
+    found = _running_now(*(_int(part) for part in parts[:4]))
+    if len(parts) > 4 and _MASK.fullmatch(parts[4]):
+        mask = int(parts[4], 16)
+        held = [word for bit, word in NVIDIA_HELD_BY.items() if mask & bit]
+        if mask & ~sum(NVIDIA_HELD_BY):
+            held.append("other")
+        found["clock_held_by"] = held
+    return found
+
+
+def _nvidia_details_now(probes: Probes, count: int) -> Optional[list[dict[str, Any]]]:
+    """Each card's details and how it runs now, or None where the tool answers no form of that
+    question — the details are then asked alone, as ever. The form it answered is kept, so a tool
+    that refuses one is not asked it at every look; a kept form that fails is forgotten, and costs
+    that look its figures and no more. A run that took all its time is no refusal: nothing more is
+    tried."""
+    kept = probes.kept.get("nvidia")
+    if kept is not None and not 0 <= probes.clock() - kept["at"] < NVIDIA_FORM_KEPT_S:
+        kept = None
+    said: Optional[str] = None
+    if kept is not None:
+        if kept["form"] is None:
+            return None
+        said = probes.run(kept["form"])
+        if said is None:
+            del probes.kept["nvidia"]
+    else:
+        for form in NVIDIA_DETAILS_NOW:
+            began = probes.clock()
+            said = probes.run(form)
+            if said is not None:
+                break
+            if probes.clock() - began >= _TIMEOUT_S:
+                return None
+        probes.kept["nvidia"] = {"form": form if said is not None else None, "at": probes.clock()}
+    if said is None:
+        return None
+    lines = [line for line in said.splitlines() if line.strip()]
+    if len(lines) != count:
+        return [{} for _ in range(count)]
+    details = []
+    for line in lines:
+        parts = [part.strip() for part in line.split(",")]
+        found: dict[str, Any] = {}
+        if len(parts) in (6, 7):
+            if _CAPABILITY.fullmatch(parts[0]):
+                found["compute_capability"] = parts[0]
+            if _DRIVER.fullmatch(parts[1]):
+                found["driver"] = parts[1]
+            found.update(_nvidia_now(parts[2:]))
+        details.append(found)
+    return details
+
 
 def _nvidia_details(probes: Probes, count: int) -> list[dict[str, str]]:
     """Each card's compute capability and driver's version, in the order `nvidia-smi` lists the
@@ -471,10 +568,10 @@ def _nvidia_details(probes: Probes, count: int) -> list[dict[str, str]]:
     return [{"driver": line} if _DRIVER.fullmatch(line) else {} for line in lines]
 
 
-def nvidia_cards(probes: Probes) -> Optional[list[dict[str, Any]]]:
+def nvidia_cards(probes: Probes, *, running_now: bool = False) -> Optional[list[dict[str, Any]]]:
     """The NVIDIA cards `nvidia-smi` lists — each with its compute capability and the driver's
-    version where those could be read — or None where it did not answer: no driver, or none
-    that works."""
+    version where those could be read, and, `running_now`, its heat and clock (D396) — or None where
+    it did not answer: no driver, or none that works."""
     said = probes.run(NVIDIA_CARDS)
     if said is None:
         return None
@@ -488,7 +585,8 @@ def nvidia_cards(probes: Probes) -> Optional[list[dict[str, Any]]]:
                 "memory_bytes": size * 1024 * 1024 if size is not None else None, "unified": False,
             })
     if cards:
-        for card, details in zip(cards, _nvidia_details(probes, len(cards)), strict=True):
+        found = _nvidia_details_now(probes, len(cards)) if running_now else None
+        for card, details in zip(cards, found or _nvidia_details(probes, len(cards)), strict=True):
             card.update(details)
     return cards
 
@@ -834,7 +932,53 @@ def _amd_tools_said(
     return said
 
 
-def amd_cards(probes: Probes) -> list[dict[str, Any]]:
+#: One of a card's core clocks as its driver lists them (`pp_dpm_sclk`): "1: 2124Mhz *", the star
+#: on the one in use.
+_CORE_CLOCK = re.compile(r"\s*\w{1,3}:\s*(\d{1,6})\s*mhz\s*(\*?)\s*", re.IGNORECASE)
+#: The most of that list that is read, how many sensor directories are looked in, and how many
+#: temperatures of each.
+_CLOCKS_BYTES = 4096
+_SENSOR_DIRECTORIES = 8
+_TEMPERATURES = 8
+
+
+def _amd_now(device: str) -> dict[str, Any]:
+    """How an AMD card runs now (D396), from its driver's files in the card's own directory: how busy
+    it is (`gpu_busy_percent`), its temperature — at the card's edge, or its hottest point where
+    the card gives no edge — and its core clock (`hwmon`), and the most that clock may be
+    (`pp_dpm_sclk`). The files do not say what holds a clock down, so nothing is said of it."""
+    clocks: list[int] = []
+    in_use: Optional[int] = None
+    try:
+        with open(os.path.join(device, "pp_dpm_sclk"), "rb") as handle:
+            for line in handle.read(_CLOCKS_BYTES).decode("ascii", errors="replace").splitlines():
+                if (match := _CORE_CLOCK.fullmatch(line)) is not None:
+                    clocks.append(int(match.group(1)))
+                    in_use = clocks[-1] if match.group(2) else in_use
+    except OSError:
+        pass
+    sensors = os.path.join(device, "hwmon")
+    try:
+        directories = [os.path.join(sensors, name) for name in sorted(os.listdir(sensors))[:_SENSOR_DIRECTORIES]]
+    except OSError:
+        directories = []
+    temperature: Optional[int] = None
+    for directory in directories:
+        by_label = {_said(os.path.join(directory, f"temp{n}_label")): _int(_said(os.path.join(directory, f"temp{n}_input")))
+                    for n in range(1, _TEMPERATURES + 1)}
+        thousandths = by_label.get("edge")
+        if thousandths is None:
+            thousandths = by_label.get("junction")
+        if temperature is None and thousandths is not None:
+            temperature = round(thousandths / 1000)
+        if _said(os.path.join(directory, "freq1_label")) == "sclk":
+            hertz = _int(_said(os.path.join(directory, "freq1_input")))
+            in_use = round(hertz / 1e6) if hertz is not None else in_use
+    return _running_now(temperature, in_use, max(clocks, default=None),
+                        _int(_said(os.path.join(device, "gpu_busy_percent"))))
+
+
+def amd_cards(probes: Probes, *, running_now: bool = False) -> list[dict[str, Any]]:
     """The AMD cards of this Linux machine (D302): every card the kernel's `amdgpu` driver holds
     that this agent's surroundings were given (`_amd_cards_given`), in the order of their PCI
     addresses, as an NVIDIA card is reported where the two have the same thing to say — `kind`
@@ -851,6 +995,8 @@ def amd_cards(probes: Probes) -> list[dict[str, Any]]:
     name and the target, `rocm-smi` a name where `amd-smi` gave none — and where no tool gave a
     target, the kernel's compute driver says it (`rocm_devices.targets`, D335). A card no tool named is
     named by the kernel's `product_name` (some server cards carry one), else by its PCI ids.
+
+    `running_now`: with its heat and clock as well (`_amd_now`, D396).
 
     No card is left out for its name or its size: a processor's own graphics is listed with the
     memory the kernel says it has."""
@@ -874,11 +1020,14 @@ def amd_cards(probes: Probes) -> list[dict[str, Any]]:
                 kernel_targets = targets(probes)
             if card["pci_address"] in kernel_targets:
                 card["target"] = kernel_targets[card["pci_address"]]
+        if running_now:
+            card.update(_amd_now(aside["home"]))
     return [card for card, _ in cards]
 
 
 def accelerators(probes: Probes) -> Optional[list[dict[str, Any]]]:
-    """Accelerators found, or None when this machine gave no way to tell."""
+    """Accelerators found, or None when this machine gave no way to tell — an NVIDIA or AMD card with
+    how it runs now, where it says (D396). Apple's says nothing of the kind without privilege."""
     found: list[dict[str, Any]] = []
     could_tell = False
 
@@ -891,7 +1040,7 @@ def accelerators(probes: Probes) -> Optional[list[dict[str, Any]]]:
             "memory_bytes": _int(probes.run(["sysctl", "-n", "hw.memsize"])), "unified": True,
         })
 
-    nvidia = nvidia_cards(probes)
+    nvidia = nvidia_cards(probes, running_now=True)
     if nvidia is not None:
         could_tell = True
         found.extend(nvidia)
@@ -901,7 +1050,7 @@ def accelerators(probes: Probes) -> Optional[list[dict[str, Any]]]:
     # else is claimed: there a machine without NVIDIA's answer is one this could not tell about,
     # since it may hold a card of another make, not one with none.
     if probes.system() == "Linux":
-        found.extend(amd_cards(probes))
+        found.extend(amd_cards(probes, running_now=True))
         could_tell = True  # on Linux, none of the above answering means there is none we can use
     return found if could_tell else None
 
