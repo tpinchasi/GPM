@@ -88,6 +88,10 @@ these steps — and does nothing until the budget is confirmed:
 A workload whose start would cross a pool cap — `max_rented_hosts`, `max_hourly_burn`,
 `workloads.max_open` — is refused at creation with the numbers, not started and starved.
 
+**Whole, or not at all** (D397): the workload, its lease, its key and the event that says so are one
+write, with the answer to the program that asked (§11). Whatever fails on the way, no lease is left
+that could rent for it, and its name is free.
+
 ## 3. The key and the entry point
 
 - **One listener, the key picks the workload.** Every app dials the same URL. A `gpmw_` key is
@@ -356,6 +360,20 @@ with WorkloadProvisioner(url, os.environ["GPM_PROVISIONING_KEY"]) as pool:
 - **The workload's key is made in the program**; only its SHA-256 is sent, and it is the create's
   identity: sent twice — its answer lost — it is one workload, and the SDK sends it again until it
   hears. A hash another key already sent is refused (`409 key_hash_taken`).
+- **A create answered `refused` made nothing and rents nothing**, whatever its `detail`, "could not be
+  answered" included: its answer is written with the workload or not at all (§2, D397). It stays
+  refused: to ask again, make a new key. One still `pending` when the supervisor stops is answered by
+  the next, and made once.
+- **What it has spent** (D397): `GET /pool/provisioning/workloads/{name}`, or `w.spending()`, says
+  `max_spend`, its cap as it stands now; `spent_usd`, the figure that cap is enforced on — for each
+  machine and volume the higher of the pool's estimate and its provider's report
+  ([supervisor.md](supervisor.md) §4); and `spent_final`. While `spent_final` is false the figure can
+  still change, and the most it may come to is the cap, or a little over where a provider's bill does.
+  It is true once the workload is `ended` and nothing of its lease is open: no machine, no volume, no
+  released machine whose charge the provider is still asked for, which takes up to 48 hours while the
+  supervisor runs (D323). It is what the pool counted, not the provider's invoice.
+  It is the figure the key's day counts for an ended workload (D125). Hosted APIs are not in it: they
+  are in `budgets` (§13).
 - **Bounded twice**: by the key's grant — workloads at once (ending ones count), dollars per
   workload, dollars committed in any 24 hours (the budgets of the workloads it made in that time or
   still has open, not what has been recorded; one that has ended counts what it spent — D125), hours, models, kinds of machine, whether it may borrow, its idle cutoff's maximum,
@@ -1153,7 +1171,8 @@ sends. The model `clips` is one of the grant's.
 
 7. **End.** `POST /pool/provisioning/workloads/clips-c9e3db/end {}` with `PROV`: `202 {"request_id":
    "…"}`. Answered in about a second: jobs not finished are `failed`, `workload_ended`, and the machine
-   is destroyed on the next pass.
+   is destroyed on the next pass. What it cost is on the same status, `"max_spend": 3.0, "spent_usd":
+   0.84, "spent_final": false`, and final once the provider's charge has been read (§11).
 
 8. **Afterwards**, with `KEY`: `GET /v1/videos/{id}/content` and `DELETE /v1/videos/{id}` as before
    until `expires_at`; `POST /v1/videos` is `503 {"error": "workload_ended", …}`.

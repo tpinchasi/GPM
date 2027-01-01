@@ -132,7 +132,8 @@ class Provisioning:
             except WorkloadRefused as exc:
                 state, answer, workload = "refused", {"detail": str(exc)}, None
             except Exception as exc:  # noqa: BLE001 - a request never takes the supervisor down
-                state, answer, workload = "refused", {"detail": f"could not be answered: {type(exc).__name__}"}, None
+                state, answer, workload = "refused", {"detail": f"could not be answered: {type(exc).__name__}" + (
+                    "; nothing was made and nothing is rented for it" if request.kind == "create" else "")}, None
             self.store.answer(request.request_id, state, answer, workload)
             self.supervisor.events.record(
                 "provisioning_" + state, f"{request.provisioner} asked to {request.kind}: {state}"
@@ -402,11 +403,20 @@ class Provisioning:
             # The listener would never ask for the certificate, and the workload could not be reached.
             raise WorkloadRefused("this pool's listener does not ask for client certificates "
                                   "(listen.client_ca_certfile); create without certs")
-        workload, _, _, certificate = await workloads.create(
+        said: dict[str, Any] = {}
+
+        def answered(made: Any, signed: Optional[str]) -> None:
+            """Written with the workload, or neither is (D397): once it stands, nothing that fails
+            can have its program told it was refused, or left without its certificate."""
+            said.update(self._made(made, signed))
+            self.store.answer(request.request_id, "done", said, made.name)
+
+        workload, *_ = await workloads.create(
             req, key_hash=key_hash, provisioner=provisioner.name, idle_end_minutes=idle,
             may_borrow=may_borrow, csr=csr, ca=self.ca if csr else None, policy=policy,
+            answered=answered,
         )
-        return "done", self._made(workload, certificate), workload.name
+        return "done", said, workload.name
 
     def _made(self, workload: Any, certificate: Optional[str]) -> dict:
         lease = self.supervisor.leases.get(workload.lease_id)

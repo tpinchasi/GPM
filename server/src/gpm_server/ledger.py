@@ -295,6 +295,27 @@ class SpendLedger:
         )
         return [dict(row) for row in rows]
 
+    def spent_on(self, lease_id: str) -> tuple[float, bool]:
+        """(what a lease has spent, whether that is settled) — for the router, which has no fleet
+        (D397). The figure caps are enforced on, as `Fleet.lease_spend` counts it: each host's and
+        volume's higher of the pool's estimate and the provider's report. Settled: no machine on the
+        lease is recorded still, none released has its charge asked for still (D323), and no volume
+        of it is left. Read before the figures, which are written before a charge stops being asked
+        for: one called settled is never short of the last."""
+        open_still = self.db.query(
+            "SELECT EXISTS (SELECT 1 FROM hosts WHERE lease_id = ?) "
+            "OR EXISTS (SELECT 1 FROM charges_awaited WHERE lease_id = ?) "
+            "OR EXISTS (SELECT 1 FROM workload_volumes WHERE lease_id = ? AND deleted_at IS NULL) AS n",
+            (lease_id, lease_id, lease_id))[0]["n"]
+        # `latest_by_host`'s rows, found from the index alone: the router's requests share this lock.
+        newest = self.db.query(
+            "SELECT s.host_id, s.amount FROM spend s JOIN (SELECT MAX(id) AS id FROM spend WHERE lease_id = ? "
+            "GROUP BY host_id, source) n ON n.id = s.id", (lease_id,))
+        highest: dict[Any, float] = {}
+        for row in newest:
+            highest[row["host_id"]] = max(highest.get(row["host_id"], 0.0), float(row["amount"] or 0.0))
+        return sum(highest.values()), not open_still
+
     def newest_of(self, lease_id: str, host_id: str) -> dict[str, float]:
         """One host's newest figure per source on a lease: `{source: amount}`."""
         rows = self.db.query(

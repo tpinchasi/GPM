@@ -19,7 +19,7 @@ from ..app_keys import AppKeyStore
 from ..catalog import ResolvedVariant
 from ..config import PoolConfig
 from ..db import CounterRow, HostCounters, HostRow, HostTable
-from ..ledger import Lease, LeaseStore
+from ..ledger import Lease, LeaseStore, SpendLedger
 from ..models import Host, HostState, Worker, WorkerState
 from ..provisioning_store import KeyReach, ProvisioningStore
 from ..workload_store import KeyGrant, Workload, WorkloadStore
@@ -102,6 +102,8 @@ class HostRegistry:
         #: The leases open now, as the supervisor's table says: whether waiting for a rented
         #: machine can help a request no host holds (app contract `no_lease`). Read on every look.
         self.lease_store = LeaseStore(table.db)
+        #: What a program's workload has spent, for its own status (D397): read there, never written.
+        self.spend = SpendLedger(table.db)
         self.open_leases: tuple[Lease, ...] = ()
         #: The models no machine is rented for while the pool holds no token for their gated
         #: repository, each with why (D395), as the supervisor last published them.

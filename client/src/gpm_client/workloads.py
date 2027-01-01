@@ -100,8 +100,17 @@ class Workload:
         """How it stands: `state`, its hosts and budgets, `machines` — for each model, `code`
         (`ready`, `machine_starting`, `no_machine_available`, `renting_stopped`) and `since` when — and
         `ending`, once it is over: `code` says why (`workload_ended`, `workload_time_up`,
-        `workload_cap_reached`)."""
+        `workload_cap_reached`). `max_spend`, `spent_usd` and `spent_final` are `spending()`'s."""
         return self._provisioner._get(f"/pool/provisioning/workloads/{self.name}")
+
+    def spending(self) -> dict:
+        """What its machines may cost and have cost, in dollars (D397): `max_spend`, its cap as it
+        stands now; `spent_usd`, what the pool holds that cap against; and `spent_final`, False while
+        that can still change — as long as it runs, and after it ends until its provider's charge for
+        each machine has been read, up to about two days. Hosted APIs are apart, in `budgets()`.
+        Each is None from a pool from before it."""
+        seen = self.state()
+        return {name: seen.get(name) for name in ("max_spend", "spent_usd", "spent_final")}
 
     def hosted_budget(self) -> Optional[dict]:
         """Its hosted budget and what is left of it today and this month (UTC), or None where it

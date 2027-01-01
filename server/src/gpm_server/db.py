@@ -927,14 +927,26 @@ class Database:
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self._lock = threading.Lock()
+        # Held again by the thread that holds it: what a transaction's block calls writes in it.
+        self._lock = threading.RLock()
+        self._in_transaction = False
         self._conn = connect(path)
         self._conn.row_factory = sqlite3.Row
 
     def execute(self, sql: str, params: tuple = ()) -> None:
+        """One statement, written at once — or, inside a `transaction()` of this thread's, with the
+        rest of it. One that fails leaves nothing open behind it: sqlite3 begins a transaction before
+        a write it may then refuse, and the next `transaction()` could not begin its own."""
         with self._lock:
-            self._conn.execute(sql, params)
-            self._conn.commit()
+            if self._in_transaction:
+                self._conn.execute(sql, params)
+                return
+            try:
+                self._conn.execute(sql, params)
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:
@@ -943,15 +955,25 @@ class Database:
     @contextlib.contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Several statements as one: all written or none. `BEGIN IMMEDIATE` takes the file's write
-        lock at once, so what is read inside is what the writes are based on — across processes too."""
+        lock at once, so what is read inside is what the writes are based on — across processes too.
+        What the block calls on this same `Database` — `execute`, `query`, another `transaction()` —
+        is part of it. The file's write lock is held throughout, so nothing slow belongs inside, and
+        never an `await`: another task of this thread would write into it."""
         with self._lock:
+            if self._in_transaction:
+                yield self._conn
+                return
             self._conn.execute("BEGIN IMMEDIATE")
+            self._in_transaction = True
             try:
                 yield self._conn
+                # Inside the `try`: a commit that fails must not leave its writes to the next one.
+                self._conn.commit()
             except BaseException:
                 self._conn.rollback()
                 raise
-            self._conn.commit()
+            finally:
+                self._in_transaction = False
 
     def close(self) -> None:
         with self._lock:

@@ -72,7 +72,7 @@ its next pass, as it already answers everything:
 |---|---|---|
 | `POST /pool/provisioning/requests` `{kind: "plan"\|"create", model, latency_s, parallel, hours, max_spend, machines?, key_hash, csr?}` | checks the provisioning key, writes a row — or, for a `key_hash` it has seen, answers with that row's `request_id` — and answers `202 {request_id}` | reads the row, checks every field again, the grant and the pool's caps, plans or creates, writes the outcome |
 | `GET /pool/provisioning/requests/{id}` | reads the row — only for the key that made it | — |
-| `GET /pool/provisioning/workloads/{name}` | that workload's state — only its owner's | — |
+| `GET /pool/provisioning/workloads/{name}` | that workload's state, and what it has spent (D397) — only its owner's | — |
 | `POST /pool/provisioning/workloads/{name}/end` | writes an "end" request | ends it |
 
 Under `/pool/provisioning/` so no path is shared with the control API's, which a different key
