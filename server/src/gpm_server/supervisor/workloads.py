@@ -19,7 +19,7 @@ import math
 import statistics
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from .. import run_limits, video_jobs
 from .. import workloads as math_
@@ -1095,9 +1095,14 @@ class Workloads:
         key_hash: Optional[str] = None, provisioner: Optional[str] = None,
         idle_end_minutes: Optional[float] = None, may_borrow: bool = True,
         csr: Optional[str] = None, ca: Any = None, policy: Optional[dict[str, Any]] = None,
+        answered: Optional[Callable[[Workload, Optional[str]], None]] = None,
     ) -> tuple[Workload, Optional[str], dict, Optional[str]]:
         """Create it: (the workload, its key — None where the program made its own and sent only
-        the hash —, the plan, a signed client certificate where a signing request came)."""
+        the hash —, the plan, a signed client certificate where a signing request came).
+
+        Whole, or not at all: whatever fails, no workload, lease or key is left (D397). `answered`
+        is given the workload and its certificate to write a program's answer with them: the
+        certificate is kept nowhere else, and a create that stands is one its program is told of."""
         if policy is None:
             policy = req.policy
         req = dataclasses.replace(req, policy=policy)
@@ -1147,51 +1152,61 @@ class Workloads:
                 provisioner=provisioner, idle_end_minutes=idle_end_minutes,
                 targets=targets, placement=plan["placement"], groups=groups, policy=dict(policy or {}),
             )
-            # The row first: a name taken meanwhile fails here, before any spending authority
-            # exists. The lease second, under the id the row already names.
-            try:
-                self.store.create(workload)
-            except Exception as exc:  # noqa: BLE001 - a unique name, lost to another creation
-                raise WorkloadRefused(f"workload {req.name!r} could not be recorded: {exc}") from exc
-            try:
-                if machines:
-                    # Through the fleet: a lease longer than the dead-man timer covers is refused there.
-                    # Its workers are every model's answers at once: the lease bounds its groups together.
-                    lease = self.fleet.open_lease(
-                        workers=req.total_parallel, max_hours=req.hours, max_spend=budget, allow_rent=True,
-                        workload=req.name, lease_id=lease_id,
-                    )
-                else:
-                    # Nothing to rent: a lease that cannot rent, for its hours alone — its key's life,
-                    # its end. Its spending is its hosted burst's budget (D165).
-                    lease = self.supervisor.leases.open(
-                        workers=0, max_hours=req.hours, max_spend=None, allow_rent=False,
-                        workload=req.name, lease_id=lease_id,
-                    )
-            except LeaseRefused as exc:
-                self.store.set_state(req.name, "ended")
-                raise WorkloadRefused(str(exc)) from exc
-            self.store.set_ends_at(req.name, lease.opened_at + req.hours * 3600)
-            certificate = None
-            if csr is not None:
-                from ..certs import CertRefused
-
+            # All of it or none (D397): the row, the lease, the key, the event and a program's answer
+            # are one transaction. Written one by one, a failure between them left a lease that
+            # rented for a workload nobody had been told of. Nothing in here waits (no `await`).
+            with self.supervisor.db.transaction():
+                # The row first: a name taken meanwhile fails here, before any spending authority
+                # exists. The lease second, under the id the row already names.
                 try:
-                    # Clips are fetched with it once the workload is over, for as long as one is
-                    # kept (D394): the certificate reaches nothing more then than the key does.
-                    keep = self.config.pool.videos.keep_s / 3600 if any(
-                        self.config.makes_only_clips(m, plan["builds"].get(m)) for m in plan["builds"]) else 0.0
-                    certificate, print_ = ca.sign(csr, req.name, req.hours + keep)
-                except Exception as exc:  # noqa: BLE001 - whatever failed, the lease must not outlive it
-                    self.end(req.name, "its certificate could not be signed")
-                    raise WorkloadRefused(str(exc) if isinstance(exc, CertRefused)
-                                          else f"its certificate could not be signed: {type(exc).__name__}") from exc
-                self.store.set_cert_fingerprint(req.name, print_)
-            if key_hash is not None:
-                # The program made the key and sent its hash: the plaintext never reaches the pool.
-                key_id, key = self.store.add_key_hash(req.name, key_hash), None
-            else:
-                key_id, key = self.store.mint_key(req.name)
+                    self.store.create(workload)
+                except Exception as exc:  # noqa: BLE001 - a unique name, lost to another creation
+                    raise WorkloadRefused(f"workload {req.name!r} could not be recorded: {exc}") from exc
+                try:
+                    if machines:
+                        # Through the fleet: a lease longer than the dead-man timer covers is refused there.
+                        # Its workers are every model's answers at once: the lease bounds its groups together.
+                        lease = self.fleet.open_lease(
+                            workers=req.total_parallel, max_hours=req.hours, max_spend=budget, allow_rent=True,
+                            workload=req.name, lease_id=lease_id,
+                        )
+                    else:
+                        # Nothing to rent: a lease that cannot rent, for its hours alone — its key's life,
+                        # its end. Its spending is its hosted burst's budget (D165).
+                        lease = self.supervisor.leases.open(
+                            workers=0, max_hours=req.hours, max_spend=None, allow_rent=False,
+                            workload=req.name, lease_id=lease_id,
+                        )
+                except LeaseRefused as exc:
+                    raise WorkloadRefused(str(exc)) from exc
+                self.store.set_ends_at(req.name, lease.opened_at + req.hours * 3600)
+                certificate = None
+                if csr is not None:
+                    from ..certs import CertRefused
+
+                    try:
+                        # Clips are fetched with it once the workload is over, for as long as one is
+                        # kept (D394): the certificate reaches nothing more then than the key does.
+                        keep = self.config.pool.videos.keep_s / 3600 if any(
+                            self.config.makes_only_clips(m, plan["builds"].get(m)) for m in plan["builds"]) else 0.0
+                        certificate, print_ = ca.sign(csr, req.name, req.hours + keep)
+                    except Exception as exc:  # noqa: BLE001 - whatever failed, nothing is made without it
+                        raise WorkloadRefused(str(exc) if isinstance(exc, CertRefused)
+                                              else f"its certificate could not be signed: {type(exc).__name__}") from exc
+                    self.store.set_cert_fingerprint(req.name, print_)
+                if key_hash is not None:
+                    # The program made the key and sent its hash: the plaintext never reaches the pool.
+                    key_id, key = self.store.add_key_hash(req.name, key_hash), None
+                else:
+                    key_id, key = self.store.mint_key(req.name)
+                self._created_event(req, plan, budget, key_id, provisioner, lease.lease_id)
+                made = self.get(req.name)
+                if answered is not None:
+                    answered(made, certificate)
+        return made, key, plan, certificate
+
+    def _created_event(self, req: WorkloadRequest, plan: dict, budget: float, key_id: str,
+                       provisioner: Optional[str], lease_id: str) -> None:
         self.supervisor.events.record(
             "workload_created",
             f"workload {req.name}: "
@@ -1205,9 +1220,8 @@ class Workloads:
                + (f" placed {plan['placement']}" if len(req.on_machines) > 1 else f" at {plan['workers_per_host']} each")
                + f", up to ${budget:.2f}" if req.on_machines else f", for {req.hours:g}h — no machine rented"),
             numbers={"workload": req.name, "key_id": key_id, "plan": plan, "provisioner": provisioner},
-            lease_id=lease.lease_id,
+            lease_id=lease_id,
         )
-        return self.store.get(req.name), key, plan, certificate
 
     def get(self, name: str) -> Workload:
         workload = self.store.get(name)

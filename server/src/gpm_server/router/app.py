@@ -1643,6 +1643,7 @@ def create_app(
             "hosts_ready": sum(1 for h in mine if h.state is HostState.READY), "hosts": len(mine),
             "policy": workload.policy,
             "budgets": _budgets_of(name),
+            **await asyncio.to_thread(_spending_of, workload),
             **await asyncio.to_thread(_machines_and_ending, name),
         }, headers={"X-GPM-Contract": CONTRACT_VERSION})
 
@@ -1702,6 +1703,16 @@ def create_app(
             "allow_request_override": state.config.pool.delivery.allow_request_override,
             "max_redispatch": state.config.pool.delivery.max_redispatch,
         }
+
+    def _spending_of(workload: Any) -> dict[str, Any]:
+        """What a workload's machines may cost, have cost, and whether that can still change (D397):
+        its lease's cap as it stands now, the figure the cap is enforced on, and `spent_final` — the
+        workload ended, by its row and not by its time alone, and nothing of its lease open or still
+        to be charged. Hosted APIs are beside it, in `budgets`. Off the event loop."""
+        lease = state.registry.lease_store.get(workload.lease_id)
+        spent, settled = state.registry.spend.spent_on(workload.lease_id)
+        return {"max_spend": lease.max_spend if lease is not None else None, "spent_usd": round(spent, 4),
+                "spent_final": workload.state == "ended" and settled}
 
     def _machines_and_ending(name: str) -> dict[str, Any]:
         """What each of a workload's models' machines are doing, and why it is over (D394), in words a
