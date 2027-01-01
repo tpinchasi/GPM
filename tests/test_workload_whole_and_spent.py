@@ -138,6 +138,23 @@ def test_nothing_that_fails_once_it_stands_has_its_program_told_it_was_refused(p
     assert answered.answer["workload"] == pool.supervisor.workloads.store.workload_of_key_hash(key_hash)
 
 
+def test_a_certificate_that_cannot_be_signed_leaves_nothing(pool):
+    from gpm_server.supervisor.workloads import WorkloadRefused, WorkloadRequest
+    from gpm_server.workload_store import ModelTarget
+
+    class BrokenCA:
+        public_key_of = staticmethod(lambda csr: None)
+
+        def sign(self, *args):
+            raise OSError("the key file is gone")
+
+    req = WorkloadRequest.of("signed", [ModelTarget(BIG, 30.0, 2)], 1, max_spend=2.0)
+    with pytest.raises(WorkloadRefused, match="could not be signed: OSError"):
+        pool.loop.run(pool.supervisor.workloads.create(req, csr="a request", ca=BrokenCA()))
+    pool.reprobe()
+    assert made(pool) == ({"workloads": 0, "leases": 0, "workload_keys": 0}, 0)
+
+
 def test_a_name_whose_lease_was_refused_is_free_again(pool):
     from gpm_server.supervisor.workloads import WorkloadRefused, WorkloadRequest
     from gpm_server.workload_store import ModelTarget

@@ -370,7 +370,8 @@ with WorkloadProvisioner(url, os.environ["GPM_PROVISIONING_KEY"]) as pool:
   ([supervisor.md](supervisor.md) §4); and `spent_final`. While `spent_final` is false the figure can
   still change, and the most it may come to is the cap, or a little over where a provider's bill does.
   It is true once the workload is `ended` and nothing of its lease is open: no machine, no volume, no
-  released machine whose charge the provider is still asked for, which takes up to 48 hours (D323).
+  released machine whose charge the provider is still asked for, which takes up to 48 hours while the
+  supervisor runs (D323). It is what the pool counted, not the provider's invoice.
   It is the figure the key's day counts for an ended workload (D125). Hosted APIs are not in it: they
   are in `budgets` (§13).
 - **Bounded twice**: by the key's grant — workloads at once (ending ones count), dollars per
